@@ -28,11 +28,16 @@ Rules for anyone (person or agent) changing Tonarius.
   repository's address. The rest is in CONTRIBUTING.md, "Nothing private".
 
 ## Plan first
-- An agent changes nothing before the plan is agreed. First it lays out what it
-  found and what it would do — which files, what changes, what it leaves alone
-  and why — and only once the operator has agreed does it make the changes. A
-  finding met along the way that calls for more than the agreed plan goes back
-  to the operator as a new plan, not straight into the code.
+- A clear task is its own yes: an agent does it, checks included, and reports.
+- It lays out a plan first, and waits until the operator has agreed, where the
+  work is large, can be read more than one way, changes what a user sees in a
+  way the task does not name, or cannot be undone. The plan says what it found
+  and what it would do: which files, what changes, what it leaves alone and why.
+- Publishing always waits for the operator's yes: a merge into master, a
+  release, a tag, an image. So does anything that cannot be undone. An agreed
+  plan that names the step is that yes.
+- A finding met along the way that calls for more than the task or the agreed
+  plan goes back to the operator, not straight into the code.
 - What a script or a tool can do, the agent does; the operator is asked for
   decisions, not for hands.
 
@@ -66,12 +71,12 @@ Rules for anyone (person or agent) changing Tonarius.
   `quick.ps1 ... -Push`, which pushes to a `quick/*` branch that starts no CI,
   and push the slice branch when the slice is done. Do not write `[skip ci]`: it
   skips the check for private names too. An agent commits with a proper message,
-  pushes its own `slice/*` or `iteration/*` branch where the agreed plan or its
-  brief has it push (`git push -u origin <branch>`; never `--force` onto a shared
-  branch), and reads the result with `./scripts/ci-wait.ps1`; it never reruns or
-  cancels a run. On a slice branch a newer push stops the older run, and the
-  newer one decides. It never pushes to master, which changes only through a PR
-  merged on the operator's yes.
+  pushes its own `slice/*` or `iteration/*` branch where its task, the agreed
+  plan or its brief has it push (`git push -u origin <branch>`; never `--force`
+  onto a shared branch), and reads the result with `./scripts/ci-wait.ps1`; it
+  never reruns or cancels a run. On a slice branch a newer push stops the older
+  run, and the newer one decides. It never pushes to master, which changes only
+  through a PR merged on the operator's yes.
 - **A slice's green CI proves that slice alone.** Where slices touch the same
   code or lean on each other, merging without a conflict is no proof: in a
   wave, bring the slice up to date with the iteration branch, let CI run on it
@@ -164,9 +169,9 @@ session the other usually has its own way of doing.
   other: does it have the same behavior (an exit dialog, a prompt, a cleanup,
   a flag it refuses), and does Tonarius handle it there too? Look at the other
   CLI's actual binary or docs, not at what it is assumed to do.
-- What the check finds goes into the plan (see "Plan first"): what each CLI
-  does, what Tonarius does about it, what would change. Where the other CLI needs
-  nothing, the plan says why.
+- What the check finds goes into the plan, or into the report where the task
+  needed none (see "Plan first"): what each CLI does, what Tonarius does about
+  it, what changes. Where the other CLI needs nothing, it says why.
 
 ## Agent setup
 The repo works the same for every coding agent; nothing in it is written for
