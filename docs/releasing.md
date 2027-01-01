@@ -336,7 +336,8 @@ build made. The workflow, whose runners start empty, has no such carry-over.
    the maintainer as reviewer, no way around for administrators, and only `v*` and
    only `env-v*` tags; those tags made, moved and deleted by the maintainer alone;
    `master` changed only through pull requests that passed the checks, which makes
-   "on `master`" mean reviewed; releases that cannot change once published; and
+   "on `master`" mean reviewed; releases whose tag and files cannot change once
+   published (the title and the text can); and
    the workflows' token reading unless a job asks for more. The sign job waits for
    the reviewer's approval before a key is handed over; the build before it needs
    none, as it gets no secret. With one maintainer, whoever pushes the tag also

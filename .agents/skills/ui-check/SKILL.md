@@ -41,7 +41,10 @@ other window, so it is the safe way to see the UI.
 - Pick the scenes the change shows up in: `-Scenes` keeps those whose name
   *contains* the string (`dialog-new-chat` also shoots
   `dialog-new-chat-codex`, `-models`, ...), or any of several split by
-  commas (`-Scenes peek,title`). Every scene comes in both themes.
+  commas (`-Scenes peek,title`). Every scene comes in both themes. `-Size
+  683x400` shoots at that window size. `-Scenes`, `-Filter`, `-Package` and
+  `-Size` take up to 200 characters each, commas included: for more, shorter
+  parts of the names or several runs.
 - **A new screen or popup gets a scene** in the demo, in the same change: a
   panel or dialog as driver lines in its module's `demo::scenes` (the same
   lines the test build's driver takes, below). A popup (a panel, dialog,
