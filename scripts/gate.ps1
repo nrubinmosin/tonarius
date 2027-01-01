@@ -50,7 +50,8 @@ $steps = @(
         # Windows, so one after another they take minutes. All of them run
         # whatever fails, each one's output comes whole as it ends, and the
         # summary gives each its time. One that has not ended by the limit is
-        # stopped and fails, with what it had written.
+        # stopped and fails, with what it had written. One that says "SKIPPED:"
+        # and why, for want of a tool, has not run, and the summary says so.
         Name  = 'script tests'
         Group = 'scripts'
         Run   = {
@@ -58,6 +59,7 @@ $steps = @(
             # The longest first: they start in this order, a processor each.
             $tests = @(
                 @{ Name = 'check-private tests'; File = 'scripts/check-private.test.sh' }
+                @{ Name = 'private-names tests'; File = 'scripts/private-names.test.sh' }
                 @{ Name = 'check-address tests'; File = 'scripts/check-address.test.sh' }
                 @{ Name = 'gh-private tests'; File = '.agents/hooks/gh-private.test.sh' }
                 @{ Name = 'check-commit-msg tests'; File = 'scripts/check-commit-msg.test.sh' }
@@ -116,6 +118,7 @@ $steps = @(
             $limit = [timespan]::FromMinutes($(if (Test-GitHubRunner) { 5 } else { 10 }))
             Write-Host "side by side: $($tests.Name -join ', ')"
             $broken = [Collections.Generic.List[string]]::new()
+            $skips = [Collections.Generic.List[string]]::new()
             $tests | ForEach-Object -ThrottleLimit ([Environment]::ProcessorCount) -Parallel {
                 $test = $_
                 $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -173,6 +176,7 @@ $steps = @(
                     if ($process.HasExited -and $process.ExitCode -in 124, 137 -and $timer.Elapsed -ge $using:limit) { $hung = $true }
                     $result = if ($hung) { "FAILED: still running after $($using:limit.TotalSeconds) s, stopped" }
                     elseif ($process.ExitCode) { "FAILED: exit $($process.ExitCode)" }
+                    elseif ($skipped = $lines -cmatch '^SKIPPED: ') { $skipped[0] }
                     else { 'ok' }
                 } catch {
                     $result = "FAILED: $_"
@@ -181,12 +185,15 @@ $steps = @(
             } | ForEach-Object {
                 Write-Host "-- $($_.Name)" -ForegroundColor Cyan
                 $_.Output | ForEach-Object { Write-Host $_ }
-                if ($_.Result -ne 'ok') {
+                if ($_.Result -clike 'SKIPPED: *') {
+                    $skips.Add($_.Name)
+                } elseif ($_.Result -ne 'ok') {
                     Write-Host "-- $($_.Name): $($_.Result)" -ForegroundColor Red
                     $broken.Add($_.Name)
                 }
                 $script:results += [pscustomobject]@{ Step = "  $($_.Name)"; Result = $_.Result; Time = '{0:mm\:ss}' -f $_.Time }
             }
+            if ($skips) { Write-Host "-- not run: $($skips -join ', ')" -ForegroundColor Yellow }
             if ($broken) { throw "failed: $($broken -join ', ')" }
         }
     }

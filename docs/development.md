@@ -98,10 +98,39 @@ git config core.hooksPath .githooks   # pre-commit, commit-msg and pre-push hook
   `info/private-names` in the shared git folder, `--list FILE`,
   `$PRIVATE_NAMES_FILE`, or the base64 in `$PRIVATE_NAMES`. It exits 1 on a find
   and 2 when it could not check: a list it cannot read, that is not UTF-8 text
-  or has no expression in it, or, with `--need-list`, none at all.
+  or has no expression in it, or, with `--need-list` or in a clone with
+  `git config tonarius.private-names required` (in any file git reads), none at
+  all. A hook refuses on either.
   What it does not see: text in the pixels or a compressed part of a picture or
   an archive, a name split over two lines or spelled another way, and names no
-  list has.
+  list has. A Windows path outside a user's folder passes unless the list has it.
+  The hooks and CI run the scripts of the revision that is checked out, so a
+  branch from before a rule goes without it.
+- `scripts/private-names.sh` says what the list lacks, for whoever keeps one:
+  `--names FOLDER` where each folder is named after something private (the
+  accounts, the projects), `--paths FOLDER` where a folder's whole path is but its
+  name is an ordinary word (`--paths D:/`). It tries each the ways it is written,
+  by `check-private.sh` itself and against the list the hooks would use, and
+  prints what gets by with an expression that would catch it and the number of
+  tracked files that one would refuse. `--add` writes the expressions into the
+  list, but leaves out one that refuses files unless its name is given:
+  `--add NAME...`. `--ok NAME...` says once that a name is not private, kept beside
+  the list in a file with `-ok` after its name. Else it writes nothing, and never
+  inside a worktree of a repository. The folders can stand in the clone's settings:
+
+  ```sh
+  git config --local --add tonarius.private-names-in E:/studio/clients
+  git config --local --add tonarius.private-paths-in E:/
+  sh scripts/private-names.sh          # exit 1: something is missing
+  ```
+
+  An expression finds the name as a word of its own, in any case, its parts
+  joined by another sign or none (`amber-tide`, `Amber Tide`, `ambertide`). Grown
+  into a longer word it passes (`AmberTides`, `myAmberTide`): list that form too if
+  it is in use. A name of one letter or of signs (`C#`) is said to be passed over.
+
+  It prints private names, so it refuses to run in CI. Run it after making a
+  project or an account, and set the secret again after a change ([CI](#ci)).
 - The commit-msg and pre-push hooks run `scripts/check-address.sh`, which
   refuses an email address on a commit or a tag that is neither the project's nor
   a GitHub noreply one
@@ -153,10 +182,10 @@ git config core.hooksPath .githooks   # pre-commit, commit-msg and pre-push hook
   program that is no shell (Python, `ssh`, `Start-Process`, `source <(...)`),
   another program that posts (`curl`), or a web page. One more way to hide a
   `gh` from it belongs in this list, not in the hook: what gets by is caught by
-  `posts.yml` after the fact.
-- The tests are `scripts/check-private.test.sh`,
-  `scripts/check-private-event.test.sh` (which needs `jq`, and is passed over
-  without it but in CI) and `.agents/hooks/gh-private.test.sh`, run in
+  `posts.yml` and `commit-comments.yml` after the fact.
+- The tests are `scripts/check-private.test.sh`, `scripts/private-names.test.sh`,
+  `scripts/check-private-event.test.sh` (which needs `jq`; without it the gate's
+  summary shows it as SKIPPED, and in CI it fails) and `.agents/hooks/gh-private.test.sh`, run in
   `gate.ps1 -Group scripts`, which also checks every tracked file.
 
 ## Scripts
@@ -699,12 +728,37 @@ For `pr-message`, edit the title or body; for the others, push a commit (an
 empty one will do: `git commit --allow-empty`), which starts every check anew.
 
 `.github/workflows/posts.yml` does so for issues, comments, reviews,
-discussions and releases: after the fact, since GitHub cannot refuse a post, so
-a red run is the notice. A release counts as the owner's text whoever its author
-is: `release.yml` drafts it as GitHub's bot.
+discussions, milestones and releases: after the fact, since GitHub cannot refuse
+a post, so a red run is the notice. A release counts as the owner's text whoever
+its author is: `release.yml` drafts it as GitHub's bot.
+A comment on a commit starts no workflow ([GitHub's
+list](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)
+has no event for it), so once a day, and by hand (`gh workflow run
+commit-comments.yml`), `commit-comments.yml` reads all there are through the API,
+page by page; a find turns it red every day until the comment is gone, and so does
+a page it cannot read. It is a workflow of its own because GitHub switches one
+with a schedule off after 60 days without activity in a public repository, and
+with it every other event that starts it; `gh workflow enable commit-comments.yml`
+brings it back.
 
-Both run `scripts/check-private-event.sh`, which reads the text from the
-event's file and checks the list only against what the owner's account wrote: a
+What the owner's account can write on GitHub and no workflow sees:
+
+- text with no event: a comment given with the approval of a release run, a
+  security advisory, the description and topics
+  (`scripts/repo-settings.ps1` sets those from the tree), a GitHub Project, the
+  account's own profile, gists, and anything in another repository;
+- labels, whose text stands in `scripts/labels.ps1`, the one place they are changed,
+  and the inputs of a run started by hand;
+- a tag that starts no release, and its message: the pre-push hook alone checks
+  those, and GitHub's page for making one has no hook;
+- the files of a release, their names included.
+
+For an agent the hook before a `gh` command checks what of these goes through
+`gh`; what is typed on a web page nothing does.
+
+`pr.yml`, `posts.yml` and `commit-comments.yml` run
+`scripts/check-private-event.sh`, which reads the text from the event's file (of a
+comment on a commit, from the API) and checks the list only against what the owner's account wrote: a
 title only if the owner opened the item, a body only if the owner wrote it.
 Otherwise a stranger could put a guess at the list in a title and watch the run
 turn red. What the owner quotes of a stranger is the owner's text, and is
@@ -860,10 +914,19 @@ for `gh` and hold the required checks to the workflows' job names.
   the issue types Bug, Feature and Task, labels from `scripts/labels.ps1`,
   Discussions open for questions.
 
-A fresh clone has neither the hooks nor the list of private names: run
-`git config core.hooksPath .githooks` and copy the list to `info/private-names` in
-its git folder before the first commit there, or its hooks check the general
-patterns alone ([CONTRIBUTING.md](../CONTRIBUTING.md#nothing-private)).
+A fresh clone has neither the hooks nor the list of private names. In each of
+the maintainer's, before the first commit there:
+
+```sh
+git config core.hooksPath .githooks
+git config tonarius.private-names required   # no list, no commit, push or post
+```
+
+and copy the list to `info/private-names` in its git folder
+([CONTRIBUTING.md](../CONTRIBUTING.md#nothing-private)). Without the second line the
+hooks of a clone with no list check the general patterns alone, which is what a
+contributor's are to do. All worktrees of a clone share both settings and the
+list. A gate there needs the list too, as it runs the check over the tree.
 
 By hand, as nothing in the repository decides it: the secrets and variables, the
 labels (`scripts/labels.ps1`), the issue types, and in the maintainer's own account

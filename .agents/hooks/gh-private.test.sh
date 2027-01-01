@@ -8,7 +8,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 PRIVATE_NAMES=$(printf 'quillfern\n\\bmarrow\n' | base64)
 TONARIUS_HOOK_OS=Windows_NT
-export PRIVATE_NAMES TONARIUS_HOOK_OS
+: >"$tmp/gitconfig"
+GIT_CONFIG_GLOBAL=$tmp/gitconfig
+export PRIVATE_NAMES TONARIUS_HOOK_OS GIT_CONFIG_GLOBAL
 unset CI GITHUB_ACTIONS
 work=$tmp/work
 mkdir -p "$work/quillfern" "$work/sub"
@@ -353,6 +355,19 @@ wait
 printf 'gh issue create' | sh "$here/gh-private.sh" >/dev/null 2>&1 || echo 'FAIL: input that is no JSON' >"$tmp/fail.json"
 PRIVATE_NAMES=quillfern
 try refuse Bash '' 'gh issue comment 5 -b fine'
+wait
+# A clone that is to have a list and has none.
+mkdir -p "$tmp/clone/.agents/hooks" "$tmp/clone/scripts"
+cp "$here/gh-private.sh" "$tmp/clone/.agents/hooks/"
+cp "$here/../../scripts/check-private.sh" "$tmp/clone/scripts/"
+git init -q "$tmp/clone"
+here=$tmp/clone/.agents/hooks
+unset PRIVATE_NAMES PRIVATE_NAMES_FILE
+try pass Bash '' 'gh issue comment 5 -b fine'
+wait
+git -C "$tmp/clone" config tonarius.private-names required
+try refuse Bash '' 'gh issue comment 5 -b fine'
+try pass Bash '' 'gh issue view 5'
 wait
 
 if cat "$tmp"/fail.* >&2 2>/dev/null; then exit 1; fi

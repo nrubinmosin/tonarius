@@ -23,6 +23,7 @@ g init -q
 g config user.name test
 g config user.email test@users.noreply.github.com
 g config commit.gpgsign false
+g config tonarius.private-names optional
 g commit -q --allow-empty --no-verify -m 'Base'
 base=$(g rev-parse HEAD)
 

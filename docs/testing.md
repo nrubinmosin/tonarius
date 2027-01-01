@@ -31,7 +31,7 @@ what it finds becomes a fixture at level 1 or a golden at level 2.
   clears or sets them in a process of its own.
 - **Scripts**: `gate.ps1 -Group scripts` runs the PowerShell checks and
   the shell checks' tests (`scripts/check-commit-msg.test.sh`,
-  `scripts/check-private.test.sh`, `.agents/hooks/*.test.sh`); alone, it does
+  `scripts/check-private.test.sh`, `scripts/private-names.test.sh`, `.agents/hooks/*.test.sh`); alone, it does
   not wait for the build lock. The test files run side by side, so one must
   write only into a folder of its own (`test-build/<name>/<guid>`, or
   `mktemp`). Run `./scripts/test-accounts.ps1 self-test` for the test-account

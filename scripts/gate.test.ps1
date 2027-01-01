@@ -83,6 +83,32 @@ try {
         if (@($text -ceq 'export CARGO_BUILD_WARNINGS=deny').Count -ne 2) { throw 'a lint step lets warnings pass' }
         foreach ($line in $tests) { if ($line -cnotmatch ' --no-fail-fast .*\|\| failed=1$') { throw "stops at a crate: $line" } }
     }
+    Check 'a script test that could not run is shown as SKIPPED, and a failed one fails' {
+        # The gate with two made-up tests in place of its own.
+        $text = (Get-Content -LiteralPath "$PSScriptRoot/gate.ps1" -Raw) -replace "`r`n", "`n"
+        $own = [regex]'(?s)(?<=\n            \$tests = @\()\n.*?(?=\n            \)\n)'
+        if ($own.Matches($text).Count -ne 1) { throw 'the list of script tests is not found in gate.ps1' }
+        $made = "`n@{ Name = 'one'; File = 'one.sh' }`n@{ Name = 'two'; File = 'two.sh' }"
+        Set-Content -LiteralPath (Join-Path $scratch 'gate.ps1') -Value $own.Replace($text, $made, 1)
+        Add-Content -LiteralPath (Join-Path $scratch 'lib.ps1') -Value "function Get-Sh { '$((Get-Sh) -replace "'", "''")' }`nfunction Test-GitHubRunner { `$false }"
+        New-Item -ItemType Directory -Force (Join-Path $scratch 'scripts'), (Join-Path $scratch 'third-party-licenses'), (Join-Path $scratch 'src-tauri') | Out-Null
+        Set-Content -LiteralPath (Join-Path $scratch 'scripts/notices-lib.ps1') -Value 'function Assert-ComponentTies {}'
+        Set-Content -LiteralPath (Join-Path $scratch 'third-party-licenses/components.json') -Value '{"components":[]}'
+        Set-Content -LiteralPath (Join-Path $scratch 'src-tauri/Cargo.lock') -Value 'x'
+        Set-Content -LiteralPath (Join-Path $scratch 'one.sh') -Value "echo 'SKIPPED: there is no tool here' >&2"
+        Set-Content -LiteralPath (Join-Path $scratch 'two.sh') -Value 'echo fine'
+        try {
+            $r = Invoke-TestGate 'scripts' ''
+            Assert-Gate $r 0 ''
+            if ($r.Text -cnotmatch '(?m)^  one +SKIPPED: there is no tool here' -or $r.Text -cnotmatch '(?m)^  two +ok' -or $r.Text -cnotmatch 'not run: one') { throw $r.Text }
+            Set-Content -LiteralPath (Join-Path $scratch 'two.sh') -Value "echo 'SKIPPED: half of it'; exit 3"
+            $r = Invoke-TestGate 'scripts' ''
+            Assert-Gate $r 1 ''
+            if ($r.Text -cnotmatch '(?m)^  two +FAILED: exit 3') { throw $r.Text }
+        } finally {
+            Copy-Item -LiteralPath "$PSScriptRoot/gate.ps1" -Destination $scratch
+        }
+    }
     Check 'any other failed step still ends the run' {
         Assert-Gate (Invoke-TestGate 'rust' 'fmt') 1 'tonarius-linuxcheck, macos-app tests, fmt'
         Assert-Gate (Invoke-TestGate 'lint' 'tonarius-winbuild') 1 'tonarius-linuxcheck, linux clippy, tonarius-winbuild'

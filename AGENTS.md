@@ -9,12 +9,17 @@ Rules for anyone (person or agent) changing Tonarius.
   project, chat, environment, computer or person, no email address or profile
   path, no transcript, log or screenshot of a Tonarius in use. The PC you run on is
   full of them: do not take an example from it.
+- Write what behavior is needed and why, never where the task came from: not
+  the project, chat or report it arose in, nor whose work it was for. A report
+  or a log of a session goes to no issue, comment or file here; the steps that
+  show the fault, told with invented names, do.
 - Examples, demo scenes, fixtures and mockups use invented names. A CLI is
   recorded on a throwaway account and folder, or the recording is cleaned
   before it is committed.
 - Every review reads the diff and looks at its pictures for this.
 - `scripts/check-private.sh` runs in the git hooks, before your `gh` commands
-  and in CI. It finds only what it has a pattern for, and nothing in a picture.
+  and in CI. It finds only what it has a pattern for, and nothing in a picture:
+  a name no list has, and a real folder's path, get by.
   Refused for a name: use an invented one. Refused for text it cannot read:
   write the text to a file in one call, and post it in the next with
   `--body-file`. Never go around it.
