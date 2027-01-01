@@ -764,7 +764,8 @@ without deleting them.
 
 `.github/workflows/security.yml` runs the supply-chain checks and CodeQL on
 every pull request, every push to master, weekly and by hand
-([Supply chain](#supply-chain)).
+([Supply chain](#supply-chain)). A release signs only where it passed on the commit
+within a day ([releasing.md](releasing.md#the-security-checks)).
 
 `.github/workflows/release.yml` runs only on `v*` tags and by hand
 ([Releases](#releases)). Actions are pinned by commit and images by tag and digest.
@@ -886,9 +887,8 @@ labels (`scripts/labels.ps1`), the issue types, and in the maintainer's own acco
 They need the network (the advisory databases, the registries), and their answer
 changes with no change to the repo, so the gate does not run them and stays
 hermetic. In CI, `security.yml` runs each check as a job of its own (`gitleaks`
-over a pull request's commits or what a push to master brought, and the
-whole history reachable from the commit on schedule, by hand, or for a push
-with no old tip to compare with) and CodeQL over the workflows and Rust, build-mode
+over a pull request's commits, and else, a push to master included, over the whole
+history reachable from the commit) and CodeQL over the workflows and Rust, build-mode
 none. CodeQL's analysis jobs hold no write permission, since Rust's extraction
 loads the tree through cargo, which can run its build scripts and proc macros; a
 separate `codeql-upload` job, which runs no project code, uploads the results to

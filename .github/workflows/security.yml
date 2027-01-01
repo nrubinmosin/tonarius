@@ -47,8 +47,9 @@ jobs:
           persist-credentials: false
       - run: ./scripts/supply-chain.ps1 -Check deny
 
-  # A pull request's own commits; on master, by schedule or by hand, the whole
-  # history. A push to master scans what it brought.
+  # A pull request's own commits; else the whole history, a push to master's
+  # included, as a release goes by the newest run alone: one that looked only at
+  # what its push brought would be green over a secret an earlier push did.
   gitleaks:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -60,17 +61,10 @@ jobs:
       - name: Scan for secrets
         env:
           EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          $range = $env:HEAD
-          if ($env:EVENT -eq 'pull_request') {
-            $range = "$env:BASE..$env:HEAD"
-          } elseif ($env:EVENT -eq 'push' -and $env:BEFORE -notmatch '^0+$') {
-            git cat-file -e "$env:BEFORE^{commit}" 2>$null
-            if (-not $LASTEXITCODE) { $range = "$env:BEFORE..$env:HEAD" }
-          }
+          $range = if ($env:EVENT -eq 'pull_request') { "$env:BASE..$env:HEAD" } else { $env:HEAD }
           ./scripts/supply-chain.ps1 -Check secrets -Range $range
 
   # CodeQL uses build-mode none. Extracting the workflows runs no project code.

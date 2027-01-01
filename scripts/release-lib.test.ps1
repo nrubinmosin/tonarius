@@ -124,10 +124,11 @@ function Read-WorkflowJobs([string]$Text) {
 $SignJob = @'
     needs: [verify, build]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 95 # up to 80 of them waiting for the security checks
     environment: ${{ needs.verify.outputs.signed == 'true' && 'release' || '' }}
     permissions:
       contents: read
+      actions: read # the runs of security.yml on the commit
     outputs:
       sums: ${{ steps.sums.outputs.sums }}
     steps:
@@ -156,6 +157,7 @@ sparse-checkout: |
 /scripts/lib.ps1
 /scripts/release-lib.ps1
 /scripts/release-sign.ps1
+/scripts/security-gate.ps1
 /src-tauri/updater.json
 '@
     }
@@ -174,6 +176,16 @@ path: ${{ runner.temp }}/assets
 . ./scripts/lib.ps1
 . ./scripts/release-lib.ps1
 Assert-AssetChecksums "$env:RUNNER_TEMP/assets" $env:SUMS
+'@
+    }
+    [ordered]@{
+        name = 'The security checks passed on this commit within a day'
+        if   = 'needs.verify.outputs.signed == ''true'''
+        env  = 'GH_TOKEN: ${{ github.token }}'
+        run  = @'
+|
+. ./scripts/security-gate.ps1
+Assert-SecurityPassed -Repo $env:GITHUB_REPOSITORY -Sha $env:GITHUB_SHA -Ref $env:GITHUB_REF
 '@
     }
     [ordered]@{
@@ -358,8 +370,8 @@ function Assert-JobSettings([string]$Name, $Job, [string]$Want) {
 }
 
 # Throws unless the steps are $Want, key for key and value for value, with no
-# `${{ }}` in a `run:` and none in an `env:` but a plain needs, secrets or
-# vars reference.
+# `${{ }}` in a `run:` and none in an `env:` but the job's token or a plain
+# needs, secrets or vars reference.
 function Assert-JobSteps([string]$Name, [object[]]$Steps, [object[]]$Want) {
     if ($Steps.Count -ne $Want.Count) { throw "$Name has $($Steps.Count) steps, not the $($Want.Count) allowed" }
     for ($i = 0; $i -lt $Want.Count; $i++) {
@@ -373,7 +385,7 @@ function Assert-JobSteps([string]$Name, [object[]]$Steps, [object[]]$Want) {
         }
         if ($step['run'] -match '\$\{\{') { throw "$Name step $($i + 1) puts an expression in its run" }
         foreach ($line in @($step['env'] -split "`n" | Where-Object { $_ })) {
-            if ($line -cnotmatch '^[A-Z_]+: \$\{\{ (needs\.[a-z]+\.outputs\.[a-z]+|secrets\.[A-Z_]+|vars\.[A-Z_]+) \}\}$') {
+            if ($line -cnotmatch '^[A-Z_]+: \$\{\{ (github\.token|needs\.[a-z]+\.outputs\.[a-z]+|secrets\.[A-Z_]+|vars\.[A-Z_]+) \}\}$') {
                 throw "$Name step $($i + 1) sets $line"
             }
         }
@@ -2101,8 +2113,8 @@ Set-Content -LiteralPath (Join-Path $out 'core-fingerprint.txt') '0123456789abcd
         $edit = { param($from, $to) if (-not $text.Contains($from)) { throw "no '$from' in release.yml" }; $text.Replace($from, $to) }
         $beforeSign = '      # The key goes to this step alone'
         $signRun = '        run: ./scripts/release-sign.ps1 -Dir "$env:RUNNER_TEMP/assets" -Version $env:VERSION -RequireTrustedPubkey'
-        Assert-Throws { Assert-ReleaseWorkflow (& $edit $beforeSign "      - name: Install`n        run: |`n          echo ready`n          pnpm install --frozen-lockfile`n$beforeSign") } 'sign has 8 steps'
-        Assert-Throws { Assert-ReleaseWorkflow (& $edit $beforeSign "      - uses: actions/setup-node@0123456789abcdef0123456789abcdef01234567`n$beforeSign") } 'sign has 8 steps'
+        Assert-Throws { Assert-ReleaseWorkflow (& $edit $beforeSign "      - name: Install`n        run: |`n          echo ready`n          pnpm install --frozen-lockfile`n$beforeSign") } 'sign has 9 steps'
+        Assert-Throws { Assert-ReleaseWorkflow (& $edit $beforeSign "      - uses: actions/setup-node@0123456789abcdef0123456789abcdef01234567`n$beforeSign") } 'sign has 9 steps'
         Assert-Throws { Assert-ReleaseWorkflow (& $edit $signRun "$signRun`n          pnpm install") } 'run is not the one allowed'
         Assert-Throws { Assert-ReleaseWorkflow (& $edit $signRun "        run: `${{ format('{0}{1} install', 'pn', 'pm') }}") } 'run is not the one allowed'
         Assert-Throws { Assert-ReleaseWorkflow (& $edit $signRun ($signRun -replace ' -RequireTrustedPubkey', '')) } 'run is not the one allowed'
@@ -2112,8 +2124,14 @@ Set-Content -LiteralPath (Join-Path $out 'core-fingerprint.txt') '0123456789abcd
         Assert-Throws {
             Assert-ReleaseWorkflow (& $edit '          VERSION: ${{ needs.verify.outputs.version }}' "          VERSION: `${{ needs.verify.outputs.version }}`n          BASH_ENV: `${{ format('x') }}")
         } 'env is not the one allowed'
+        # The check of the security runs is there, and the token is its alone.
+        $keyEnv = '          TONARIUS_UPDATER_TRUSTED_PUBKEY:'
+        Assert-Throws { Assert-ReleaseWorkflow (& $edit $keyEnv "          GH_TOKEN: `${{ github.token }}`n$keyEnv") } 'env is not the one allowed'
+        Assert-Throws { Assert-ReleaseWorkflow (& $edit ' -Ref $env:GITHUB_REF' ' -Ref $env:GITHUB_REF || $true') } 'run is not the one allowed'
+        $named = '      - name: The security checks passed on this commit within a day'
+        Assert-Throws { Assert-ReleaseWorkflow (& $edit $named "$named`n        continue-on-error: true") } 'step 4 has the keys'
         Assert-Throws { Assert-ReleaseWorkflow (& $edit "          sparse-checkout-cone-mode: false`n" '') } 'with is not the one allowed'
-        Assert-Throws { Assert-ReleaseWorkflow (& $edit "    timeout-minutes: 15`n    environment:" "    timeout-minutes: 15`n    container: node:24`n    environment:") } 'settings are not the ones allowed'
+        Assert-Throws { Assert-ReleaseWorkflow (& $edit "    runs-on: ubuntu-24.04`n    timeout-minutes: 95" "    runs-on: ubuntu-24.04`n    container: node:24`n    timeout-minutes: 95") } 'settings are not the ones allowed'
         Assert-Throws { Assert-ReleaseWorkflow (& $edit "    environment: `${{ needs.verify.outputs.signed == 'true' && 'release' || '' }}`n" '') } 'settings are not the ones allowed'
         Assert-Throws {
             Assert-ReleaseWorkflow (& $edit '        run: ./scripts/build-windows.ps1 -Installer' "        env:`n          KEY: `${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}`n        run: ./scripts/build-windows.ps1 -Installer")

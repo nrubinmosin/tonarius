@@ -63,7 +63,8 @@ Each text goes on where its table row stops.
 
 The sign job, on a fresh runner with only the signing files checked out (the
 release scripts and `updater.json`) and the bundle held to the build job's
-checksums, runs no dependency's code, no build and no container: the key is
+checksums, runs no dependency's code, no build and no container (the runner's `gh`
+reads the security checks' runs, in a step before the key's): the key is
 handled by the runner image's own OpenSSL (Ubuntu's `/usr/bin/openssl`, a 3.x;
 for `release.ps1 -Local` on Windows the one Git for Windows carries, a 3.x or
 a 4.x, found under the `InstallPath` its installer registered in

@@ -11,6 +11,7 @@ param(
     [string]$OpenSsl = 'openssl'
 )
 . "$PSScriptRoot/env-image-verify.ps1"
+. "$PSScriptRoot/security-gate.ps1"
 $version = Get-EnvImageVersion $Tag
 Assert-EnvImageDigest $Digest
 if ($MinTonarius -cnotmatch '\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z') {
@@ -24,6 +25,9 @@ if (!$Throwaway) {
         throw 'The protected env-release key and public key have not been set up'
     }
     Assert-EnvImageProvenance $Tag $Commit $Digest -RequireInstallerContract
+    # After all that takes time. The step before this one did the waiting, where
+    # no key is in reach.
+    Assert-SecurityPassed -Repo $EnvImageSource -Sha $Commit -Ref "refs/tags/$Tag" -WaitMinutes 0
 }
 
 $payload = [Text.Encoding]::UTF8.GetBytes(([ordered]@{

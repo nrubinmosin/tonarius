@@ -48,7 +48,7 @@ signing job and publishes the draft the workflow leaves.
      refused: releases go forward only); CI (`ci.yml`) has
      passed on that very commit as a push. A run not there yet is waited for up to five
      minutes, and one still going up to 45 minutes in all, so the tag can go out with
-     its commit.
+     its commit. [The security checks](#the-security-checks) have passed on it too.
    - **build** builds the NSIS installer with `scripts/build-windows.ps1` in the same
      Docker image as a local build. It also builds the Linux x86-64 environment
      core with `scripts/build-linux-core.ps1` using the pinned Rust toolchain on
@@ -62,7 +62,8 @@ signing job and publishes the draft the workflow leaves.
    - **sign** waits for a reviewer's approval of the `release` environment, the one
      approval of a release, and only then gets the key. It checks out only the files
      the signing reads (the release scripts and `src-tauri/updater.json`), checks the
-     build's files against their job's checksums, and runs `scripts/release-sign.ps1`,
+     build's files against their job's checksums, asks about
+     [the security checks](#the-security-checks) once more, and runs `scripts/release-sign.ps1`,
      which signs with the runner image's own OpenSSL 3 (Ubuntu's `/usr/bin/openssl`)
      and the release scripts' PowerShell, and nothing else: no dependency's code, no
      build, no container. OpenSSL opens the key (scrypt, as minisign encrypted it) and
@@ -123,9 +124,72 @@ signing job and publishes the draft the workflow leaves.
      latest *published* release, so a version that was tagged but never published has
      its changes told here; a link to the compare view from that release and to the
      CHANGELOG; and a link to [Verifying a release](#verifying-a-release).
-4. **Publish.** Look the draft over and publish it. Installed copies read `latest.json`
-   from the latest *published* release (`endpoint` in `src-tauri/updater.json`), so
+4. **Publish.** Look the draft over, and the Security tab once more, and publish it.
+   Installed copies read `latest.json` from the latest *published* release (`endpoint` in `src-tauri/updater.json`), so
    nothing reaches them before this.
+
+### The security checks
+
+CI says that the code works; `security.yml` says whether a crate has an advisory, a
+secret was committed and CodeQL has looked the code over, and its answer changes with no change
+to the code. So nothing is signed with a key that counts unless that workflow
+succeeded on the very commit within the last 24 hours (`scripts/security-gate.ps1`).
+It is asked twice, by the app's release and the environment image's alike: by
+**verify**, before anything is built, and by **sign** in the step before the key, as an
+approval can come days later. The image's signing step asks a third time, after it
+has checked the provenance.
+
+- **The newest run decides**: a push's to `master`, the weekly one or one by hand, each
+  of which scans the whole history for secrets. A green one before a red one does not
+  count, and neither does a pull request's: it checked the merge GitHub made for it.
+  Each of the workflow's jobs has to have succeeded.
+- **A run that was run again counts for nothing**, in part or whole: GitHub's pages do
+  not say which answer and time it lists for the jobs a re-run left out. Start a new one.
+- **24 hours**, since RustSec publishes advisories on most working days. What counts is
+  when the first of the run's jobs started. The checks are not run in the release itself: they would put
+  their tools into the job with the key, or an approval between them and the signing.
+- **A run still going** is waited for, up to 80 minutes, since CodeQL's jobs may take
+  70; one that is not there, up to 5. The image's signing step waits for none.
+- **What is left**: a run that begins, or an advisory that comes out, between the last
+  question and the signature, some seconds in which the key is read and used; and
+  whatever comes out in the up to 24 hours since the run, or before you publish.
+- **CodeQL's alerts stop nothing.** A green run says that the analysis ran and its
+  results went up, not that it found nothing. So before you approve the signing, look
+  at the repository's Security tab, **Code scanning**, for open alerts on `master`.
+
+When it stops a release, its message says which run and why:
+
+- **Too old, canceled or never there**: run the checks on the tag, which is a ref on
+  that commit (GitHub [takes a branch or a
+  tag](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)
+  there, not a commit), and when they passed re-run what failed of the release:
+
+  ```powershell
+  gh workflow enable security.yml             # only if GitHub switched it off
+  gh workflow run security.yml --ref v1.2.3
+  gh run rerun <the release's run> --failed   # sign may ask for the approval again
+  ```
+
+  GitHub [switches a workflow with a schedule
+  off](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+  in a public repository after 60 days without activity; no push starts it then, and
+  none can be started by hand.
+- **Still not done** after the wait: let that run end, then re-run what failed of the
+  release. Start no other: it would be the newest, and waited for in its turn.
+- **Failed**: read the run first. An advisory or a secret is mended in a new
+  commit, or an advisory ignored there with a reason and an expiry
+  ([development.md](development.md#supply-chain)), and that commit is released under a
+  new version. Only a failure of GitHub's or the network's own calls for a new run on the tag,
+  started as above and not as a re-run.
+
+GitHub re-runs a run [for 30
+days](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs),
+and the unsigned files are kept for 7; after that the tag needs a fresh run of the
+release (**Run workflow** on the tag, `dry-run` unchecked).
+
+Not held to it: a branch's dry run, which signs with a throwaway key, and
+`release.ps1 -Local`, which asks GitHub about no run. Look at the newest run of
+`security.yml` yourself before that one.
 
 ### What a release holds
 
@@ -168,7 +232,7 @@ To see the release's text before the bump is merged:
 ### Permissions, dry runs and the way without the workflow
 
 Every job holds only the permissions it uses: `contents: read` throughout, plus
-`actions: read` for verify, `id-token: write` and `attestations: write` for attest, and
+`actions: read` for verify and sign, which read the runs on the commit, `id-token: write` and `attestations: write` for attest, and
 `contents: write` for publish alone. Only sign holds the signing key, and only attest
 the OIDC token; the build, which runs the dependencies' code, holds neither. The
 workflow does not run on branch pushes or pull requests.
@@ -572,7 +636,7 @@ read, Attestations write, and OIDC. Sign has Contents, Packages and
 Attestations read, plus the protected key only after approval. Before
 approving, fetch `master` and the tag, resolve the tag to the same commit
 printed by the verify job, and confirm it is on reviewed `master` history.
-Open the **exact workflow and both signing scripts at that SHA**. Do not
+Open the **exact workflow and the three scripts the signing runs at that SHA**. Do not
 approve code only reviewed on a moving branch. Also review the recipe,
 snapshot pins, and the digest printed by the build job.
 
@@ -583,7 +647,7 @@ $commit = git rev-parse "$tag^{commit}"
 if ($LASTEXITCODE -or $commit -cne $reviewedSha) { throw 'Tag does not match the reviewed run' }
 git merge-base --is-ancestor $commit origin/master
 if ($LASTEXITCODE) { throw 'The tagged commit is not on reviewed master history' }
-foreach ($file in @('.github/workflows/env-image.yml', 'scripts/env-image-manifest.ps1', 'scripts/env-image-verify.ps1')) {
+foreach ($file in @('.github/workflows/env-image.yml', 'scripts/env-image-manifest.ps1', 'scripts/env-image-verify.ps1', 'scripts/security-gate.ps1')) {
     git show "${commit}:$file"
     if ($LASTEXITCODE) { throw "Cannot inspect $file at the tagged commit" }
 }
@@ -592,7 +656,10 @@ foreach ($file in @('.github/workflows/env-image.yml', 'scripts/env-image-manife
 Set `$tag` to the image tag and `$reviewedSha` to the verify job's full
 commit SHA. The signer uses only runner tools and the sparse-checked-out
 signing scripts. It checks the registry digest, platform, and verified
-provenance bound to this repository, workflow, tag and commit before signing.
+provenance bound to this repository, workflow, tag and commit before signing, and
+that [the security checks](#the-security-checks) passed on that commit within a day,
+as the verify job does before the build. CI it does not ask about: see that it passed
+before you tag, and look at the Security tab for CodeQL's open alerts.
 Publish has Contents write alone. It never uses the private key, and
 publishes each numbered prerelease with `--latest=false`, even if a newer
 run completed first. A stale run cannot move the pointer backward. The app's

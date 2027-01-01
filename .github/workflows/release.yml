@@ -43,16 +43,17 @@ defaults:
 
 jobs:
   # The version files agree with each other and with the tag, the tag is
-  # annotated and on the default branch, and CI has passed on the commit
-  # (scripts/release-verify.ps1). Nothing is built, and no secret is in
-  # reach, until this has passed.
+  # annotated and on the default branch, and CI and, where the run will sign,
+  # the security checks have passed on the commit (scripts/release-verify.ps1).
+  # Nothing is built, and no secret is in reach, until this has passed.
   verify:
     runs-on: ubuntu-24.04
-    # Mostly waiting for CI, when the tag was pushed with its commit.
-    timeout-minutes: 60
+    # Mostly waiting, when the tag was pushed with its commit: for CI up to 45
+    # minutes, then for the security checks up to 80.
+    timeout-minutes: 130
     permissions:
       contents: read
-      actions: read # the runs of ci.yml on the commit
+      actions: read # the runs of ci.yml and security.yml on the commit
     outputs:
       version: ${{ steps.verify.outputs.version }}
       tag: ${{ steps.verify.outputs.tag }}
@@ -131,13 +132,17 @@ jobs:
   # holding the key, and every signature held to RFC 8032's deterministic one;
   # OpenSSL then verifies the signature, field for field, before latest.json
   # takes it, and no message carries anything of the key's.
+  #
+  # Right before the key, the security checks are asked about once more
+  # (scripts/security-gate.ps1): the approval can come days after verify did.
   sign:
     needs: [verify, build]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 95 # up to 80 of them waiting for the security checks
     environment: ${{ needs.verify.outputs.signed == 'true' && 'release' || '' }}
     permissions:
       contents: read
+      actions: read # the runs of security.yml on the commit
     outputs:
       sums: ${{ steps.sums.outputs.sums }}
     steps:
@@ -149,6 +154,7 @@ jobs:
             /scripts/lib.ps1
             /scripts/release-lib.ps1
             /scripts/release-sign.ps1
+            /scripts/security-gate.ps1
             /src-tauri/updater.json
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -161,6 +167,13 @@ jobs:
           . ./scripts/lib.ps1
           . ./scripts/release-lib.ps1
           Assert-AssetChecksums "$env:RUNNER_TEMP/assets" $env:SUMS
+      - name: The security checks passed on this commit within a day
+        if: needs.verify.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . ./scripts/security-gate.ps1
+          Assert-SecurityPassed -Repo $env:GITHUB_REPOSITORY -Sha $env:GITHUB_SHA -Ref $env:GITHUB_REF
       # The key goes to this step alone, and from it only to OpenSSL, on its
       # input or by an environment variable's name. UPDATER_TRUSTED_PUBKEY, a variable of the `release`
       # environment, is `embedded` but for a key rotation's bridge release,

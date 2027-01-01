@@ -67,6 +67,7 @@ $steps = @(
                 # The release scripts' logic (release-lib.ps1) is PowerShell,
                 # run on the host like the scripts themselves.
                 @{ Name = 'release-lib tests'; File = 'scripts/release-lib.test.ps1' }
+                @{ Name = 'security gate tests'; File = 'scripts/security-gate.test.ps1' }
                 # These run check-text.ps1 over the tracked files too.
                 @{ Name = 'check-text tests and tracked files'; File = 'scripts/check-text.test.ps1' }
                 # These check the repository's own threat model too.
