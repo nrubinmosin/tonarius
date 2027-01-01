@@ -96,7 +96,8 @@ Rules for anyone (person or agent) changing Tonarius.
     GitHub, of the pushed HEAD, or with `-Push` of HEAD as it is (the `ui-check`
     skill has the pictures).
   - `./scripts/ci-wait.ps1` — waits for CI on HEAD. Exit 0: passed, 1: failed,
-    2: timeout, 3: it could not tell. Read the code itself: a pipe hides it.
+    2: timeout, 3: it could not tell, 4: passed, but a check of pushed commits did
+    not. Read the code itself: a pipe hides it.
   - `./scripts/fmt.ps1`, `pwsh -File scripts/check-text.ps1` and
     `./scripts/gate.ps1 -Group scripts` — rustfmt, US English, script checks.
   - `./scripts/test-build.ps1 -FromGitHub`, `./scripts/live-tests.ps1 -FromGitHub`

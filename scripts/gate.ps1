@@ -51,12 +51,14 @@ $steps = @(
         # whatever fails, each one's output comes whole as it ends, and the
         # summary gives each its time. One that has not ended by the limit is
         # stopped and fails, with what it had written. One that says "SKIPPED:"
-        # and why, for want of a tool, has not run, and the summary says so.
+        # and why, for want of a tool, has not run, and the summary says so. On a
+        # PC they leave most of it to whoever works there (Invoke-Sparing).
         Name  = 'script tests'
         Group = 'scripts'
+        Spare = $true
         Run   = {
             $shell = Get-Sh
-            # The longest first: they start in this order, a processor each.
+            # The longest first: they start in this order, so many at once.
             $tests = @(
                 @{ Name = 'check-private tests'; File = 'scripts/check-private.test.sh' }
                 @{ Name = 'private-names tests'; File = 'scripts/private-names.test.sh' }
@@ -116,10 +118,12 @@ $steps = @(
             # The slowest takes about a minute on a runner. A PC building
             # besides gets twice the time; CI ends the whole job after ten.
             $limit = [timespan]::FromMinutes($(if (Test-GitHubRunner) { 5 } else { 10 }))
-            Write-Host "side by side: $($tests.Name -join ', ')"
+            $atOnce = Get-TestsAtOnce
+            $nice = @(Get-NiceArgs)
+            Write-Host "side by side, $atOnce at once: $($tests.Name -join ', ')"
             $broken = [Collections.Generic.List[string]]::new()
             $skips = [Collections.Generic.List[string]]::new()
-            $tests | ForEach-Object -ThrottleLimit ([Environment]::ProcessorCount) -Parallel {
+            $tests | ForEach-Object -ThrottleLimit $atOnce -Parallel {
                 $test = $_
                 $timer = [Diagnostics.Stopwatch]::StartNew()
                 $lines = [Collections.Generic.List[string]]::new()
@@ -142,7 +146,9 @@ $steps = @(
                         $start.FileName = 'pwsh'
                         $ahead = '-NoProfile', '-File'
                     }
-                    foreach ($argument in @($ahead) + $file + @($test.Args | Where-Object { $_ })) { $start.ArgumentList.Add($argument) }
+                    $command = @($using:nice) + $start.FileName + @($ahead) + $file + @($test.Args | Where-Object { $_ })
+                    $start.FileName, $arguments = $command
+                    foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
                     $start.WorkingDirectory = $using:RepoRoot
                     $start.RedirectStandardOutput = $start.RedirectStandardError = $true
                     $process = [Diagnostics.Process]::Start($start)
@@ -319,7 +325,7 @@ $runSteps = {
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $result = 'ok'
         try {
-            & $step.Run $step
+            if ($step.Spare) { Invoke-Sparing $step.Run } else { & $step.Run $step }
         } catch {
             $result = "FAILED: $_"
             $script:failed += $step.Name

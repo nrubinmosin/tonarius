@@ -109,6 +109,11 @@ Check 'a log with room for all of it is shown whole' {
     Assert-Equal $lines.Count 9
     Assert-Equal $lines[1] 'line 1'
 }
+Check 'a log whose steps GitHub does not tell apart ends at the failure, not at the cleanup after it' {
+    $whole = ('building', 'no test matches', '##[error]Process completed with exit code 1.', 'Post job cleanup.', 'Cleaning up orphan processes' |
+            ForEach-Object { "build`tUNKNOWN STEP`t2026-11-19T17:13:11.0000000Z $_" }) -join "`n"
+    Assert-Equal (@(Format-FailedLog $whole 2) -join '|') '--- build / UNKNOWN STEP|    (1 earlier lines left out)|no test matches|##[error]Process completed with exit code 1.'
+}
 Check 'an empty log gives nothing' {
     Assert-Equal @(Format-FailedLog '').Count 0
 }
@@ -280,6 +285,32 @@ Check '-WaitAll goes on past a failed job and reads the logs once the run is com
     Assert-Equal $r.Code 1
     Assert-Equal ($r.Text -like '*Run 7: failure*--- rust-linux / Gate*error: boom*') $true
     Assert-Equal ($script:sleeps -join ',') '60'
+}
+Check 'a run over whose log gh does not give has it read from its jobs, and is told why' {
+    $replies = @{
+        'auth status' = $authOk; 'run list' = $listOk; 'run view' = Get-View 1 'completed' 'failure' "$good,$bad"
+        'actions/jobs/2/logs' = Ok "2026-11-19T17:13:12.0000000Z error: boom"
+    }
+    foreach ($none in (Fail 'log not found: 2'), (Ok '')) {
+        $replies['--log-failed'] = $none
+        $r = Invoke-Wait $replies
+        Assert-Equal $r.Code 1
+        Assert-Equal ($r.Text -like "*gave no log of the failed steps of rust-linux$(if ($none.Code) { ': log not found: 2' }); from the jobs' own*--- rust-linux*error: boom*") $true
+    }
+    $replies['actions/jobs/2/logs'] = Fail 'HTTP 404'
+    Assert-Equal ((Invoke-Wait $replies).Text -like '*rust-linux: its log could not be read either: HTTP 404; see u7*') $true
+}
+Check 'failed jobs that gh''s log leaves out have theirs read one by one' {
+    $jobs = (@($good) + @(11..15 | ForEach-Object { New-Job $_ "job-$_" 'completed' 'failure' })) -join ','
+    $replies = @{
+        'auth status' = $authOk; 'run list' = $listOk; 'run view' = Get-View 1 'completed' 'failure' $jobs
+        '--log-failed' = Ok "job-12`tGate`t2026-11-19T17:13:12.0000000Z error: in 12"
+    }
+    foreach ($id in 11, 13, 14, 15) { $replies["actions/jobs/$id/logs"] = Ok "2026-11-19T17:13:12.0000000Z error: in $id" }
+    $r = Invoke-Wait $replies
+    Assert-Equal $r.Code 1
+    Assert-Equal ($r.Text -like '*--- job-12 / Gate*in 12*of job-11, job-13, job-14, job-15; from*--- job-11*in 11*--- job-13*in 13*--- job-14*in 14*--- job-15*in 15*') $true
+    Assert-Equal @($script:calls | Where-Object { $_ -like '*actions/jobs/*' }).Count 4
 }
 Check 'a rerun between polls is followed: the new attempt decides, the old one never does' {
     $r = Invoke-Wait @{
@@ -471,15 +502,24 @@ Check 'another workflow''s runs are picked by their name and the mark in their t
 function New-Pushed([string]$Status, [string]$Conclusion, [int]$Id = 6, [string]$Sha = ('bbbbbbb1' * 5)) {
     "{`"databaseId`":$Id,`"headSha`":`"$Sha`",`"status`":`"$Status`",`"conclusion`":`"$Conclusion`",`"workflowName`":`"Pushed commits`",`"url`":`"u$Id`"}"
 }
-Check 'a push that failed the check of its commits fails the wait, though a newer one passed' {
+Check 'a push that failed the check of its commits is told apart from the run, which passed, by exit 4' {
     $good = New-Job 1 'frontend' 'completed' 'success'
     $replies = @{ 'auth status' = $authOk; 'run list' = $listOk; 'run view' = Get-View 1 'completed' 'success' $good }
-    foreach ($bad in 'failure', (Get-StoppedConclusion)) {
-        $replies['--limit 200'] = Ok "[$(New-Pushed completed $bad),$(New-Pushed completed success 8)]"
+    foreach ($end in 'failure', (Get-StoppedConclusion)) {
+        $replies['--limit 200'] = Ok "[$(New-Pushed completed $end),$(New-Pushed completed success 8)]"
         $r = Invoke-Wait $replies
-        Assert-Equal $r.Code 1
-        Assert-Equal ($r.Text -like '*did not pass for a push to slice/x*bbbbbbb1, run 6, u6*readable*tell the owner*') $true
+        Assert-Equal $r.Code 4
+        Assert-Equal ($r.Text -like '*CI itself passed*did not pass for a push to slice/x*bbbbbbb1 (another push), run 6, u6*readable*tell the owner*') $true
     }
+    $replies['--limit 200'] = Ok "[$(New-Pushed completed failure 6 'aaaaaaa2222222222222222222222222222222bb')]"
+    Assert-Equal ((Invoke-Wait $replies).Text -like '*aaaaaaa2 (this commit), run 6, u6*') $true
+    # Both wrong: the run's own failure is the code, and both are said.
+    $both = $replies.Clone()
+    $both['run view'] = Get-View 1 'completed' 'failure' $bad
+    $both['--log-failed'] = Ok "rust-linux`tGate`t2026-11-19T17:13:12.0000000Z error: boom"
+    $r = Invoke-Wait $both
+    Assert-Equal $r.Code 1
+    Assert-Equal ($r.Text -like '*error: boom*Two things are wrong. CI itself did not pass*aaaaaaa2 (this commit), run 6*') $true
     $replies['--limit 200'] = Ok "[$(New-Pushed completed success)]"
     Assert-Equal (Invoke-Wait $replies).Code 0
     # Only a slice branch has the check.

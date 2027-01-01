@@ -1,6 +1,6 @@
 #Requires -Version 7.4
 # Tests for release-lib.ps1, on copies of the repo's own version files in a
-# folder of their own under test-build/.
+# folder of their own in the system's temp.
 # Run: pwsh scripts/release-lib.test.ps1 (the gate runs it with the scripts group)
 . "$PSScriptRoot/lib.ps1"
 . "$PSScriptRoot/release-lib.ps1"
@@ -28,7 +28,10 @@ function Assert-Throws([scriptblock]$Block, [string]$Like) {
     throw 'did not throw'
 }
 
-$work = Join-Path $RepoRoot "test-build/release-lib-tests/$([guid]::NewGuid().ToString('n'))"
+# Not under test-build/, as other tests' folders are: git and OpenSSL on Windows
+# fail on a path of 260 characters, and what is made here is deep enough to
+# reach that in a checkout that is in a deep folder itself, as a worktree's.
+$work = Join-Path ([IO.Path]::GetTempPath()) "tonarius-release-lib-$([guid]::NewGuid().ToString('n').Substring(0, 8))"
 
 # A fresh tree holding copies of the repo's version files, and of
 # updater.json, whose endpoint names the repo.
@@ -1093,6 +1096,8 @@ To check the files: [Verifying a release](https://github.com/nrubinmosin/tonariu
 
     Check 'the release build''s artifacts are found by version' {
         $dir = Join-Path $work 'build'
+        # A build's folder is one of its checkout's.
+        $RepoRoot = $work
         $nsis = New-Item -ItemType Directory -Force (Join-Path $dir 'bundle/nsis')
         foreach ($name in 'other_1.9.10_x64-setup.exe', 'tonarius_1.9.1_x64-setup.exe', 'tonarius_1.9.1_x64-setup.exe.sig', 'tonarius_1.9.10_x64-setup.exe') {
             Set-Content (Join-Path $nsis $name) 'x'

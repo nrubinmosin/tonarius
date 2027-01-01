@@ -17,6 +17,8 @@
 #   ./scripts/quick.ps1 windows-check -Package tonarius-window
 #   ./scripts/quick.ps1 lint              clippy as CI runs it, Linux and Windows
 #   ./scripts/quick.ps1 shots -Scenes core-down,settings
+#   ./scripts/quick.ps1 shots -Scenes settings -Size 683x400,1280x800
+#                                         at those window sizes, in logical pixels
 #   ./scripts/quick.ps1 test-build        GitHub's build of the test build's exe,
 #                                         into test-build\tonarius-test.exe
 #   ./scripts/quick.ps1 live-tests        GitHub's build of the live tests, into
@@ -28,15 +30,23 @@
 #
 # -Filter and -Package are as windows-tests.ps1 and linux-check.ps1 take them.
 # -Package is what makes a build short: -Filter only picks what runs. -Repeat
-# (1 to 20) runs the built tests that many times over.
+# (1 to 20) runs the built tests that many times over. Each of -Filter, -Package,
+# -Scenes and -Size is at most 200 characters, its commas with it. A part of
+# -Filter that is in no test's name in the sources starts nothing (exit 3), or,
+# with edits there not committed, fails the run before it builds. One
+# that names only tests this build leaves out (ignored ones, another platform's)
+# is known once it is built, and fails the run then.
 #
 # Exit codes, as ci-wait.ps1 has them:
-#   0  the run succeeded
+#   0  the run succeeded; with -Push the check of pushed commits (pushed.yml) has
+#      passed for HEAD too
 #   1  the run did not succeed; its failed steps' logs are printed
 #   2  -TimeoutMinutes passed first
 #   3  it could not tell: the words, gh, git, or HEAD not pushed
-# With -Push, 0 takes the check of pushed commits (pushed.yml) to have passed for
-# HEAD too, and 1 is also one of the branch's that did not pass.
+#   4  with -Push: the run succeeded, but a check of pushed commits did not pass,
+#      for HEAD or an earlier push to the quick/ branch
+# What the run made is downloaded for 0, 1 and 4. Where that fails, 0 becomes 3;
+# 1 and 4 stay, and it is said.
 # The process ends with these under `pwsh -Command` too, whatever comes after
 # the script there (lib.ps1 Set-HostExitCode).
 #
@@ -47,6 +57,7 @@ param(
     [string[]]$Filter = @(),
     [string[]]$Package = @(),
     [string[]]$Scenes = @(),
+    [string[]]$Size = @(),
     [string]$Repeat = '1',
     # A branch of origin to run instead of HEAD.
     [string]$Ref,
@@ -69,7 +80,12 @@ function Stop-Script([string]$Message) {
 }
 
 if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Stop-Script 'gh (the GitHub CLI) is not on PATH: https://cli.github.com, then `gh auth login`.' }
-try { $words = Get-QuickWords $What $Filter $Package $Scenes $Repeat } catch { Stop-Script "$_" }
+try {
+    $words = Get-QuickWords $What $Filter $Package $Scenes $Repeat $Size
+    # Where the sources here are not those of the run (another branch's, or an
+    # edit not committed), the run looks at its own before it builds.
+    if (-not $Ref -and (Test-SourcesAtHead $RepoRoot)) { Assert-QuickFilter $words }
+} catch { Stop-Script "$_" }
 if (-not $Repo) {
     $origin = "$(git -C $RepoRoot remote get-url origin)".Trim()
     $Repo = Get-RepoFromUrl $origin

@@ -147,9 +147,18 @@ function Format-LogTail([string]$Heading, [string[]]$All, [int]$Lines) {
     $All | Select-Object -Last $Lines
 }
 
+# A job's log up to its last ##[error] line, where the failure is, without the
+# post-job cleanup after it; the whole of one that has none.
+function Select-ToLastError([string[]]$Lines) {
+    for ($i = $Lines.Count - 1; $i -ge 0; $i--) { if ($Lines[$i] -match '##\[error\]') { return $Lines[0..$i] } }
+    $Lines
+}
+
 # `gh run view --log-failed`'s lines ("job<TAB>step<TAB>timestamp text") cut to
 # the last $Lines of each job, which is where a failure is reported, under a
 # heading of the job and step; the timestamp and any color codes are dropped.
+# Where GitHub's log does not tell its steps apart (gh then says UNKNOWN STEP), a
+# job's lines are its whole log, and end in its cleanup.
 function Format-FailedLog([string]$Log, [int]$Lines = 40) {
     $groups = [ordered]@{}
     foreach ($line in $Log -split "\r?\n") {
@@ -160,20 +169,16 @@ function Format-FailedLog([string]$Log, [int]$Lines = 40) {
         $text = Remove-AnsiCodes ($parts[2] -replace '^\S+Z ?', '')
         $groups[$key].Add($text)
     }
-    foreach ($key in $groups.Keys) { Format-LogTail $key $groups[$key] $Lines }
+    foreach ($key in $groups.Keys) { Format-LogTail $key @(Select-ToLastError $groups[$key]) $Lines }
 }
 
 # Cut from a job's whole log (the REST endpoint's text, "timestamp text" lines) to
-# its last $Lines up to the last ##[error] line, where the failure is, not the
-# post-job cleanup after it, under a heading with the job's name; stamps and
-# color codes are dropped.
+# its last $Lines up to the failure, under a heading with the job's name; stamps
+# and color codes are dropped.
 function Format-JobLogTail([string]$Name, [string]$Log, [int]$Lines = 40) {
     $all = @($Log -split "\r?\n" | Where-Object { $_ } | ForEach-Object { Remove-AnsiCodes ($_ -replace '^\S+Z ?', '') })
-    $lastError = -1
-    for ($i = 0; $i -lt $all.Count; $i++) { if ($all[$i] -match '##\[error\]') { $lastError = $i } }
-    if ($lastError -ge 0) { $all = @($all[0..$lastError]) }
     if (-not $all) { return }
-    Format-LogTail $Name $all $Lines
+    Format-LogTail $Name @(Select-ToLastError $all) $Lines
 }
 
 # What a run's own conclusion says when it was stopped; GitHub's spelling.
@@ -264,9 +269,26 @@ function Get-CiJson($Ctx, [string]$Kind, [string[]]$GhArgs) {
     $null
 }
 
+# Prints the end of each of these jobs' logs, from the job log
+# endpoint; $Else says what there is to do for one that GitHub does not give.
+function Write-JobLogs($Ctx, $Run, $Jobs, [string]$Else) {
+    foreach ($job in $Jobs) {
+        $r = Invoke-Gh @('api', "repos/$($Ctx.Repo)/actions/jobs/$($job.databaseId)/logs")
+        Write-Host ''
+        if ($r.Code -or -not $r.Out) {
+            Write-Host "($($job.name): ${Else}: $(($r.Out -join ' ').Trim()); see $($Run.url))"
+        } else {
+            Format-JobLogTail $job.name ($r.Out -join "`n") $Ctx.LogLines | Write-Host
+        }
+    }
+}
+
 # Prints a run that did not succeed: its jobs, what failed, what still runs and
 # the failed logs. $Running says the run has not ended: its logs then come from
-# the job log endpoint, which GitHub answers while the run goes on.
+# the job log endpoint, which GitHub answers while the run goes on. Of a run that
+# has just ended gh may have none yet: it reads one archive of the whole run,
+# which GitHub makes at the end, and the jobs' own logs are there before it. It
+# may also have only some of the failed jobs': the others' are then read so.
 function Write-RunFailure($Ctx, $Run, $Jobs, [bool]$Running) {
     Write-Host ''
     Write-Host "Run $($Run.databaseId): $(if ($Running) { 'a job has failed, the run is still going' } else { $Run.conclusion })"
@@ -277,11 +299,16 @@ function Write-RunFailure($Ctx, $Run, $Jobs, [bool]$Running) {
     Format-FailedJobs $Jobs | Write-Host
     if (-not $Running) {
         $r = Invoke-Gh @('run', 'view', "$($Run.databaseId)", '-R', $Ctx.Repo, '--log-failed')
-        if ($r.Code) {
-            Write-Host "(the failed logs could not be read: $(($r.Out -join ' ').Trim()); see $($Run.url))"
-        } else {
+        $lines = @(if (-not $r.Code) { ($r.Out -join "`n") -split "\r?\n" | Where-Object { $_.Split("`t").Count -ge 3 } })
+        if ($lines) {
             Write-Host ''
-            Format-FailedLog ($r.Out -join "`n") $Ctx.LogLines | Write-Host
+            Format-FailedLog ($lines -join "`n") $Ctx.LogLines | Write-Host
+        }
+        $logged = @($lines | ForEach-Object { $_.Split("`t")[0] } | Select-Object -Unique)
+        $others = @(Get-FailedJobs $Jobs | Where-Object { $_.name -cnotin $logged })
+        if ($others) {
+            Write-Host "(gh gave no log of the failed steps of $($others.name -join ', ')$(if ($r.Code) { ": $(($r.Out -join ' ').Trim())" }); from the jobs' own:)"
+            Write-JobLogs $Ctx $Run $others 'its log could not be read either'
         }
         return
     }
@@ -291,15 +318,7 @@ function Write-RunFailure($Ctx, $Run, $Jobs, [bool]$Running) {
         Write-Host 'Still running (not waited for):'
         $unfinished | Write-Host
     }
-    foreach ($job in Get-FailedJobs $Jobs | Select-Object -First 3) {
-        $r = Invoke-Gh @('api', "repos/$($Ctx.Repo)/actions/jobs/$($job.databaseId)/logs")
-        Write-Host ''
-        if ($r.Code -or -not $r.Out) {
-            Write-Host "($($job.name): log available when the run ends: $(($r.Out -join ' ').Trim()); see $($Run.url))"
-        } else {
-            Format-JobLogTail $job.name ($r.Out -join "`n") $Ctx.LogLines | Write-Host
-        }
-    }
+    Write-JobLogs $Ctx $Run @(Get-FailedJobs $Jobs | Select-Object -First 3) 'log available when the run ends'
     Write-Host ''
     Write-Host 'The run was left going; nothing was rerun or canceled. -WaitAll waits for all of it.'
 }
@@ -324,10 +343,14 @@ function Select-PushedRuns($Runs) {
     }
 }
 
-# What to say of the runs of pushed.yml that did not pass for a branch.
-function Format-PushedFinds([string]$Branch, $Red) {
+# What to say of the runs of pushed.yml that did not pass for a branch; with $Sha
+# of each whether it is that commit's.
+function Format-PushedFinds([string]$Branch, $Red, [string]$Sha) {
     "The check of pushed commits (pushed.yml) did not pass for a push to ${Branch}:"
-    foreach ($run in $Red) { "  $($run.headSha.Substring(0, 8)), run $($run.databaseId), $($run.url)" }
+    foreach ($run in $Red) {
+        $of = if ($Sha) { if ($run.headSha.StartsWith($Sha, [StringComparison]::OrdinalIgnoreCase)) { ' (this commit)' } else { ' (another push)' } }
+        "  $($run.headSha.Substring(0, 8))$of, run $($run.databaseId), $($run.url)"
+    }
     'What it found stays readable on GitHub by that sha, though a newer push may have replaced it: read the run,'
     'and if it is a private name, tell the owner at once (AGENTS.md, "Nothing private"). No later push mends it;'
     'once it is dealt with, the slice goes on under a new branch name.'
@@ -466,7 +489,11 @@ function Wait-CiRun($Ctx, [string]$Branch, [string]$Sha, [int]$PollSeconds, [boo
                         if ($view.conclusion -eq (Get-StoppedConclusion)) { Stop-CiIfReplaced $Ctx $runBranch $Sha $runId }
                         Write-RunFailure $Ctx $view $view.jobs $false
                         $pushed = Get-PushedRuns $Ctx $runBranch
-                        if ($pushed.Red) { Format-PushedFinds $runBranch $pushed.Red | Write-Host -ForegroundColor Red }
+                        if ($pushed.Red) {
+                            Write-Host ''
+                            Write-Host "Two things are wrong. $($Ctx.Name) itself did not pass: its failures are above. And:" -ForegroundColor Red
+                            Format-PushedFinds $runBranch $pushed.Red $Sha | Write-Host -ForegroundColor Red
+                        }
                         return 1
                     }
                     # Without the list another run of the commit may be going:
@@ -486,8 +513,9 @@ function Wait-CiRun($Ctx, [string]$Branch, [string]$Sha, [int]$PollSeconds, [boo
                         Format-CiJobs $view.jobs | Write-Host
                         if (-not $pushed.Red) { return 0 }
                         Write-Host ''
-                        Format-PushedFinds $runBranch $pushed.Red | Write-Host -ForegroundColor Red
-                        return 1
+                        Write-Host "$($Ctx.Name) itself passed. What did not is apart from it:" -ForegroundColor Red
+                        Format-PushedFinds $runBranch $pushed.Red $Sha | Write-Host -ForegroundColor Red
+                        return 4
                     }
                     if ($pushed.Running) { $Ctx.Last = "run $runId passed; waiting for the check of pushed commits, run $($pushed.Running[0].databaseId)" }
                 }
@@ -526,8 +554,8 @@ function Wait-CiRun($Ctx, [string]$Branch, [string]$Sha, [int]$PollSeconds, [boo
 }
 
 # Waits for the CI run of a commit and prints how it ended; returns the exit code
-# of ci-wait.ps1 (0 success, 1 failed, 2 timeout, 3 gh, the arguments, or a
-# run that a newer push replaced). quick.ps1 waits for its own workflow by the
+# of ci-wait.ps1 (0 success, 1 failed, 2 timeout, 3 gh, the arguments, or a run
+# that a newer push replaced, 4 success, but not of a check of pushed commits). quick.ps1 waits for its own workflow by the
 # same rules: $Name its name, $Title the mark in its run's title, $Workflow ''
 # as GitHub cannot list by a file the default branch lacks; $Seen takes RunId.
 # With $NeedPushed success takes a check of this commit by pushed.yml that passed.

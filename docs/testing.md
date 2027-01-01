@@ -47,6 +47,9 @@ pushed HEAD, and CI is the gate:
 ./scripts/quick.ps1 windows-tests -Filter <name> -Repeat 20        # a flaky test
 ```
 
+`-Filter` and `-Package` take several, comma-separated, in at most 200 characters
+each.
+
 On a PC of your own the scripts work as well:
 
 ```powershell
