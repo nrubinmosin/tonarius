@@ -8,10 +8,10 @@
 //! 1. `<CLAUDE_CONFIG_DIR>/cache/model-catalog/*-cc.json`, the catalog the
 //!    CLI keeps for the account, while its `staleAt` has not passed;
 //! 2. what the CLI said in answer to the SDK's `initialize` control request
-//!    (`Query.supportedModels()`), asked on the account in the background
-//!    and remembered by Tonarius in `claude-models.json` in its data folder; a
-//!    stale catalog is returned at once meanwhile, and refreshed behind;
-//! 3. Claude Code's four aliases, Tonarius's own list.
+//!    (`Query.supportedModels()`). Tonarius keeps subscription answers for
+//!    the same sign-in in `claude-models.json`. Other answers stay in
+//!    memory during the cooldown.
+//! 3. a stale catalog or answer. Helpers also have a fallback of four aliases.
 //!
 //! Both formats are the CLI's, and the catalog file is not documented: a
 //! model in a form Tonarius does not know is left out of the list by itself, and
@@ -119,8 +119,7 @@ fn parse_catalog(text: &str) -> Option<Catalog> {
     let stale_at = v["staleAt"].as_u64()?;
     let config = &v["catalog"]["config"];
     // Each alias and the model it means where the account talks to Anthropic
-    // itself; `per_provider` is for Bedrock, Vertex and the like, which Tonarius's
-    // accounts do not run on.
+    // itself. Bedrock and Vertex have separate entries in `per_provider`.
     let targets: HashMap<&str, &str> = config["provider_alias_targets"]
         .as_object()
         .into_iter()
@@ -234,11 +233,14 @@ fn read_catalog(account_path: &str) -> Option<Catalog> {
 #[derive(Debug)]
 struct Answer {
     models: Vec<ClaudeModel>,
-    /// It is the account's own list, not what is offered to anyone.
-    signed_in: bool,
-    /// The full id of the model a session runs on when nothing names one
-    /// (the `default` entry's `resolvedModel`).
-    default_model: Option<String>,
+    auth: ModelAuth,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModelAuth {
+    SignedOut,
+    Alternate,
+    Subscription,
 }
 
 /// The `initialize` control response as Claude Code 2.1.322 writes it on
@@ -247,8 +249,8 @@ struct Answer {
 /// `supportedEffortLevels`), with `account` saying whether it was the
 /// account's list at all: signed out it is `{tokenSource: "none", …}`,
 /// signed in `{email, subscriptionType, apiProvider}` with no `tokenSource`.
-/// None when it is no such answer, or not one model in it reads; a model in
-/// a form Tonarius does not know is left out.
+/// A model in an unknown form is left out. A signed-out response can
+/// establish that the account's list is unavailable even with no rows.
 fn parse_initialize(line: &str, request_id: &str) -> Option<Answer> {
     let v: serde_json::Value = serde_json::from_str(line).ok()?;
     if v["type"] != "control_response" || v["response"]["request_id"] != request_id || v["response"]["subtype"] != "success" {
@@ -256,18 +258,24 @@ fn parse_initialize(line: &str, request_id: &str) -> Option<Answer> {
     }
     let r = &v["response"]["response"];
     let account = r["account"].as_object()?;
-    let signed_in = account.get("tokenSource").and_then(|t| t.as_str()) != Some("none") && account.contains_key("subscriptionType");
+    let source = account.get("tokenSource").and_then(|v| v.as_str());
+    let provider = account.get("apiProvider").and_then(|v| v.as_str());
+    let key = account.get("apiKeySource").and_then(|v| v.as_str());
+    let present = |value: &str| !value.is_empty() && value != "none";
+    let auth = if source == Some("none") {
+        ModelAuth::SignedOut
+    } else if account.get("subscriptionType").and_then(|v| v.as_str()).is_some_and(present) {
+        ModelAuth::Subscription
+    } else if source.is_some_and(present) || key.is_some_and(present) || matches!(provider, Some("bedrock" | "vertex" | "foundry")) {
+        ModelAuth::Alternate
+    } else {
+        ModelAuth::SignedOut
+    };
     let listed = r["models"].as_array()?;
-    let default_model = listed
-        .iter()
-        .find(|m| m["value"] == "default")
-        .and_then(|m| m["resolvedModel"].as_str())
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned);
     let models = listed
         .iter()
-        // The CLI's own "Default (recommended)" entry: the model it stands
-        // for is listed under its own name too.
+        // The "Default (recommended)" picker line does not establish
+        // which model a `-p` or interactive launch uses.
         .filter(|m| m["value"] != "default")
         .filter_map(|m| {
             let value = m["value"].as_str().filter(|s| !s.is_empty())?;
@@ -287,7 +295,7 @@ fn parse_initialize(line: &str, request_id: &str) -> Option<Answer> {
             })
         })
         .collect::<Vec<_>>();
-    (!models.is_empty()).then_some(Answer { models, signed_in, default_model })
+    (!models.is_empty() || auth == ModelAuth::SignedOut).then_some(Answer { models, auth })
 }
 
 /// The line that asks: what the SDK sends first, before any prompt.
@@ -682,9 +690,7 @@ fn initialize<H: Send + 'static>(mut asked: Asked, held: H, pending: Counted, wi
 pub(crate) struct Said {
     pub(crate) models: Vec<ClaudeModel>,
     /// Whether it is the account's own list (`parse_initialize`).
-    pub(crate) signed_in: bool,
-    /// What it runs on when nothing names a model (`Answer`).
-    default_model: Option<String>,
+    pub(crate) auth: ModelAuth,
     /// The version that ran, from the hold on the very directory it was
     /// started from; None for an exe that is no managed copy.
     pub(crate) version: Option<String>,
@@ -716,6 +722,7 @@ fn ask_cli(account_path: &str, (exe, on_version, prefix): AskExe) -> Option<Said
     if !crate::token_use::allowed("asking Claude Code for its models", account_path) {
         return None;
     }
+    let slot = crate::chat_models::probe_slot();
     let version = version_of(&on_version);
     let cwd = crate::paths::data_dir().join(ASK_CWD);
     if let Err(e) = crate::secret::private_dir(&cwd) {
@@ -757,9 +764,9 @@ fn ask_cli(account_path: &str, (exe, on_version, prefix): AskExe) -> Option<Said
             return None;
         }
     };
-    let answer = initialize(asked, (on_version, rewriting), counted, ASK_TIMEOUT, EXIT_GRACE);
+    let answer = initialize(asked, (on_version, rewriting, slot), counted, ASK_TIMEOUT, EXIT_GRACE);
     match answer {
-        Some(Some(Answer { models, signed_in, default_model })) => Some(Said { models, signed_in, default_model, version }),
+        Some(Some(Answer { models, auth })) => Some(Said { models, auth, version }),
         Some(None) => {
             surprise(account_path, "initialize", "the CLI's initialize answer is not in the format Tonarius knows");
             None
@@ -791,11 +798,7 @@ struct Remembered {
     /// another's answer is asked again. None where it is not known.
     #[serde(default)]
     version: Option<String>,
-    /// What the CLI runs on when nothing names a model. None where the
-    /// answer did not say.
-    #[serde(default)]
-    default_model: Option<String>,
-    /// Whose answer it is (`who`): the default goes by the plan, so another
+    /// Whose answer it is (`who`): the catalog goes by the plan, so another
     /// sign-in's is not this one's. None where it is not known.
     #[serde(default)]
     who: Option<String>,
@@ -803,11 +806,6 @@ struct Remembered {
 
 /// How long an answer stands before it is asked again, behind.
 const REMEMBERED_FOR_MS: u64 = 6 * 3600 * 1000;
-
-/// The same for the default alone, asked for as New chat opens: a folder
-/// ticked as trusted there waits until the CLI asked is gone
-/// (`rewriting_claude_config`), so it is asked no oftener than it has to be.
-const DEFAULT_FOR_MS: u64 = 24 * 3600 * 1000;
 
 /// What the CLI last said per account, in Tonarius's data folder: an account
 /// that has never run since keeps its list across restarts.
@@ -929,16 +927,37 @@ fn restrictions(account_path: &str) -> String {
 /// `choose`, with the catalog left out under restrictions and an answer given
 /// under other restrictions than today's dropped, current or not: it would
 /// list what the account may no longer pick, or leave out what it now may.
-fn choose_under(catalog: Option<Catalog>, remembered: Option<Remembered>, restrictions: &str, version: Option<&str>, now: u64) -> Known {
+fn choose_under(
+    catalog: Option<Catalog>,
+    remembered: Option<Remembered>,
+    restrictions: &str,
+    who: Option<&str>,
+    version: Option<&str>,
+    now: u64,
+) -> Known {
     let catalog = catalog.filter(|_| restrictions.is_empty());
-    choose(catalog, remembered.filter(|r| r.restrictions == restrictions), version, now)
+    let remembered = remembered.filter(|r| r.restrictions == restrictions && who.is_some() && r.who.as_deref() == who);
+    choose(catalog, remembered, version, now)
 }
 
 fn known(account_path: &str) -> Known {
     let restrictions = restrictions(account_path);
     let catalog = if restrictions.is_empty() { read_catalog(account_path) } else { None };
+    let now = crate::throttle::now_ms();
+    let catalog = match catalog {
+        Some(catalog) if now < catalog.stale_at => return Known::Current(catalog.models),
+        catalog => catalog,
+    };
     let version = crate::cli::current_version(Provider::Claude);
-    choose_under(catalog, remembered(account_path), &restrictions, version.as_deref(), crate::throttle::now_ms())
+    let remembered = remembered(account_path);
+    let who = remembered.as_ref().and_then(|_| who(account_path));
+    let known = choose_under(catalog, remembered, &restrictions, who.as_deref(), version.as_deref(), now);
+    if matches!(known, Known::Current(_)) {
+        return known;
+    }
+    let key = crate::paths::path_key(account_path);
+    let login = crate::accounts::login_stamp(Provider::Claude, account_path);
+    asking().lock().unwrap_or_else(|e| e.into_inner()).recent(&key, version.as_deref(), login, &restrictions).map_or(known, Known::Current)
 }
 
 /// The list as far as it can be had without running the CLI, the aliases
@@ -957,12 +976,21 @@ pub(crate) fn catalog_models(account_path: &str) -> Vec<ClaudeModel> {
 }
 
 /// The accounts whose list the CLI is being asked for now, and the version
-/// last asked and when: one ask per account at a time, and not again of that
-/// version for a few minutes after one that brought nothing.
+/// last asked and when. Recent replies outside a known subscription can be
+/// used during that same cooldown without writing them to the account store.
 #[derive(Default)]
 struct Asking {
     now: HashSet<String>,
-    last: HashMap<String, (Option<String>, Instant)>,
+    last: HashMap<String, (Option<String>, Option<crate::accounts::LoginStamp>, Instant)>,
+    transient: HashMap<String, Transient>,
+}
+
+struct Transient {
+    version: Option<String>,
+    login: Option<crate::accounts::LoginStamp>,
+    restrictions: String,
+    at: Instant,
+    models: Vec<ClaudeModel>,
 }
 
 fn asking() -> &'static Mutex<Asking> {
@@ -973,14 +1001,34 @@ fn asking() -> &'static Mutex<Asking> {
 const ASK_AGAIN_AFTER: Duration = Duration::from_secs(10 * 60);
 
 impl Asking {
+    fn recent(
+        &mut self,
+        key: &str,
+        version: Option<&str>,
+        login: Option<crate::accounts::LoginStamp>,
+        restrictions: &str,
+    ) -> Option<Vec<ClaudeModel>> {
+        let kept = self.transient.get(key)?;
+        if kept.at.elapsed() < ASK_AGAIN_AFTER
+            && kept.version.as_deref() == version
+            && kept.login == login
+            && kept.restrictions == restrictions
+        {
+            return Some(kept.models.clone());
+        }
+        self.transient.remove(key);
+        None
+    }
+
     /// Whether `version` may be asked for the account `key` now; if so, it is
     /// counted as asked.
-    fn begin(&mut self, key: &str, version: Option<String>) -> bool {
-        let lately = self.last.get(key).is_some_and(|(asked, at)| *asked == version && at.elapsed() < ASK_AGAIN_AFTER);
+    fn begin(&mut self, key: &str, version: Option<String>, login: Option<crate::accounts::LoginStamp>) -> bool {
+        let lately =
+            self.last.get(key).is_some_and(|(asked, stamp, at)| *asked == version && *stamp == login && at.elapsed() < ASK_AGAIN_AFTER);
         if lately || !self.now.insert(key.to_owned()) {
             return false;
         }
-        self.last.insert(key.to_owned(), (version, Instant::now()));
+        self.last.insert(key.to_owned(), (version, login, Instant::now()));
         true
     }
 }
@@ -989,6 +1037,7 @@ impl Asking {
 struct Ask {
     account_path: String,
     exe: AskExe,
+    login: Option<crate::accounts::LoginStamp>,
 }
 
 impl Drop for Ask {
@@ -1003,48 +1052,73 @@ impl Drop for Ask {
 fn begin_ask(account_path: &str) -> Option<Ask> {
     crate::elevation::guard().ok()?;
     let exe = crate::cli::for_account(Provider::Claude, account_path, None).ok()?;
-    let begun = asking().lock().unwrap_or_else(|e| e.into_inner()).begin(&crate::paths::path_key(account_path), version_of(&exe.1));
-    begun.then(|| Ask { account_path: account_path.to_owned(), exe })
+    let login = crate::accounts::login_stamp(Provider::Claude, account_path);
+    let begun = asking().lock().unwrap_or_else(|e| e.into_inner()).begin(&crate::paths::path_key(account_path), version_of(&exe.1), login);
+    begun.then(|| Ask { account_path: account_path.to_owned(), exe, login })
 }
 
 /// Asks the CLI; what it says is remembered. None when it said nothing usable.
-fn ask(mut ask: Ask) -> Option<Vec<ClaudeModel>> {
+fn ask(mut ask: Ask, run: impl FnOnce(&str, AskExe) -> Option<Said>) -> Option<Vec<ClaudeModel>> {
     let account_path = ask.account_path.clone();
     // As the settings and the sign-in are when it starts: an answer is kept
     // under them.
     let (restrictions, who) = (restrictions(&account_path), who(&account_path));
     // The hold goes with the CLI; `ask` still counts it until this returns.
     let exe = (std::mem::take(&mut ask.exe.0), ask.exe.1.take(), ask.exe.2);
-    let said = ask_cli(&account_path, exe)?;
-    let models = said.models.clone();
-    if let Some(answer) = to_keep(said, restrictions, who, crate::throttle::now_ms()) {
-        remember(&account_path, answer);
+    let Said { mut models, auth, version } = run(&account_path, exe)?;
+    if auth == ModelAuth::SignedOut {
+        models.clear();
+    }
+    if auth == ModelAuth::Subscription && who.is_some() {
+        remember(&account_path, Remembered { at: crate::throttle::now_ms(), models: models.clone(), restrictions, version, who });
+    } else {
+        let answer = Transient { version, login: ask.login, restrictions, at: Instant::now(), models: models.clone() };
+        asking().lock().unwrap_or_else(|e| e.into_inner()).transient.insert(crate::paths::path_key(&account_path), answer);
     }
     Some(models)
 }
 
-/// What is kept of an answer. Signed out, the CLI lists what it would offer
-/// anyone, not this account: good for this once, not to keep.
-fn to_keep(said: Said, restrictions: String, who: Option<String>, at: u64) -> Option<Remembered> {
-    let Said { models, signed_in, default_model, version } = said;
-    signed_in.then_some(Remembered { at, models, restrictions, version, default_model, who })
+pub fn models_for(account_path: &str) -> Vec<ClaudeModel> {
+    models_for_with(account_path, || begin_ask(account_path).and_then(|begun| ask(begun, ask_cli)))
 }
 
-pub fn models_for(account_path: &str) -> Vec<ClaudeModel> {
-    match known(account_path) {
-        Known::Current(m) => m,
-        Known::Stale(m) => {
-            ask_behind(account_path);
-            m
+fn models_for_with(account_path: &str, probe: impl FnOnce() -> Option<Vec<ClaudeModel>>) -> Vec<ClaudeModel> {
+    if let Known::Current(models) = known(account_path) {
+        return models;
+    }
+    let key = crate::paths::path_key(account_path);
+    await_ask(&key, ASK_LONGEST);
+    if let Known::Current(models) = known(account_path) {
+        return models;
+    }
+    if let Some(models) = probe() {
+        if models.is_empty() {
+            return models;
         }
-        Known::Nothing => begin_ask(account_path).and_then(ask).unwrap_or_else(aliases),
+        // A fresh catalog can include models that initialize omits.
+        return match known(account_path) {
+            Known::Current(listed) => listed,
+            _ => models,
+        };
+    }
+    match known(account_path) {
+        Known::Current(models) | Known::Stale(models) => models,
+        Known::Nothing => vec![],
     }
 }
 
+pub(crate) fn login_changed(account_path: &str) {
+    let key = crate::paths::path_key(account_path);
+    let mut asking = asking().lock().unwrap_or_else(|e| e.into_inner());
+    asking.last.remove(&key);
+    asking.transient.remove(&key);
+}
+
 /// A thread only for an ask that goes ahead: every helper's launch comes here.
+#[cfg(not(test))]
 fn ask_behind(account_path: &str) {
     if let Some(begun) = begin_ask(account_path) {
-        std::thread::spawn(move || ask(begun));
+        std::thread::spawn(move || ask(begun, ask_cli));
     }
 }
 
@@ -1054,80 +1128,6 @@ fn await_ask(key: &str, within: Duration) {
     while asking().lock().unwrap_or_else(|e| e.into_inner()).now.contains(key) && Instant::now() < deadline {
         std::thread::sleep(LEAVING_POLL);
     }
-}
-
-/// The default a kept answer gives, and whether to ask again behind it: one
-/// given under other restrictions, to another sign-in or by another CLI
-/// version is not this one's.
-fn default_in(answer: Option<Remembered>, restrictions: &str, who: &str, version: Option<&str>, now: u64) -> Option<(String, bool)> {
-    let answer = answer.filter(|r| version.is_some() && r.version.as_deref() == version && r.restrictions == restrictions)?;
-    let answer = Some(answer).filter(|r| r.who.as_deref() == Some(who))?;
-    Some((answer.default_model?, now.saturating_sub(answer.at) >= DEFAULT_FOR_MS))
-}
-
-fn default_kept(account_path: &str) -> Option<(String, bool)> {
-    let version = crate::cli::current_version(Provider::Claude);
-    let who = who(account_path)?;
-    default_in(remembered(account_path), &restrictions(account_path), &who, version.as_deref(), crate::throttle::now_ms())
-}
-
-/// The model Claude Code runs a chat of the account on where no settings file
-/// names one, by its full id, for New chat to show; None where the CLI does
-/// not say. The catalog file does not have it, so an account with a current
-/// catalog may be asked for this alone. An ask already under way is waited
-/// for: it brings the same answer.
-fn default_model_for(account_path: &str) -> Option<String> {
-    // Signed out, no answer would be kept.
-    who(account_path)?;
-    if let Some((model, stale)) = default_kept(account_path) {
-        if stale {
-            ask_behind(account_path);
-        }
-        return Some(model);
-    }
-    match begin_ask(account_path) {
-        Some(begun) => {
-            ask(begun);
-        }
-        None => await_ask(&crate::paths::path_key(account_path), ASK_LONGEST),
-    }
-    default_kept(account_path).map(|(model, _)| model)
-}
-
-/// Whether the variable `name` has a say in the model a chat with none picked
-/// runs on: `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_MODEL` or a family's
-/// `ANTHROPIC_DEFAULT_OPUS_MODEL`. In any case, as Windows takes it.
-fn names_a_model(name: &str) -> bool {
-    let name = name.to_ascii_uppercase();
-    name == "ANTHROPIC_MODEL" || (name.starts_with("ANTHROPIC_DEFAULT_") && name.ends_with("MODEL"))
-}
-
-/// Whether the default the CLI gave the ask is what a chat in `folder` runs
-/// on. Not where a variable names a model, in a settings file or among those
-/// the chat inherits: the `initialize` answer leaves `ANTHROPIC_MODEL` out
-/// (2.1.356), and the ask runs in an empty folder, without a project's
-/// files. Nor where a settings file will not read, which may set one.
-fn own_default_holds(account_path: &str, folder: &str, managed: &Path, inherited: impl Iterator<Item = String>) -> bool {
-    let Some(files) = crate::claude::defaults::settings_of(account_path, folder, managed) else { return false };
-    let in_files = files.iter().filter_map(|f| f["env"].as_object()).flatten().filter(|(_, v)| !v.is_null()).map(|(k, _)| k.clone());
-    !in_files.chain(inherited).any(|name| names_a_model(&name))
-}
-
-/// Async and off to a blocking thread, as `claude_models` is and under the
-/// same check of the path. None too where the CLI's own default may not be
-/// what the chat runs on (`own_default_holds`).
-pub async fn claude_default_model(account_path: OrEmpty<AccountPath>, folder: String) -> Option<String> {
-    let account_path = account_path.into_string();
-    if account_path.is_empty() {
-        return None;
-    }
-    let own = move || {
-        // The core's own variables are the chat's too (`pty::clean_env`).
-        let inherited = std::env::vars_os().map(|(name, _)| name.to_string_lossy().into_owned());
-        let managed = crate::claude::defaults::managed_dir();
-        own_default_holds(&account_path, &folder, &managed, inherited).then(|| default_model_for(&account_path)).flatten()
-    };
-    crate::runtime::spawn_blocking(own).await.ok().flatten()
 }
 
 #[cfg(test)]
@@ -1222,8 +1222,8 @@ mod tests {
         assert!(c.models[..6].iter().all(|m| !m.more && m.default_effort.as_deref() == Some("medium")));
         assert!(!slugs(&c.models).contains(&"claude-sonnet-4-6"), "deprecated and disabled");
         let line = serde_json::from_str::<serde_json::Value>(INITIALIZE_2_1_354).unwrap().to_string();
-        let Answer { models: m, signed_in, .. } = parse_initialize(&line, "r1").unwrap();
-        assert!(!signed_in, "recorded on a signed-out throwaway account");
+        let Answer { models: m, auth } = parse_initialize(&line, "r1").unwrap();
+        assert_eq!(auth, ModelAuth::SignedOut, "recorded on a signed-out throwaway account");
         assert_eq!(slugs(&m), ["opus", "fable", "sonnet", "haiku"]);
         for models in [&c.models, &m] {
             let id = |slug: &str| models.iter().find(|m| m.slug == slug).and_then(|m| m.model_id.clone());
@@ -1341,8 +1341,8 @@ mod tests {
     fn the_initialize_answer_lists_the_aliases_with_their_levels() {
         // The fixture is pretty-printed; the CLI writes it as one line.
         let line = serde_json::from_str::<serde_json::Value>(INITIALIZE).unwrap().to_string();
-        let Answer { models: m, signed_in, .. } = parse_initialize(&line, "r1").unwrap();
-        assert!(!signed_in, "recorded on a signed-out throwaway account");
+        let Answer { models: m, auth } = parse_initialize(&line, "r1").unwrap();
+        assert_eq!(auth, ModelAuth::SignedOut, "recorded on a signed-out throwaway account");
         assert_eq!(slugs(&m), ["opus", "fable", "sonnet", "haiku"], "no `default` entry");
         assert_eq!(m[0].model_id.as_deref(), Some("claude-opus-5-5"));
         assert_eq!(m[0].display_name, "Opus");
@@ -1355,8 +1355,8 @@ mod tests {
         // Recorded on a signed-in clone (its email taken out): the same four
         // aliases, no older models, and an account with no `tokenSource`.
         let line = serde_json::from_str::<serde_json::Value>(INITIALIZE_SIGNED_IN).unwrap().to_string();
-        let Answer { models: m, signed_in, .. } = parse_initialize(&line, "r1").unwrap();
-        assert!(signed_in);
+        let Answer { models: m, auth } = parse_initialize(&line, "r1").unwrap();
+        assert_eq!(auth, ModelAuth::Subscription);
         assert_eq!(slugs(&m), ["opus", "fable", "sonnet", "haiku"]);
         assert_eq!(m[3].model_id.as_deref(), Some("claude-haiku-5-5"));
     }
@@ -1372,8 +1372,8 @@ mod tests {
             { "value": "opus", "displayName": "Opus", "supportsEffort": true, "supportedEffortLevels": ["low", "high"] },
             { "value": "claude-haiku-4-5-20251001", "displayName": "Haiku 4.5", "supportsEffort": false }
         ]));
-        let Answer { models: m, signed_in, .. } = parse_initialize(&ok, "r1").unwrap();
-        assert!(signed_in);
+        let Answer { models: m, auth } = parse_initialize(&ok, "r1").unwrap();
+        assert_eq!(auth, ModelAuth::Subscription);
         assert!(m[1].more && m[1].efforts.is_empty());
         assert!(parse_initialize(&ok, "r2").is_none(), "another request's answer");
         let odd = serde_json::json!([
@@ -1392,64 +1392,64 @@ mod tests {
         assert!(parse_initialize(&line(serde_json::json!([])), "r1").is_none());
     }
 
-    /// The `default` entry is no row of the list, but names the model a
-    /// session runs on when nothing else does.
     #[test]
-    fn an_initialize_answer_names_the_clis_own_default() {
-        for (fixture, id) in
-            [(INITIALIZE, "claude-opus-5-5"), (INITIALIZE_SIGNED_IN, "claude-opus-5-5"), (INITIALIZE_2_1_354, "claude-opus-5-6")]
-        {
-            let mut v: serde_json::Value = serde_json::from_str(fixture).unwrap();
-            let said = |v: &serde_json::Value| parse_initialize(&v.to_string(), "r1").unwrap().default_model;
-            assert_eq!(said(&v).as_deref(), Some(id));
-            let models = &mut v["response"]["response"]["models"];
-            models[0]["resolvedModel"] = 5.into();
-            assert_eq!(said(&v), None, "a form Tonarius does not know");
-            v["response"]["response"]["models"].as_array_mut().unwrap().remove(0);
-            assert_eq!(said(&v), None);
+    #[ignore = "subprocess fixture for model discovery"]
+    fn model_probe_child() {
+        let fixture = match std::env::var("TONARIUS_MODEL_PROBE_FIXTURE").as_deref() {
+            Ok("api-key") => include_str!("testdata/initialize-api-key.json"),
+            Ok("signed-out") => include_str!("testdata/initialize-signed-out-fixture.json"),
+            _ => return,
+        };
+        let reply: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        println!("{reply}");
+        Write::flush(&mut std::io::stdout()).unwrap();
+        std::process::exit(0);
+    }
+
+    fn discover_twice(fixture: &str, expected: &[&str]) {
+        let dir = std::env::temp_dir().join(format!("tonarius-claude-probe-{fixture}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_str().unwrap();
+        let key = crate::paths::path_key(path);
+        let version = crate::cli::current_version(Provider::Claude);
+        let mut launches = 0;
+        for _ in 0..2 {
+            let models = models_for_with(path, || {
+                if !super::asking().lock().unwrap().begin(&key, version.clone(), None) {
+                    return None;
+                }
+                let begun = Ask { account_path: path.into(), exe: (PathBuf::new(), None, &[]), login: None };
+                ask(begun, |_, _| {
+                    launches += 1;
+                    let mut child = Command::new(std::env::current_exe().unwrap());
+                    child
+                        .args(["--ignored", "--exact", "claude::models::tests::model_probe_child", "--nocapture"])
+                        .env("TONARIUS_MODEL_PROBE_FIXTURE", fixture);
+                    let (code, output) = crate::cli::probe::run_within(child, "model probe fixture", Duration::from_secs(10)).unwrap();
+                    assert_eq!(code, Some(0));
+                    let line = output.lines().find(|line| line.starts_with('{')).unwrap();
+                    let Answer { models, auth } = parse_initialize(line, "r1").unwrap();
+                    Some(Said { models, auth, version: version.clone() })
+                })
+            });
+            assert_eq!(slugs(&models), expected);
+            assert_eq!(slugs(&models_known(path)), expected);
         }
+        assert_eq!(launches, 1);
+        assert!(remembered(path).is_none());
+        assert!(!super::asking().lock().unwrap().begin(&key, version, None), "neither answer lifts the cooldown");
+        login_changed(path);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn a_kept_default_is_this_versions_and_sign_ins_under_these_restrictions() {
-        let kept = |default: Option<&str>| {
-            Some(Remembered {
-                at: 1000,
-                models: aliases(),
-                restrictions: "r".into(),
-                version: Some("2.1.354".into()),
-                default_model: default.map(str::to_owned),
-                who: Some("me".into()),
-            })
-        };
-        let default_in = |answer, restrictions, version, now| default_in(answer, restrictions, "me", version, now);
-        let opus = Some("claude-opus-5-6");
-        let fresh = 1000 + DEFAULT_FOR_MS - 1;
-        assert_eq!(default_in(kept(opus), "r", Some("2.1.354"), fresh), Some(("claude-opus-5-6".into(), false)));
-        assert_eq!(default_in(kept(opus), "r", Some("2.1.354"), fresh + 1), Some(("claude-opus-5-6".into(), true)), "asked again behind");
-        assert_eq!(default_in(kept(opus), "r", Some("2.1.355"), fresh), None);
-        assert_eq!(default_in(kept(opus), "r", None, fresh), None);
-        assert_eq!(default_in(kept(opus), "", Some("2.1.354"), fresh), None);
-        assert_eq!(default_in(kept(None), "r", Some("2.1.354"), fresh), None, "kept without the default");
-        assert_eq!(default_in(None, "r", Some("2.1.354"), fresh), None);
-        for who in [Some("someone else".to_owned()), None] {
-            let other = kept(opus).map(|r| Remembered { who, ..r });
-            assert_eq!(default_in(other, "r", Some("2.1.354"), fresh), None, "another sign-in's");
-        }
+    fn alternate_auth_models_are_reused_without_a_second_probe_or_disk_entry() {
+        discover_twice("api-key", &["sonnet"]);
     }
 
-    /// An answer is kept with its default, for the one it was given to; a
-    /// signed-out one not at all.
     #[test]
-    fn an_answer_is_kept_with_its_default_and_whose_it_is() {
-        let said = |fixture: &str| {
-            let line = serde_json::from_str::<serde_json::Value>(fixture).unwrap().to_string();
-            let Answer { models, signed_in, default_model } = parse_initialize(&line, "r1").unwrap();
-            Said { models, signed_in, default_model, version: Some("2.1.322".into()) }
-        };
-        let kept = to_keep(said(INITIALIZE_SIGNED_IN), "r".into(), Some("me".into()), 5);
-        assert_eq!(default_in(kept, "r", "me", Some("2.1.322"), 6), Some(("claude-opus-5-5".into(), false)));
-        assert!(to_keep(said(INITIALIZE), "r".into(), Some("me".into()), 5).is_none());
+    fn signed_out_models_give_no_list_and_keep_the_probe_cooldown() {
+        discover_twice("signed-out", &[]);
     }
 
     #[test]
@@ -1476,50 +1476,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Whether the CLI's own default holds with `said` in each settings file
-    /// in turn (the account's, a project's, the machine's), then with none
-    /// and `inherited` in the environment.
-    fn holds(tag: &str, said: &str, inherited: &[&str]) -> [bool; 4] {
-        let root = std::env::temp_dir().join(format!("tonarius-claude-models-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let (account, folder, managed) = (root.join("account"), root.join("folder"), root.join("managed"));
-        for dir in [&account, &folder.join(".claude"), &managed] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let holds = |inherited: &[&str]| {
-            let inherited = inherited.iter().map(|s| (*s).to_owned());
-            own_default_holds(&account.to_string_lossy(), &folder.to_string_lossy(), &managed, inherited)
-        };
-        let files = [account.join("settings.json"), folder.join(".claude").join("settings.json"), managed.join("managed-settings.json")];
-        let [a, b, c] = files.map(|file| {
-            std::fs::write(&file, said).unwrap();
-            let held = holds(&[]);
-            std::fs::remove_file(&file).unwrap();
-            held
-        });
-        let all = [a, b, c, holds(inherited)];
-        let _ = std::fs::remove_dir_all(&root);
-        all
-    }
-
-    #[test]
-    fn the_clis_own_default_gives_way_to_a_variable_that_names_a_model() {
-        let of = |name: &str| holds("variable", &format!(r#"{{"env":{{"{name}":"sonnet"}}}}"#), &["PATH", name]);
-        for name in ["ANTHROPIC_MODEL", "Anthropic_Model", "ANTHROPIC_DEFAULT_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL"] {
-            assert_eq!(of(name), [false; 4], "{name}");
-        }
-        for name in ["ANTHROPIC_BASE_URL", "ANTHROPIC_SMALL_FAST_MODEL"] {
-            assert_eq!(of(name), [true; 4], "{name}");
-        }
-        assert_eq!(holds("variable", r#"{"env":{"ANTHROPIC_MODEL":null}}"#, &[]), [true; 4]);
-    }
-
-    /// A settings file that will not read may name a model.
-    #[test]
-    fn the_clis_own_default_is_not_said_past_an_unread_file() {
-        assert_eq!(holds("unread", "{ not JSON", &[]), [false, false, false, true]);
-    }
-
     #[test]
     fn the_request_is_the_sdks_first_line() {
         let v: serde_json::Value = serde_json::from_str(&initialize_request("x")).unwrap();
@@ -1530,14 +1486,7 @@ mod tests {
     fn a_stale_catalog_still_answers_and_a_newer_answer_wins_over_it() {
         let stale_at = catalog().stale_at;
         let fetched = catalog().fetched_at;
-        let answer = |at| Remembered {
-            at,
-            models: aliases(),
-            restrictions: String::new(),
-            version: Some("2.1.354".into()),
-            default_model: None,
-            who: None,
-        };
+        let answer = |at| Remembered { at, models: aliases(), restrictions: String::new(), version: Some("2.1.354".into()), who: None };
         let choose = |catalog, answer, now| choose(catalog, answer, Some("2.1.354"), now);
         assert!(matches!(choose(Some(catalog()), Some(answer(5)), stale_at - 1), Known::Current(m) if m[0].model_id.is_some()));
         assert!(matches!(choose(Some(catalog()), None, stale_at - 1), Known::Current(_)));
@@ -1561,7 +1510,6 @@ mod tests {
             models: aliases(),
             restrictions: String::new(),
             version: version.map(str::to_owned),
-            default_model: None,
             who: None,
         };
         let chosen = |from, now_on| choose(None, Some(answer(from)), now_on, 1001);
@@ -1580,14 +1528,14 @@ mod tests {
     fn a_new_cli_version_is_asked_without_waiting_out_the_last_ask() {
         let mut a = Asking::default();
         let v = |s: &str| Some(s.to_owned());
-        assert!(a.begin("one", v("2.1.353")));
-        assert!(!a.begin("one", v("2.1.354")), "one ask at a time");
+        assert!(a.begin("one", v("2.1.353"), None));
+        assert!(!a.begin("one", v("2.1.354"), None), "one ask at a time");
         a.now.remove("one");
-        assert!(!a.begin("one", v("2.1.353")), "asked lately");
-        assert!(a.begin("one", v("2.1.354")), "another version was not");
+        assert!(!a.begin("one", v("2.1.353"), None), "asked lately");
+        assert!(a.begin("one", v("2.1.354"), None), "another version was not");
         a.now.remove("one");
-        assert!(!a.begin("one", v("2.1.354")));
-        assert!(a.begin("two", v("2.1.354")), "nor on another account");
+        assert!(!a.begin("one", v("2.1.354"), None));
+        assert!(a.begin("two", v("2.1.354"), None), "nor on another account");
     }
 
     #[test]
@@ -1616,7 +1564,6 @@ mod tests {
             models: models.to_vec(),
             restrictions: restrictions.to_owned(),
             version: Some("2.1.354".into()),
-            default_model: None,
             who: None,
         };
         remember_in(&file, "/a/one", answer(&aliases()[..1], 5, ""));
@@ -1679,23 +1626,47 @@ mod tests {
             models: aliases(),
             restrictions: restrictions.to_owned(),
             version: version.map(str::to_owned),
-            default_model: None,
-            who: None,
+            who: Some("same-login".into()),
         };
         // Kept under none, then `availableModels` is added: not shown, so asked for.
-        assert_eq!(choose_under(None, Some(answer(now - 10, "")), "r1", version, now), Known::Nothing);
+        assert_eq!(choose_under(None, Some(answer(now - 10, "")), "r1", Some("same-login"), version, now), Known::Nothing);
         // Nor as a stale fallback, when a refresh brings nothing.
-        assert_eq!(choose_under(None, Some(answer(now - 2 * REMEMBERED_FOR_MS, "")), "r1", version, now), Known::Nothing);
+        assert_eq!(
+            choose_under(None, Some(answer(now - 2 * REMEMBERED_FOR_MS, "")), "r1", Some("same-login"), version, now),
+            Known::Nothing
+        );
         // Under the same ones it stands, current or stale.
-        assert_eq!(choose_under(None, Some(answer(now - 10, "r1")), "r1", version, now), Known::Current(aliases()));
-        assert_eq!(choose_under(None, Some(answer(now - 2 * REMEMBERED_FOR_MS, "r1")), "r1", version, now), Known::Stale(aliases()));
+        assert_eq!(choose_under(None, Some(answer(now - 10, "r1")), "r1", Some("same-login"), version, now), Known::Current(aliases()));
+        assert_eq!(
+            choose_under(None, Some(answer(now - 2 * REMEMBERED_FOR_MS, "r1")), "r1", Some("same-login"), version, now),
+            Known::Stale(aliases())
+        );
         // Restrictions taken away: the catalog again, never the narrowed answer.
         let fresh = catalog().stale_at - 1;
-        assert!(
-            matches!(choose_under(Some(catalog()), Some(answer(fresh - 10, "r1")), "", version, fresh), Known::Current(m) if m.len() == 7)
-        );
+        let chosen = choose_under(Some(catalog()), Some(answer(fresh - 10, "r1")), "", Some("same-login"), version, fresh);
+        assert!(matches!(chosen, Known::Current(m) if m.len() == 7));
         // Under restrictions the raw catalog is not offered.
-        assert_eq!(choose_under(Some(catalog()), None, "r1", version, fresh), Known::Nothing);
+        assert_eq!(choose_under(Some(catalog()), None, "r1", Some("same-login"), version, fresh), Known::Nothing);
+    }
+
+    #[test]
+    fn a_subscription_catalog_of_another_login_is_not_used() {
+        let version = Some("2.1.354");
+        let answer = Remembered {
+            at: 100,
+            models: aliases(),
+            restrictions: String::new(),
+            version: version.map(str::to_owned),
+            who: Some("first-login".into()),
+        };
+        assert_eq!(choose_under(None, Some(answer.clone()), "", Some("first-login"), version, 101), Known::Current(aliases()));
+        for who in [Some("other-login"), None] {
+            assert_eq!(choose_under(None, Some(answer.clone()), "", who, version, 101), Known::Nothing);
+        }
+        assert!(matches!(
+            choose_under(Some(catalog()), Some(answer), "", Some("other-login"), version, 101),
+            Known::Current(models) if models.len() == 7
+        ));
     }
 
     /// `exe` started as the ask starts the CLI (`Asked::spawn`), its stdin

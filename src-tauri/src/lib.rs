@@ -12,6 +12,7 @@ mod backlog;
 mod boundary;
 #[cfg(test)]
 mod capability_map;
+mod chat_models;
 mod checkout;
 mod claude;
 mod cli;

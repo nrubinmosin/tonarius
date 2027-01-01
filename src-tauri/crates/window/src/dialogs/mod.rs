@@ -62,7 +62,6 @@ use std::rc::Rc;
 /// in tonarius_lib holds the host's dispatch to these too).
 pub mod cmd {
     pub const CLAUDE_DEFAULTS: &str = "claude_defaults";
-    pub const CLAUDE_DEFAULT_MODEL: &str = "claude_default_model";
     pub const CLAUDE_MODELS: &str = "claude_models";
     pub const CODEX_DEFAULTS: &str = "codex_defaults";
     pub const CODEX_MODELS: &str = "codex_models";
@@ -96,7 +95,6 @@ pub mod cmd {
 
     pub const CALLED: &[&str] = &[
         CLAUDE_DEFAULTS,
-        CLAUDE_DEFAULT_MODEL,
         CLAUDE_MODELS,
         CODEX_DEFAULTS,
         CODEX_MODELS,
@@ -697,6 +695,24 @@ pub(crate) fn window(cx: &App) -> Option<gpui::AnyWindowHandle> {
 
 pub(crate) fn showing(cx: &App) -> bool {
     cx.try_global::<Layer>().and_then(|l| l.0.upgrade()).is_some_and(|layer| layer.read(cx).open.is_some())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ModelRefresh {
+    provider: crate::term::paste::Provider,
+    pub(crate) account_path: Option<String>,
+    #[serde(default)]
+    catalog_ready: bool,
+}
+
+pub(crate) fn model_refresh(payload: serde_json::Value, origin: crate::host::Attachment, cx: &mut App) {
+    let Ok(event) = serde_json::from_value(payload) else { return };
+    if let Some(layer) = cx.try_global::<Layer>().and_then(|l| l.0.upgrade())
+        && let Some(Dialog::NewChat(chat)) = &layer.read(cx).open
+    {
+        chat.clone().update(cx, |chat, cx| chat.model_refresh(&origin, &event, cx));
+    }
 }
 
 pub(crate) fn bind_guest(models: &Models, cx: &mut App) {

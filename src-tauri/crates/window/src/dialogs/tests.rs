@@ -1095,6 +1095,22 @@ fn ctrl_n_opens_the_dialog_on_what_the_accounts_settings_say(cx: &mut TestAppCon
     assert_eq!(chat_ids(&d.state()), before);
 }
 
+#[gpui::test]
+fn new_chat_starts_in_the_folder_with_tools_without_saved_choices(cx: &mut TestAppContext) {
+    let mut d = open(cx);
+    d.models.workspace.update(d.cx, |w, _| {
+        for folder in &mut w.state.folders {
+            folder.start = None;
+        }
+    });
+    let v = d.new_chat();
+    assert!(v.read_with(d.cx, |v, _| !v.worktree && v.tools && v.can_create()));
+    let before = chat_ids(&d.state());
+    d.drive("newchat", "create");
+    let chat = d.state().chats().find(|c| !before.contains(&c.id)).cloned().expect("a new chat");
+    assert!(!chat.worktree && chat.tools);
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn create_makes_the_chat_through_the_one_path_and_remembers_where(cx: &mut TestAppContext) {
@@ -1453,15 +1469,15 @@ fn what_was_changed_here_survives_another_folder_and_the_boxes_start_afresh(cx: 
     let v = d.new_chat();
     v.update(d.cx, |v, cx| v.pick("perm", Some("plan"), cx));
     v.update(d.cx, |v, _| {
-        v.worktree = false;
-        v.tools = true;
+        v.worktree = true;
+        v.tools = false;
     });
     v.update(d.cx, |v, cx| v.choose_folder("C:\\work\\site", cx));
     d.settle();
     let (perm, worktree, tools, ready) = v.read_with(d.cx, |v, _| (v.claude.picked.perm.clone(), v.worktree, v.tools, v.can_create()));
     assert_eq!(perm.as_deref(), Some("plan"), "a pick is the person's");
     // A flip made for the first folder was not made for this one.
-    assert!(worktree && !tools);
+    assert!(!worktree && tools);
     assert!(ready);
     assert_eq!(d.calls(cmd::CLAUDE_DEFAULTS).last().unwrap()["folder"], json!("C:\\work\\site"));
 }
@@ -1526,113 +1542,133 @@ fn the_network_goes_with_the_read_only_sandbox(cx: &mut TestAppContext) {
     assert_eq!((&started["sandbox"], &started["networkEnabled"]), (&json!("read-only"), &json!(true)));
 }
 
-/// Where no file names a model, the dialog names the one the CLI runs on by
-/// itself and lights the level that model starts on, and passes neither.
-#[cfg(debug_assertions)]
+/// The picker recommendation does not establish the model a chat will run.
 #[gpui::test]
-fn the_clis_own_default_is_named_and_not_passed(cx: &mut TestAppContext) {
+fn new_chat_leaves_the_claude_default_to_the_cli(cx: &mut TestAppContext) {
     let mut d = open_as(cx, |host| {
         host.answer(cmd::CLAUDE_DEFAULTS, demo::nothing_set(Provider::Claude));
-        host.answer(cmd::CODEX_DEFAULTS, demo::nothing_set(Provider::Codex));
     });
     let v = d.new_chat();
-    let first = |d: &mut D<'_>| v.read_with(d.cx, |v, _| v.model_entries()[0].clone());
-    let folder = "C:\\work\\parser";
-    assert_eq!(d.calls(cmd::CLAUDE_DEFAULT_MODEL), vec![json!({ "accountPath": "C:\\accounts\\anthropic\\work", "folder": folder })]);
-    assert_eq!((first(&mut d).label.as_str(), first(&mut d).value), ("Default · Opus 5.6", None));
-    assert_eq!(["model", "effort"].map(|f| shown(&mut d, &v, f)), [Some("claude-opus-5-6".into()), Some("medium".into())]);
-    // Another model has its own level; back on the default, the default's.
-    v.update(d.cx, |v, cx| v.pick("model", Some("claude-opus-4-7"), cx));
-    assert_eq!(shown(&mut d, &v, "effort"), None);
-    v.update(d.cx, |v, cx| v.pick("model", None, cx));
-    assert_eq!(shown(&mut d, &v, "effort").as_deref(), Some("medium"));
+    assert_eq!(v.read_with(d.cx, |v, _| v.model_entries()[0].label.clone()), "Default");
+    assert_eq!(["model", "effort"].map(|field| shown(&mut d, &v, field)), [None, None]);
+    assert_eq!(
+        v.read_with(d.cx, |v, _| ["model", "effort"].map(|field| v.unsaid_line(field))),
+        ["Claude Code picks the model", "Claude Code picks the level"]
+    );
     let before = chat_ids(&d.state());
-    d.click("newchat-create");
+    d.drive("newchat", "create");
     let chat = d.state().chats().find(|c| !before.contains(&c.id)).cloned().expect("a new chat");
     assert_eq!((chat.model.as_deref(), chat.effort.as_str(), chat.perm.as_deref()), (None, "", None));
-    // Its pane shows them until the first answer, as the default they are.
-    let chips = |d: &mut D<'_>, chat: &crate::state::Chat| {
-        let given = d.models.workspace.read_with(d.cx, |w, _| w.given.get(&chat.id).cloned()).expect("what the dialog showed");
-        [chat.pane_model(&given), chat.pane_effort(&given)].map(|chip| chip.tip.join("\n"))
-    };
-    assert_eq!(chips(&mut d, &chat), ["Default model: claude-opus-5-6", "Default effort: medium"]);
+}
 
-    // Codex runs the first model of its list.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn new_chat_reads_codex_settings_while_the_models_are_pending(cx: &mut TestAppContext) {
+    let mut d = open_as(cx, |host| demo::new_chat(host, "dialog-new-chat-codex-asking"));
     let v = d.new_chat();
     d.drive("newchat", "account 2");
-    assert_eq!(v.read_with(d.cx, |v, _| v.model_entries()[0].label.clone()), "Default · GPT-6");
-    assert_eq!(["model", "effort"].map(|f| shown(&mut d, &v, f)), [Some("gpt-6".into()), Some("medium".into())]);
+    assert_eq!(shown(&mut d, &v, "model").as_deref(), Some("gpt-6"));
+    assert_eq!(shown(&mut d, &v, "effort").as_deref(), Some("medium"));
+    assert_eq!(shown(&mut d, &v, "approval").as_deref(), Some("on-request"));
+    assert!(d.drawn("newchat-model-note") && !d.drawn("newchat-effort-0"));
+    d.click("newchat-model");
+    assert!(!d.drawn("newchat-model-list"));
+    assert!(v.read_with(d.cx, |v, _| v.can_create()));
     d.click("newchat-create");
     let chat = codex_chat(&mut d);
-    assert_eq!((chat.model.as_deref(), chat.effort.as_str()), (None, ""));
-    assert_eq!(chips(&mut d, &chat), ["Default model: gpt-6", "Default effort: medium"]);
+    assert_eq!((chat.model.as_deref(), chat.effort.as_str(), chat.approval.as_deref()), (None, "", None));
 }
 
-/// A CLI that does not say its default, or a core that has no such command
-/// yet, leaves it unnamed; a model a file names is not asked past.
 #[gpui::test]
-fn a_default_the_cli_does_not_say_is_not_made_up(cx: &mut TestAppContext) {
-    for answer in [Ok(Value::Null), Err("the core has no command claude_default_model".to_owned())] {
-        let mut d = open_as(cx, |host| {
-            host.answer(cmd::CLAUDE_DEFAULTS, demo::nothing_set(Provider::Claude));
-            host.defer(cmd::CLAUDE_DEFAULT_MODEL);
-        });
-        let v = d.new_chat();
-        assert!(v.read_with(d.cx, |v, _| v.can_create()), "not waited for");
-        assert_eq!(v.read_with(d.cx, |v, _| v.model_entries()[0].label.clone()), "Default", "nor guessed");
-        assert!(d.host.resolve(cmd::CLAUDE_DEFAULT_MODEL, answer));
-        d.settle();
-        assert_eq!(v.read_with(d.cx, |v, _| v.model_entries()[0].label.clone()), "Default");
-        assert_eq!(["model", "effort"].map(|f| shown(&mut d, &v, f)), [None, None]);
-        let lines = v.read_with(d.cx, |v, _| ["model", "effort"].map(|f| v.unsaid_line(f)));
-        assert_eq!(lines, ["Claude Code picks the model", "Claude Code picks the level"], "not that no file has a say");
-        d.cx.update(|window, _| window.remove_window());
-        d.settle();
-    }
-    let mut d = open(cx);
-    d.new_chat();
-    assert!(d.calls(cmd::CLAUDE_DEFAULT_MODEL).is_empty());
-}
-
-/// The files were read before the CLI had listed the model it runs on by
-/// itself: they are read once more, and its level lights without the dialog
-/// being opened again.
-#[gpui::test]
-fn a_default_the_files_gave_no_level_for_has_them_read_again(cx: &mut TestAppContext) {
-    let whole = demo::nothing_set(Provider::Claude);
-    let mut early = whole.clone();
-    early["effortByModel"] = json!({});
+fn new_chat_fills_in_codex_effort_when_the_catalog_arrives(cx: &mut TestAppContext) {
     let mut d = open_as(cx, |host| {
-        host.answer(cmd::CLAUDE_DEFAULTS, early);
-        host.defer(cmd::CLAUDE_DEFAULT_MODEL);
+        let mut defaults = demo::codex_defaults();
+        defaults["effort"] = Value::Null;
+        host.answer(cmd::CODEX_DEFAULTS, defaults);
+        host.defer(cmd::CODEX_MODELS);
     });
     let v = d.new_chat();
-    let read = d.calls(cmd::CLAUDE_DEFAULTS).len();
+    d.drive("newchat", "account 2");
+    assert_eq!(shown(&mut d, &v, "model").as_deref(), Some("gpt-6"));
     assert_eq!(shown(&mut d, &v, "effort"), None);
-    d.host.answer(cmd::CLAUDE_DEFAULTS, whole);
-    assert!(d.host.resolve(cmd::CLAUDE_DEFAULT_MODEL, Ok(json!("claude-opus-5-6"))));
+    assert!(d.host.resolve(cmd::CODEX_MODELS, Ok(demo::codex_models())));
     d.settle();
-    assert_eq!(["model", "effort"].map(|f| shown(&mut d, &v, f)), [Some("claude-opus-5-6".into()), Some("medium".into())]);
-    assert_eq!((d.calls(cmd::CLAUDE_DEFAULTS).len(), d.calls(cmd::CLAUDE_DEFAULT_MODEL).len()), (read + 1, 1), "once");
+    assert_eq!(shown(&mut d, &v, "effort").as_deref(), Some("medium"));
+    assert_eq!(d.calls(cmd::CODEX_DEFAULTS).len(), 1);
 }
 
-/// What Claude Code runs on by itself in one folder is not said of another.
+#[cfg(debug_assertions)]
 #[gpui::test]
-fn a_late_default_of_another_folder_is_not_shown(cx: &mut TestAppContext) {
-    let mut d = open_as(cx, |host| {
-        host.answer(cmd::CLAUDE_DEFAULTS, demo::nothing_set(Provider::Claude));
-        host.defer(cmd::CLAUDE_DEFAULT_MODEL);
-    });
+fn new_chat_retries_models_after_install_and_sign_in(cx: &mut TestAppContext) {
+    let mut d = open_as(cx, |host| host.defer(cmd::CLAUDE_MODELS));
     let v = d.new_chat();
-    v.update(d.cx, |v, cx| v.choose_folder("C:\\work\\site", cx));
+    let refresh = |d: &mut D<'_>, path: Value| {
+        let payload = json!({ "provider": "claude", "accountPath": path });
+        d.cx.update(|_, cx| {
+            crate::models::on_event(&d.models, crate::host::event::MODEL_REFRESH, payload, cx);
+        });
+        d.settle();
+    };
+    assert!(d.drawn("newchat-model-note") && !d.drawn("newchat-effort-0"));
+    assert!(d.host.resolve(cmd::CLAUDE_MODELS, Err("CLI missing".into())));
     d.settle();
-    let first = |d: &mut D<'_>| v.read_with(d.cx, |v, _| v.model_entries()[0].label.clone());
-    assert!(d.host.resolve(cmd::CLAUDE_DEFAULT_MODEL, Ok(json!("claude-opus-5-6"))));
+    assert!(d.drawn("newchat-model-note") && d.drawn("newchat-effort-0"));
+    assert_eq!(v.read_with(d.cx, |v, _| v.model_entries().len()), 1);
+    refresh(&mut d, json!("C:\\accounts\\anthropic\\other"));
+    assert_eq!(d.calls(cmd::CLAUDE_MODELS).len(), 1);
+    refresh(&mut d, Value::Null);
+    assert!(!d.drawn("newchat-effort-0"));
+    assert!(d.host.resolve(cmd::CLAUDE_MODELS, Ok(json!([]))));
     d.settle();
-    assert_eq!(first(&mut d), "Default");
-    assert!(d.host.resolve(cmd::CLAUDE_DEFAULT_MODEL, Ok(json!("claude-sonnet-5-6"))));
+    assert!(d.drawn("newchat-effort-0"), "the installed CLI still needs a login");
+    refresh(&mut d, json!("C:\\accounts\\anthropic\\work"));
+    assert!(!d.drawn("newchat-effort-0"), "sign-in retries the failed ask");
+    refresh(&mut d, Value::Null);
+    assert_eq!(d.calls(cmd::CLAUDE_MODELS).len(), 4);
+    assert!(d.host.resolve(cmd::CLAUDE_MODELS, Ok(json!([]))));
     d.settle();
-    assert_eq!(first(&mut d), "Default · Sonnet 5.6");
+    assert!(!d.drawn("newchat-effort-0"), "the older answer is obsolete");
+    assert!(d.host.resolve(cmd::CLAUDE_MODELS, Ok(demo::claude_models())));
+    d.settle();
+    assert!(!d.drawn("newchat-model-note") && d.drawn("newchat-effort-0"));
+    assert!(v.read_with(d.cx, |v, _| v.model_entries().len() > 1));
+}
+
+#[gpui::test]
+fn new_chat_retries_models_when_usage_observes_a_sign_in(cx: &mut TestAppContext) {
+    let mut d = open_as(cx, |host| host.answer(cmd::CLAUDE_MODELS, json!([])));
+    let v = d.new_chat();
+    let path = v.read_with(d.cx, |v, _| v.account.as_ref().unwrap().path.clone());
+    let limits = |d: &mut D<'_>, signed_in| {
+        d.models.status.update(d.cx, |status, cx| {
+            let generation = status.usage_gen(&path);
+            status.took_limits(Provider::Claude, &path, generation, json!({ "signedIn": signed_in }), cx);
+        });
+        d.settle();
+    };
+    limits(&mut d, false);
+    assert_eq!(d.calls(cmd::CLAUDE_MODELS).len(), 1);
+    d.host.answer(cmd::CLAUDE_MODELS, demo::claude_models());
+    limits(&mut d, true);
+    assert_eq!(d.calls(cmd::CLAUDE_MODELS).len(), 2);
+    assert!(v.read_with(d.cx, |v, _| v.model_entries().len() > 1));
+    limits(&mut d, true);
+    assert_eq!(d.calls(cmd::CLAUDE_MODELS).len(), 2);
+}
+
+#[gpui::test]
+fn new_chat_loads_a_successful_prefetch_after_an_unavailable_reply(cx: &mut TestAppContext) {
+    let mut d = open_as(cx, |host| host.answer(cmd::CLAUDE_MODELS, json!([])));
+    let v = d.new_chat();
+    let path = v.read_with(d.cx, |v, _| v.account.as_ref().unwrap().path.clone());
+    let ready = json!({ "provider": "claude", "accountPath": path, "catalogReady": true });
+    d.host.answer(cmd::CLAUDE_MODELS, demo::claude_models());
+    for _ in 0..2 {
+        d.mailbox.local(crate::identity::Target::ThisPc, crate::event::MODEL_REFRESH, ready.clone());
+        d.settle();
+        assert_eq!(d.calls(cmd::CLAUDE_MODELS).len(), 2);
+        assert!(v.read_with(d.cx, |v, _| v.model_entries().len() > 1));
+    }
 }
 
 /// The chosen folder's row is in view as the dialog opens and once a folder
@@ -1693,11 +1729,10 @@ fn a_last_folder_not_in_the_list_keeps_its_row(cx: &mut TestAppContext) {
     assert_eq!(rows, ["/work/a", "/work/last", "/work/z"]);
 }
 
-/// Where no file sets a mode, none is shown chosen and none passed, on
-/// either CLI; picking the value a file gives is a pick all the same.
+/// A checked row stays inherited when clicked.
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn a_mode_no_file_sets_is_shown_as_not_chosen(cx: &mut TestAppContext) {
+fn new_chat_keeps_settings_when_a_checked_item_is_clicked(cx: &mut TestAppContext) {
     let mut d = open_as(cx, |host| host.answer(cmd::CLAUDE_DEFAULTS, demo::nothing_set(Provider::Claude)));
     let v = d.new_chat();
     assert_eq!(shown(&mut d, &v, "perm"), None);
@@ -1706,12 +1741,24 @@ fn a_mode_no_file_sets_is_shown_as_not_chosen(cx: &mut TestAppContext) {
     d.settle();
     assert_eq!(shown(&mut d, &v, "perm").as_deref(), Some("acceptEdits"));
     d.choose("perm", "acceptEdits");
-    assert!(d.drawn("newchat-back-perm"));
+    d.choose("model", "0");
+    assert!(!d.drawn("newchat-back-perm") && !d.drawn("newchat-back-model"));
     let before = chat_ids(&d.state());
     d.click("newchat-create");
     let chat = d.state().chats().find(|c| !before.contains(&c.id)).cloned().expect("a new chat");
-    assert_eq!(chat.perm.as_deref(), Some("acceptEdits"));
-    assert_eq!(started(&d, crate::cmd::ENSURE_CLAUDE_SESSION, &chat.id)["permissionMode"], "acceptEdits");
+    assert_eq!(chat.perm, None);
+    assert_eq!(started(&d, crate::cmd::ENSURE_CLAUDE_SESSION, &chat.id)["permissionMode"], "");
+
+    let v = d.new_chat();
+    d.drive("newchat", "account 2");
+    assert_eq!(shown(&mut d, &v, "effort").as_deref(), Some("medium"));
+    d.click("newchat-effort-1");
+    d.choose("approval", "on-request");
+    d.choose("model", "0");
+    assert!(!d.drawn("newchat-back-effort") && !d.drawn("newchat-back-approval") && !d.drawn("newchat-back-model"));
+    d.click("newchat-create");
+    let chat = codex_chat(&mut d);
+    assert_eq!((chat.model, chat.effort.as_str(), chat.approval), (None, "", None));
 }
 
 /// A file Tonarius cannot read is said, nothing it might set is made up, and the
@@ -1736,6 +1783,20 @@ fn a_config_tonarius_cannot_read_is_said_and_nothing_passed_for_it(cx: &mut Test
     d.click("newchat-create");
     let chat = codex_chat(&mut d);
     assert_eq!((chat.approval, chat.sandbox), (None, None));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn new_chat_pins_a_shown_mode_when_a_file_could_not_be_read(cx: &mut TestAppContext) {
+    let mut d = open_as(cx, |host| {
+        let mut defaults = demo::claude_defaults();
+        defaults["unread"] = json!("C:\\work\\sample\\.claude\\settings.json");
+        host.answer(cmd::CLAUDE_DEFAULTS, defaults);
+    });
+    let v = d.new_chat();
+    assert_eq!(shown(&mut d, &v, "perm").as_deref(), Some("acceptEdits"));
+    d.choose("perm", "acceptEdits");
+    assert_eq!(v.read_with(d.cx, |v, _| v.claude.picked.perm.clone()).as_deref(), Some("acceptEdits"));
 }
 
 /// While the core cannot read Tonarius's own settings it tells no accounts and
@@ -2169,6 +2230,9 @@ fn a_quick_chat_passes_no_setting(cx: &mut TestAppContext) {
     d.models.workspace.update(d.cx, |w, _| {
         w.state.new_chat.last_account = Some(crate::state::AccountRef { provider: Provider::Codex, name: "personal".into() });
         w.state.peek = Some(crate::state::Peek::Chat("c-codex".into()));
+        for folder in &mut w.state.folders {
+            folder.start = None;
+        }
     });
     let before = chat_ids(&d.state());
     d.cx.dispatch_action(crate::keys::QuickChat);
@@ -2176,6 +2240,7 @@ fn a_quick_chat_passes_no_setting(cx: &mut TestAppContext) {
     let state = d.state();
     let chat = state.chats().find(|c| !before.contains(&c.id)).expect("a quick chat").clone();
     assert_eq!(chat.provider, Provider::Codex);
+    assert!(!chat.worktree && chat.tools);
     assert_eq!((chat.model, chat.effort.as_str(), chat.approval, chat.reviewer, chat.sandbox), (None, "", None, None, None));
     assert!(d.calls(cmd::CODEX_DEFAULTS).is_empty());
 }
@@ -2271,7 +2336,9 @@ fn a_changed_control_offers_the_way_back(cx: &mut TestAppContext) {
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn each_box_goes_back_or_is_kept_for_the_folder_by_itself(cx: &mut TestAppContext) {
-    let mut d = open(cx);
+    let mut d = open_as(cx, |host| {
+        host.answer(crate::panels::cmd::WINDOW_PREFS, json!({ "newChat": { "worktree": true, "tools": false } }));
+    });
     let v = d.new_chat();
     let start = |d: &mut D<'_>| {
         d.state().folders.iter().find(|f| f.path == r"C:\work\parser").and_then(|f| f.start.clone()).map(|s| (s.worktree, s.tools))
@@ -2612,6 +2679,7 @@ fn sidebar_guest_creation_waits_for_a_readable_board_and_selects_only_one_row(cx
     guest.answer(crate::cmd::WINDOW_STATE, crate::demo::kept(&saved));
     guest.answer(crate::cmd::CORE_STATE, json!({"state":"up","core":crate::demo::core(),"revision":1}));
     guest.answer(crate::cmd::LIST_ACCOUNTS, crate::demo::accounts());
+    guest.defer(cmd::CLAUDE_MODELS);
     d.mailbox.attachment(1, "work".into(), guest.clone());
     d.settle();
     d.click("env-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-folder-test-new");
@@ -2628,6 +2696,14 @@ fn sidebar_guest_creation_waits_for_a_readable_board_and_selects_only_one_row(cx
     d.settle();
     assert!(d.host.resolve(crate::cmd::WINDOW_STATE, Ok(crate::demo::kept(&crate::demo::chats_state(1, true)))));
     d.settle();
+    assert_eq!(guest.calls_of(cmd::CLAUDE_MODELS).len(), 1);
+    let installed = json!({ "provider": "claude" });
+    d.mailbox.local(crate::identity::Target::ThisPc, crate::event::MODEL_REFRESH, installed.clone());
+    d.settle();
+    assert_eq!(guest.calls_of(cmd::CLAUDE_MODELS).len(), 1, "an install on This PC cannot refresh a Docker chat");
+    d.mailbox.local(guest.binding().target, crate::event::MODEL_REFRESH, installed);
+    d.settle();
+    assert_eq!(guest.calls_of(cmd::CLAUDE_MODELS).len(), 2);
     d.click("newchat-create");
     assert_eq!(d.name(), None);
     let state = d.state();
@@ -2764,6 +2840,8 @@ fn accounts_listed_late_still_open_on_the_last_one(cx: &mut TestAppContext) {
     });
     let v = d.new_chat();
     assert!(v.read_with(d.cx, |v, _| v.account.is_none()), "no accounts yet");
+    #[cfg(debug_assertions)]
+    assert!(!d.drawn("newchat-model-note"), "without an account there is no model request");
     d.host.answer(crate::cmd::LIST_ACCOUNTS, crate::demo::accounts());
     d.models.workspace.update(d.cx, |w, cx| w.reload_accounts(cx));
     d.settle();
@@ -3430,8 +3508,9 @@ fn enter_is_the_control_s_by_the_keyboard_and_starts_the_chat_after_a_click(cx: 
     d.press("down");
     d.press("down");
     d.press("up");
+    d.press("down");
     d.press("enter");
-    assert_eq!(v.read_with(d.cx, |v, _| (v.menu, v.claude.picked.perm.clone())), (None, Some("acceptEdits".into())));
+    assert_eq!(v.read_with(d.cx, |v, _| (v.menu, v.claude.picked.perm.clone())), (None, Some("plan".into())));
     assert_eq!(d.cx.update(|window, cx| v.read(cx).focused(window, cx)).as_deref(), Some("newchat-perm"));
     // The way back goes as it is used, and the keyboard does not go with it.
     to(&mut d, "newchat-back-perm");
@@ -3530,7 +3609,7 @@ fn the_accounts_settings_show_before_a_folder_is_chosen(cx: &mut TestAppContext)
     assert_eq!(shown(&mut d, &v, "perm").as_deref(), Some("acceptEdits"));
     assert!(d.drawn("newchat-model") && d.drawn("newchat-effort-0") && d.drawn("newchat-perm") && d.drawn("newchat-tools"));
     assert_eq!(d.calls(cmd::CLAUDE_DEFAULTS).last().unwrap()["folder"], "");
-    assert!(d.calls(cmd::CHAT_FOLDER_CHECK).is_empty() && d.calls(cmd::CLAUDE_DEFAULT_MODEL).is_empty());
+    assert!(d.calls(cmd::CHAT_FOLDER_CHECK).is_empty());
 }
 
 /// Add account leads to Accounts; the page is back as it was left, with what

@@ -387,7 +387,7 @@ impl Default for Prefs {
 
 impl Default for NewChatStart {
     fn default() -> Self {
-        NewChatStart { worktree: true, tools: false }
+        NewChatStart { worktree: false, tools: true }
     }
 }
 

@@ -123,7 +123,7 @@ tools at the chat's launch ([agents](agents-and-tools.md)), which it gets where 
 can set them up then; a chat without them can still be typed into, and have
 its model's questions answered, by another of your chats that has them
 ([Talking to sessions](agents-and-tools.md#talking-to-sessions)). **Git worktree** and
-**Tonarius tools** start as Settings has them (worktree on, tools off) or as kept
+**Tonarius tools** start as Settings has them (worktree off, tools on) or as kept
 for the folder. Flipping one is for that chat only: **Back** undoes it, and
 **Keep for** the folder makes that box start so there from then on, leaving
 the other as it was. Kept as Settings has both anyway, the folder goes back
@@ -248,6 +248,13 @@ since Codex takes a project's `config.toml` only where it trusts the project.
 named under the sentence. A setting no other file gives then reads **not
 known**, and the chat goes by that file all the same.
 
+The model and effort controls dim while the catalog says **Asking…**.
+Settings the CLI has saved, including Codex's model and effort, can appear
+while the list is still loading. **Start chat** can go ahead during the ask.
+If the catalog is unavailable, the dialog says so and asks again after the
+CLI is installed or you finish signing in. Clicking a checked setting
+keeps it as it was.
+
 A model your files name that the CLI no longer lists is said to be **not in**
 its list: the CLI may refuse it or run another in its place, and Tonarius cannot
 tell which. Pick one from the list to be sure. Where Codex lists the model but means to
@@ -257,24 +264,18 @@ replace it, the page names the model Codex may offer as the chat starts.
 
 - Model: a drop-down of the models Claude Code offers this account, as its own
   `/model` does, older versions under **Older**. The first line passes no
-  model and names the one your settings files give, or Claude Code's own
-  default, such as **Default · Opus 5.6**. Claude Code says which that is when
-  Tonarius asks it, which can take a few seconds the first time; until then, and
-  where it does not say, the line reads **Default**. So it does for an account
-  that is signed out, and where a variable such as `ANTHROPIC_MODEL`, in a
-  settings file or in the system, may choose another model. A model you
+  model and names the one your settings files give. **Default** leaves the
+  choice to Claude Code. A model you
   pick is passed by its full id, such as `claude-opus-5-6`, so the chat stays on
   that version. To follow a family, set its alias (`opus`) in Claude Code's
-  settings. Tonarius reads the list from the account's own Claude Code cache, or
-  asks Claude Code for it in the background. For an account that has never
-  signed in, it lists Claude Code's aliases.
+  settings. Tonarius reads the list from the account's own Claude Code cache or
+  asks Claude Code in the background for a signed-in account.
 - Effort: `low/medium/high/xhigh/max` and `ultracode`, each with the hint
   Claude Code gives it, if any, as a tooltip. The level lit is the one the
   settings files keep for the model, else the model's default; hover the end of
-  the line for the file and key. With an alias, a default Claude Code has not
-  named, or a model whose default level Tonarius does not know, none is lit:
-  Claude Code picks by its own settings (what `/effort` saved for the model)
-  or the model's default. For a full id the dialog offers the levels Claude
+  the line for the file and key. With an alias or when Tonarius cannot
+  determine the level, Claude Code picks by its own settings (what
+  `/effort` saved for the model) or the model's default. For a full id the dialog offers the levels Claude
   Code lists for it, none for one that takes no effort, such as Haiku 4.5. The
   account's top-level `effortLevel` counts only for older models, as in Claude
   Code; a project's or a managed one counts for every model.

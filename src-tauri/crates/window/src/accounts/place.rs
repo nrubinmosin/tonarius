@@ -140,6 +140,9 @@ pub struct Place {
     this: WeakEntity<Self>,
     pub(super) models: Models,
     displayed_on: Option<Attachment>,
+    /// The epoch of the core it was last read in from the start
+    /// (`CoreLink::epoch`).
+    read_in: u64,
     pub accounts: Option<Vec<Account>>,
     accounts_request: u64,
     /// The last of them that was answered.
@@ -232,11 +235,12 @@ impl Place {
                 v.reconcile(cx);
                 cx.notify();
             }),
-            cx.subscribe(&models.core, |v, _, _: &NewEpoch, cx| {
+            cx.subscribe(&models.core, |v, core, _: &NewEpoch, cx| {
                 v.reconcile(cx);
                 // The same core, which reads its settings again: it could
-                // not list the accounts until now.
-                if v.current().is_some() && v.accounts.is_none() {
+                // not list the accounts until now. One that came up was
+                // read as its link was seen.
+                if v.current().is_some() && v.accounts.is_none() && v.read_in != core.read(cx).epoch() {
                     v.load_initial(cx);
                 }
             }),
@@ -249,6 +253,7 @@ impl Place {
             this: cx.weak_entity(),
             models,
             displayed_on: None,
+            read_in: 0,
             accounts: None,
             accounts_request: 0,
             accounts_read: 0,
@@ -412,6 +417,7 @@ impl Place {
 
     fn load_initial(&mut self, cx: &mut Context<Self>) {
         self.displayed_on = Some(Attachment::capture(&self.models.host));
+        self.read_in = self.models.core.read(cx).epoch();
         self.accounts = None;
         self.list_error = None;
         self.blocked = None;

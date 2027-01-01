@@ -23,22 +23,7 @@ pub(in crate::agents) fn allowed_account_dirs() -> Result<Vec<crate::accounts::A
 /// account nobody signed in to sits on a login screen; one whose tokens the
 /// CLI blanked after a refused refresh, or whose refresh token has run out,
 /// does too.
-pub(in crate::agents) fn signed_in(provider: Provider, account_path: &str) -> bool {
-    let read = |file: &str| {
-        std::fs::read_to_string(std::path::Path::new(account_path).join(file))
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-    };
-    match provider {
-        Provider::Claude => read(".credentials.json").is_some_and(|v| crate::claude::oauth::signed_in(&v["claudeAiOauth"])),
-        Provider::Codex => read("auth.json").is_some_and(|v| codex_login(&v)),
-    }
-}
-
-/// Codex's ChatGPT login (`chatgpt_login`) or its API key, not blank.
-fn codex_login(auth: &serde_json::Value) -> bool {
-    crate::codex::limits::chatgpt_login(auth) || auth["OPENAI_API_KEY"].as_str().is_some_and(|k| !k.trim().is_empty())
-}
+pub(in crate::agents) use crate::accounts::signed_in;
 
 /// What a spawn hears that names an account there is not, or that the user keeps
 /// from agents: which of the two is not said.

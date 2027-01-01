@@ -510,6 +510,10 @@ pub(super) async fn spawn(
     // What the account folder is as the session starts, which a later start
     // asking for it is held to (`same_account`).
     let account_dir = crate::accounts::folder_identity(&account_path);
+    let login_account = account_dir.clone().filter(|_| account_sign_in).map(|identity| {
+        let before = crate::accounts::login_stamp(provider, &account_path);
+        (account_path.clone(), identity, before)
+    });
     // Counted from here until the process has exited, however long a delete
     // takes over it: the map lets go of a session before it is gone.
     let on_account = crate::account_use::running_on(&account_path);
@@ -889,6 +893,9 @@ pub(super) async fn spawn(
             }
             drop(on_account);
             drop(on_version);
+            if let Some((path, identity, before)) = login_account {
+                crate::chat_models::login_finished(provider, path, identity, before);
+            }
             // For the canary over a new CLI version's first sessions, with the
             // screen it left for what it said as it went. An exit whose code
             // cannot be read counts as one with an error.

@@ -110,6 +110,7 @@ pub struct NewChat {
     pub tools: bool,
     pub claude: Draft<ClaudeSettings, ClaudeDefaults>,
     pub codex: Draft<CodexSettings, CodexDefaults>,
+    settings_request: u64,
     codex_sandbox_unavailable: bool,
     /// What the board's banner says while the core cannot read Tonarius's
     /// settings. It tells no accounts then and starts nothing, so there is
@@ -117,11 +118,9 @@ pub struct NewChat {
     pub(super) settings_unread: Option<String>,
     claude_models: Option<Vec<ClaudeModel>>,
     codex_models: Option<Vec<CodexModel>>,
-    models_for: String,
-    /// The model Claude Code runs on where no file names one, as it says
-    /// itself, and the draft it was asked for: None while it is asked, and
-    /// where it does not say. Only for show.
-    claude_default: Option<(String, Option<String>)>,
+    models_for: Option<Account>,
+    model_account_signed_in: Option<bool>,
+    model_request: u64,
     pub(super) folder_scroll: ScrollHandle,
     /// How many frames still scroll the chosen folder's row into view
     /// (`SHOW_FOLDER`), where it was chosen elsewhere than on the row itself.
@@ -169,14 +168,15 @@ impl NewChat {
             cx.subscribe(&models.shell, |v, _, _: &crate::TargetsChanged, cx| v.target_changed(cx)),
             cx.observe(&models.workspace, |this, _, cx| this.accounts_came(cx)),
             // Which accounts are signed out, as the status bar learns it.
-            cx.observe(&models.status, |_, _, cx| cx.notify()),
+            cx.observe(&models.status, |v, _, cx| v.model_sign_in_changed(cx)),
             cx.observe(&models.core, |v, core, cx| {
                 let unread = crate::banner::settings_said(core.read(cx));
                 if v.settings_unread != unread {
                     v.settings_unread = unread;
                     v.menu = None;
                     // What was asked meanwhile was refused.
-                    v.models_for.clear();
+                    v.models_for = None;
+                    v.model_request += 1;
                     v.refresh(cx);
                     cx.notify();
                 }
@@ -214,12 +214,14 @@ impl NewChat {
             tools,
             claude: Draft::default(),
             codex: Draft::default(),
+            settings_request: 0,
             codex_sandbox_unavailable,
             settings_unread,
             claude_models: None,
             codex_models: None,
-            models_for: String::new(),
-            claude_default: None,
+            models_for: None,
+            model_account_signed_in: None,
+            model_request: 0,
             folder_scroll: ScrollHandle::new(),
             show_folder: SHOW_FOLDER,
             list_height: Pixels::ZERO,
@@ -356,6 +358,9 @@ impl NewChat {
             return;
         }
         let (folder, Some(account)) = (self.folder.clone(), self.account.clone()) else {
+            self.models_for = None;
+            self.model_account_signed_in = None;
+            self.model_request += 1;
             self.trust = Some((self.key(), FolderTrust::Open));
             self.check = Some((self.key(), Check { refusal: None, worktree_ok: false }));
             cx.notify();
@@ -363,28 +368,10 @@ impl NewChat {
         };
         let host = self.origin.clone();
         let key = self.key();
-        let models_asked = self.models_for != account.path;
-        if models_asked {
-            self.models_for = account.path.clone();
-            self.claude_models = None;
-            self.codex_models = None;
-        }
         // What the files say, and the account's models.
         self.refresh_defaults(cx);
-        if models_asked {
-            let (host, account) = (host.clone(), account.clone());
-            cx.spawn(async move |this, cx| {
-                let (claude, codex) = fetch_models(&host, &account).await;
-                let _ = this.update(cx, |v, cx| {
-                    if host.ensure_current().is_ok() && v.models_for == account.path {
-                        v.claude_models = claude.or(v.claude_models.take());
-                        v.codex_models = codex.or(v.codex_models.take());
-                        v.ask_claude_default(cx);
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
+        if self.models_for.as_ref() != Some(&account) {
+            self.ask_models(account.clone(), cx);
         }
         // Whether the account trusts the folder.
         if !folder.is_empty() {
@@ -439,11 +426,13 @@ impl NewChat {
         let Some(account) = self.account.clone() else { return };
         let (host, folder, draft) = (self.origin.clone(), self.folder.clone(), self.draft_key());
         let trust = self.preview_trust().cloned();
+        self.settings_request += 1;
+        let request = self.settings_request;
         cx.spawn(async move |this, cx| {
             let got = resolve(&host, &account, &folder, trust.as_ref()).await;
             if host.ensure_current().is_ok() {
                 let _ = this.update(cx, |v, cx| {
-                    if v.preview_trust() == trust.as_ref() {
+                    if v.settings_request == request && v.preview_trust() == trust.as_ref() {
                         v.resolved(draft, got, cx);
                     }
                 });
@@ -459,39 +448,27 @@ impl NewChat {
                 Said::Claude(said) => (self.claude.said, self.claude.ready_for) = (said, Some(draft)),
                 Said::Codex(said) => (self.codex.said, self.codex.ready_for) = (said, Some(draft)),
             }
-            self.ask_claude_default(cx);
         }
         cx.notify();
     }
 
-    /// Asks Claude Code which model it runs on by itself, where that is what
-    /// the chat would run on. After its list of models: both may take the
-    /// one ask of the CLI, and the list is the one needed first.
-    fn ask_claude_default(&mut self, cx: &mut Context<Self>) {
-        let draft = self.draft_key();
-        // The CLI is asked in the folder, so there is one to ask in first.
-        let wanted = self.provider() == Provider::Claude
-            && !self.folder.is_empty()
-            && self.claude_models.is_some()
-            && self.settings_ready()
-            && self.claude.said.model.is_none()
-            && self.claude.said.unread.is_none()
-            && self.claude_default.as_ref().is_none_or(|(asked, _)| *asked != draft);
-        let Some(account) = self.account.clone().filter(|_| wanted) else { return };
-        self.claude_default = Some((draft.clone(), None));
-        let (host, args) = (self.origin.clone(), json!({ "accountPath": account.path, "folder": self.folder }));
+    fn ask_models(&mut self, account: Account, cx: &mut Context<Self>) {
+        if self.models_for.as_ref() != Some(&account) {
+            self.model_account_signed_in = self.model_sign_in(&account, cx);
+        }
+        self.models_for = Some(account.clone());
+        self.claude_models = None;
+        self.codex_models = None;
+        if self.menu == Some("model") {
+            self.menu = None;
+        }
+        self.model_request += 1;
+        let (host, request) = (self.origin.clone(), self.model_request);
         cx.spawn(async move |this, cx| {
-            // A core that has no such command yet does not say either.
-            let model = ask::<Option<String>>(&host, cmd::CLAUDE_DEFAULT_MODEL, args).await.ok().flatten();
+            let (claude, codex) = fetch_models(&host, &account).await;
             let _ = this.update(cx, |v, cx| {
-                if host.ensure_current().is_ok() && v.claude_default.as_ref().is_some_and(|(asked, _)| *asked == draft) {
-                    // The files were read before the CLI had listed this
-                    // model, so they gave no level for it: read again.
-                    let no_level = model.as_ref().is_some_and(|id| !v.claude.said.effort_by_model.contains_key(id));
-                    v.claude_default = Some((draft, model));
-                    if no_level {
-                        v.refresh_defaults(cx);
-                    }
+                if host.ensure_current().is_ok() && v.model_request == request {
+                    (v.claude_models, v.codex_models) = (claude, codex);
                     cx.notify();
                 }
             });
@@ -499,17 +476,59 @@ impl NewChat {
         .detach();
     }
 
-    /// The model the CLI runs the chat on by itself, by its full id: where
-    /// no file names one, and the CLI says which (Codex runs the first of its
-    /// list). Shown, never passed.
+    fn model_sign_in(&self, account: &Account, cx: &Context<Self>) -> Option<bool> {
+        let paths = self.models.host.session_paths();
+        self.models
+            .status
+            .read(cx)
+            .accounts()
+            .iter()
+            .find(|usage| usage.answered && usage.provider == account.provider && paths.same(&usage.path, &account.path))
+            .map(|usage| usage.signed_in)
+    }
+
+    fn model_sign_in_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(account) = self.models_for.clone().filter(|account| self.account.as_ref() == Some(account))
+            && let Some(signed_in) = self.model_sign_in(&account, cx)
+            && self.model_account_signed_in.replace(signed_in) == Some(false)
+            && signed_in
+            && self.settings_unread.is_none()
+        {
+            self.refresh_defaults(cx);
+            self.ask_models(account, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn model_refresh(&mut self, origin: &Attachment, event: &super::ModelRefresh, cx: &mut Context<Self>) {
+        if self.origin.binding() == origin.binding()
+            && self.origin.ensure_current().is_ok()
+            && (!event.catalog_ready || self.model_list_empty() != Some(false))
+            && self.account.as_ref().is_some_and(|a| {
+                a.provider == event.provider
+                    && event.account_path.as_deref().is_none_or(|path| self.models.host.session_paths().same(&a.path, path))
+            })
+        {
+            self.models_for = None;
+            self.refresh(cx);
+        }
+    }
+
+    fn model_list_empty(&self) -> Option<bool> {
+        match self.provider() {
+            Provider::Claude => self.claude_models.as_ref().map(Vec::is_empty),
+            Provider::Codex => self.codex_models.as_ref().map(Vec::is_empty),
+        }
+    }
+
+    /// Codex runs the first of its list when no settings file names a model.
+    /// Claude Code's picker recommendation can differ from the model it
+    /// runs in either launch mode. Shown values are never passed.
     fn own_model(&self) -> Option<&str> {
         if !self.settings_ready() || self.unread_file().is_some() {
             return None;
         }
         match self.provider() {
-            Provider::Claude if self.claude.said.model.is_none() => {
-                self.claude_default.as_ref().filter(|(asked, _)| *asked == self.draft_key())?.1.as_deref()
-            }
             Provider::Codex if self.codex.said.model.is_none() => self.codex_models.as_ref()?.first().map(|m| m.slug.as_str()),
             _ => None,
         }
@@ -544,7 +563,10 @@ impl NewChat {
             (Provider::Claude, "effort") => claude.effort_on(model).cloned(),
             (Provider::Claude, _) => claude.permission_mode.clone(),
             (Provider::Codex, "model") => codex.model.clone(),
-            (Provider::Codex, "effort") => codex.effort_on(model, self.codex_models.as_deref().unwrap_or_default()),
+            (Provider::Codex, "effort") => {
+                let model = model.or_else(|| codex.model.as_ref().map(|setting| setting.value.as_str()));
+                codex.effort_on(model, self.codex_models.as_deref().unwrap_or_default())
+            }
             (Provider::Codex, "approval") => codex.approval.clone(),
             (Provider::Codex, "reviewer") => codex.reviewer.clone(),
             (Provider::Codex, _) => codex.sandbox.clone(),
@@ -609,6 +631,10 @@ impl NewChat {
     /// the CLI's files say, and the chat is started with no flag for it.
     pub fn pick(&mut self, field: &str, value: Option<&str>, cx: &mut Context<Self>) {
         self.menu = None;
+        if self.already_shown(field, value) {
+            cx.notify();
+            return;
+        }
         let own = value.map(str::to_owned);
         let (claude, codex) = (&mut self.claude.picked, &mut self.codex.picked);
         let of_claude = self.account.as_ref().is_none_or(|a| a.provider == Provider::Claude);
@@ -626,6 +652,18 @@ impl NewChat {
             _ => log::warn!("new chat: no setting {field}"),
         }
         cx.notify();
+    }
+
+    fn already_shown(&self, field: &str, value: Option<&str>) -> bool {
+        if value.is_some() && self.unread_file().is_some() {
+            self.picked_for(field) == value
+        } else if field == "model" || value.is_none() {
+            // The checked model line is either the explicit pick or the
+            // line that leaves the choice to the CLI.
+            self.picked_for(field) == value
+        } else {
+            self.shown_for(field).as_deref() == value
+        }
     }
 
     /// The network on or off in the `read-only` sandbox picked here.

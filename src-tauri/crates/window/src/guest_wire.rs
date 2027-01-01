@@ -64,6 +64,8 @@ pub fn valid_event(name: &str, value: &Value, max_output: usize) -> bool {
         event::PTY_REMOVING => typed::<Vec<workspace::Removing>>(value),
         event::HELPER_APPROVAL => crate::dialogs::approval::valid_wire(value),
         event::FILE_COPY => crate::file_copy::wire::valid_event(value),
+        event::MODEL_REFRESH => crate::dialogs::ModelRefresh::deserialize(value)
+            .is_ok_and(|v| v.account_path.is_none_or(|path| !path.is_empty() && path.len() <= 4096)),
         panels::event::CLI_STATUS => settings::CliStatus::deserialize(value).is_ok_and(|v| v.provider.is_some() && v.path.len() <= 4096),
         panels::event::CLI_CANARY => {
             #[derive(Deserialize)]
@@ -229,7 +231,6 @@ fn reply_shape(name: &str, value: &Value) -> Option<bool> {
         }
         "claude_defaults" => typed::<choice::ClaudeDefaults>(value),
         "codex_defaults" => typed::<choice::CodexDefaults>(value),
-        "claude_default_model" => typed::<Option<String>>(value),
         "claude_models" => typed::<Vec<choice::ClaudeModel>>(value),
         "codex_models" => typed::<Vec<choice::CodexModel>>(value),
         "chat_folder_check" => typed::<dialogs::create::FolderCheck>(value),
@@ -270,6 +271,17 @@ fn reply_shape(name: &str, value: &Value) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_refresh_has_only_a_provider_and_an_optional_bounded_account() {
+        let accepts = |payload| valid_event(event::MODEL_REFRESH, &payload, 64);
+        assert!(accepts(serde_json::json!({"provider":"claude","accountPath":null})));
+        assert!(accepts(serde_json::json!({"provider":"codex","accountPath":"/accounts/openai/sample"})));
+        assert!(!accepts(serde_json::json!({"provider":"other"})));
+        assert!(!accepts(serde_json::json!({"provider":"codex","accountPath":""})));
+        assert!(!accepts(serde_json::json!({"provider":"codex","accountPath":"a".repeat(4097)})));
+        assert!(!accepts(serde_json::json!({"provider":"codex","accountPath":"/accounts/openai/sample","target":"local"})));
+    }
 
     #[test]
     fn guest_event_cannot_invoke_desktop() {

@@ -19,6 +19,41 @@ pub struct AccountInfo {
     pub path: String,
 }
 
+/// Whether the CLI has a login in this account. Used before background
+/// model discovery, which may renew an OAuth token.
+pub(crate) fn signed_in(provider: Provider, account_path: &str) -> bool {
+    let auth = crate::boundary::read_settings_file(&login_file(provider, account_path), crate::boundary::SETTINGS_MAX)
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    auth.is_some_and(|auth| match provider {
+        Provider::Claude => crate::claude::oauth::signed_in(&auth["claudeAiOauth"]),
+        Provider::Codex => {
+            crate::codex::limits::chatgpt_login(&auth) || auth["OPENAI_API_KEY"].as_str().is_some_and(|key| !key.trim().is_empty())
+        }
+    })
+}
+
+fn login_file(provider: Provider, account_path: &str) -> PathBuf {
+    let file = match provider {
+        Provider::Claude => ".credentials.json",
+        Provider::Codex => "auth.json",
+    };
+    Path::new(account_path).join(file)
+}
+
+/// Detect a login written by the CLI without reading the credentials again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LoginStamp {
+    modified: std::time::SystemTime,
+    size: u64,
+}
+
+pub(crate) fn login_stamp(provider: Provider, account_path: &str) -> Option<LoginStamp> {
+    let file = fs::metadata(login_file(provider, account_path)).ok()?;
+    file.is_file().then_some(LoginStamp { modified: file.modified().ok()?, size: file.len() })
+}
+
 /// The folder the user picked in settings, or the default (`default_root`).
 /// Unknown while the settings were never read: the default folder's accounts
 /// are not the ones the person uses.

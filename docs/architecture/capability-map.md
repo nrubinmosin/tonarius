@@ -166,7 +166,6 @@ The commands the window passes to a core (`corecmd.rs` `COMMANDS`).
 | `set_settings_parent` | Chooses the account the others copy settings from | Accounts → **Shared settings** → the account the others copy | none: it carries one account's hooks and permission rules to the others (ADR-0050) | both |
 | `set_settings_sync_on_start` | Sets whether they are copied at every start | Accounts → Shared settings → **Copy at every start** | none: it carries one account's hooks and permission rules to the others (ADR-0050) | both |
 | `claude_defaults` | Reads what a Claude Code start would use | none: automatic in **New chat** (window crate `dialogs/`) | `tonarius_account_get` (a helper's defaults) | both |
-| `claude_default_model` | Asks Claude Code which model it runs where no settings file names one | none: automatic in **New chat** (window crate `dialogs/`) | `tonarius_account_get` (a helper's defaults, which say nothing where the CLI picks) | both |
 | `claude_models` | Reads Claude Code's models | none: automatic in New chat (window crate `dialogs/`) | `tonarius_account_get` | both |
 | `codex_defaults` | Reads what a Codex start would use | none: automatic in New chat (window crate `dialogs/`) | `tonarius_account_get` (a helper's defaults) | both |
 | `codex_models` | Reads Codex's models | none: automatic in New chat (window crate `dialogs/`) | `tonarius_account_get` | both |

@@ -28,6 +28,20 @@ Shared mechanics only: the pty (`pty/`), the project a worktree belongs to (`che
 folder (`accounts.rs`), CLI downloads (`cli.rs`), the 429 cool-off
 (`throttle.rs`), and what Tonarius applies to a start (`applied.rs`).
 
+Each core warms the signed-in accounts' model caches as it starts, when a
+managed CLI lands, and when sign-in changes the account's credentials file.
+Prefetch uses the login that Tonarius can verify from the account's files.
+Opening New chat can query the CLI for accounts using other login methods.
+`chat_models.rs`
+lets one CLI probe run at a time across both providers. This includes
+Claude Code's exit while it can still be saving credentials. Claude Code
+uses the current catalog on disk or asks `initialize` for the picker.
+Codex supplies its catalog from disk or `debug models`, with one deadline
+for the process and its output. The two
+providers keep cooldowns for failed probes. Defaults read from Codex's
+files return independently of the catalog, which supplies model-specific
+effort information when it arrives.
+
 ## What Tonarius applies
 
 Both providers use the [filtered Docker socket](docker-proxy.md) in current environments.
@@ -479,37 +493,30 @@ left to the CLI.
   right after an ask can wait for the CLI's exit: about 1 s after the answer
   as measured, at most 30 s after the ask began (20 s without an answer, then
   the 10 s grace); one with nothing to write into that file does not wait, and
-  nothing else, settings.json or another account, waits on it
-  and kept per account in `claude-models.json` in the data folder for six
-  hours → the four aliases. A stale catalog or answer is returned at once and
-  asked again behind; an answer newer than the catalog wins over it; an
-  answer another version of the CLI gave is stale, since each version has its
-  own model for an alias (`opus` is Opus 5.5 to 2.1.353, Opus 5.6 to 2.1.354).
+  nothing else, settings.json or another account, waits on that account lock.
+  Answers are kept per account in `claude-models.json` in the data folder.
+  An answer newer than a stale catalog wins if it is under six hours old and
+  came from the same CLI version. Each version has its own model for an
+  alias (`opus` is Opus 5.5 to 2.1.353, Opus 5.6 to 2.1.354).
   An answer is kept with the version whose directory the ask ran from
   (`cli/in_use.rs` `InUse`), and that version is not asked again for 10 minutes
   after an ask that brought nothing, which is settled before a thread is
   started for one (`begin_ask`);
-  a signed-out answer (`account.tokenSource: none`; signed in, `account` has a
-  `subscriptionType` and no `tokenSource`) is used but not kept. An answer is
+  replies with alternate credentials can supply the list for ten minutes
+  from memory, under the account, CLI version, login stamp and settings
+  restrictions. A signed-out reply counts as an unavailable list during the
+  same cooldown. An answer kept for a subscription is
   kept with a hash of what those settings said of the restricting keys when
   it was given, and one given under other restrictions is dropped, current
   or stale, so a list narrowed or widened since is asked for again. Each
   format is read strictly: a surprise skips that source, logged once per
-  account. `models_known` never runs the CLI (spawn checks and
-  `claude_defaults`, which every start's defaults read); a helper's launch has
-  a list that is not current asked for behind it (`refresh_for_launch`).
-  `models_for` (`claude_models`, the dialog's) may, and so may
-  `claude_default_model`, which gives the model a session runs on when nothing
-  names one: the `resolvedModel` of the answer's `default` entry. The catalog
-  file does not say it, so an account with a current catalog is asked for this
-  alone, once for each CLI version, and again behind once the answer is a day
-  old: a folder's trust mark waits until the CLI asked is gone. The default is
-  kept with a hash of who the account was signed in as and given to no one
-  else; signed out, it is neither given nor asked for. It gives none where
-  `ANTHROPIC_MODEL` or an `ANTHROPIC_DEFAULT_*MODEL` is set, in a settings
-  file's `env` or in the core's own environment, or where a settings file will
-  not read (`own_default_holds`): the answer leaves the first out, and an ask in
-  an empty folder does not see what a project's files set.
+  account. `models_known` reads the cache for spawn checks and falls back
+  to the four aliases. A helper's launch asks for a stale list in the
+  background (`refresh_for_launch`). New chat uses `models_for`, which
+  returns a current catalog immediately and can ask the CLI when one is
+  missing. The remembered catalog belongs to the subscription, CLI version
+  and settings restrictions that gave it. Claude Code chooses the model
+  for an interactive launch with no model set.
   What a pick passes to `--model` is the full id (`ClaudeModel::id`), so the
   chat stays on the model that was picked whatever its alias comes to mean.
   The alias is known beside it (`slug`), for a name in a file: a catalog model

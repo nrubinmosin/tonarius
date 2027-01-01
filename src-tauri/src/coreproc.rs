@@ -390,6 +390,7 @@ fn run(probe: bool) {
 fn go_on() {
     crate::background::resume_stopped();
     crate::account_settings::sync_on_start();
+    crate::chat_models::prefetch();
 }
 
 /// `go_on` of a core that started without its settings, with what else that

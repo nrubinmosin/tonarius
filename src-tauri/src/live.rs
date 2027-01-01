@@ -1483,7 +1483,10 @@ fn claude_the_model_ask_leaves_a_renewed_token_saved() {
 
     let path = live.account.to_string_lossy().into_owned();
     let found = crate::claude::models::from_cli(&path);
-    assert!(found.as_ref().is_some_and(|said| said.signed_in && !said.models.is_empty()), "the ask answered signed in");
+    assert!(
+        found.as_ref().is_some_and(|said| said.auth == crate::claude::models::ModelAuth::Subscription && !said.models.is_empty()),
+        "the ask answered signed in"
+    );
     // The CLI leaves behind the answer, holding the account's lock until it is gone.
     drop(crate::account_settings::rewriting_claude_config(&path, crate::claude::models::ASK_WAIT).expect("the ask let go"));
     let after = oauth();

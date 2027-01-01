@@ -97,8 +97,9 @@ If the file is damaged or goes while Tonarius runs, Tonarius keeps to what it re
 ### New chats
 
 - **Start in a git worktree** and **Give Tonarius tools** are how a new chat starts
-  in a folder with no choices of its own; the page names the folders that have
-  some. A change in New chat applies to that chat alone.
+  in a folder with no choices of its own. By default, New chat and Quick chat
+  use the folder itself and get Tonarius tools. The page names the folders
+  with saved choices. A change in New chat applies to that chat alone.
 - **Copy text as you select it** (both CLIs) is off by default. A Codex chat is
   told at every start (`never` or `always`); Off and On are written into each
   Claude Code account's `.claude.json` before its next chat starts, where it

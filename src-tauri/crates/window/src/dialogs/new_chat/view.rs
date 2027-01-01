@@ -688,7 +688,8 @@ impl NewChat {
         lines: impl FnOnce() -> Vec<Line>,
     ) -> Div {
         let id = format!("newchat-{field}");
-        let open = self.menu == Some(field);
+        let enabled = field != "model" || self.model_list_empty().is_some();
+        let open = self.menu == Some(field) && enabled;
         let toggle = self.act(cx, move |v, window, cx| {
             v.menu = if v.menu == Some(field) { None } else { Some(field) };
             if v.menu.is_some() && v.keys.by_key {
@@ -700,13 +701,15 @@ impl NewChat {
             id: id.clone(),
             face: face.into(),
             open: false,
-            enabled: true,
+            enabled,
             width: u(width),
             items: Vec::new(),
             on_toggle: toggle.clone(),
             on_close: toggle,
         };
-        let shown = self.spot(face_of(field), div().child(self.stop(&id, shown.render(p), cx)), cx);
+        let shown = shown.render(p);
+        let shown = if enabled { self.stop(&id, shown, cx) } else { shown };
+        let shown = self.spot(face_of(field), div().child(shown), cx);
         let list = open.then(|| {
             let this = cx.weak_entity();
             let list = ui::menu_with_scroll(
@@ -752,10 +755,11 @@ impl NewChat {
     /// The model the chat would run on is not among those its CLI lists, so
     /// the CLI may run another.
     pub(in crate::dialogs) fn unlisted(&self) -> bool {
-        self.shown_for("model").is_some_and(|model| match self.provider() {
-            Provider::Claude => choice::unlisted_claude(&model, self.claude_models.as_deref().unwrap_or_default()),
-            Provider::Codex => choice::unlisted_codex(&model, self.codex_models.as_deref().unwrap_or_default()),
-        })
+        self.model_list_empty() == Some(false)
+            && self.shown_for("model").is_some_and(|model| match self.provider() {
+                Provider::Claude => choice::unlisted_claude(&model, self.claude_models.as_deref().unwrap_or_default()),
+                Provider::Codex => choice::unlisted_codex(&model, self.codex_models.as_deref().unwrap_or_default()),
+            })
     }
 
     /// The model Codex may ask to go to instead, by its name.
@@ -785,22 +789,29 @@ impl NewChat {
             }
             out
         };
-        let (cli, listed) = match self.provider() {
-            Provider::Claude => ("Claude Code", self.claude_models.as_ref().map(Vec::is_empty)),
-            Provider::Codex => ("Codex", self.codex_models.as_ref().map(Vec::is_empty)),
-        };
+        let listed = self.model_list_empty();
         let more = match listed {
-            None => Some(format!("Asking {cli} for its models…")),
-            Some(true) => Some(format!("{cli} gave no model list.")),
+            None => self.account.as_ref().map(|_| "Asking…".to_owned()),
+            Some(true) => Some(format!("Could not get {}'s model list.", provider_label(self.provider()))),
             Some(false) => self.successor().map(|next| format!("Codex may offer {next} instead as the chat starts.")),
         };
+        let named = self.shown_for("model").is_some();
+        let face = if listed.is_none() && !named { "—".to_owned() } else { self.model_name() };
         let control = div()
-            .child(self.menu(p, cx, "model", self.model_name(), 220., lines))
+            .child(self.menu(p, cx, "model", face, 220., lines))
             .children(more.map(|line| ui::note(p, line).selector(|| "newchat-model-note".into())));
-        self.row(MODEL, compact, "Model", control, self.source(p, tips, compact, cx, "model", true), cx)
+        let source = if listed.is_none() && !named { div().into_any_element() } else { self.source(p, tips, compact, cx, "model", true) };
+        self.row(MODEL, compact, "Model", control, source, cx).when(listed.is_none(), |row| row.opacity(0.65))
     }
 
     fn effort_row(&self, p: &Palette, tips: bool, compact: bool, cx: &Context<Self>) -> Div {
+        if self.model_list_empty().is_none() {
+            let shown = self.shown_for("effort");
+            let source = if shown.is_some() { self.source(p, tips, compact, cx, "effort", true) } else { div().into_any_element() };
+            let face = shown.unwrap_or_else(|| if self.account.is_some() { "Asking…" } else { "—" }.to_owned());
+            let control = div().child(ui::note(p, face));
+            return self.row(EFFORT, compact, "Effort", control, source, cx).opacity(0.65);
+        }
         let model = self.shown_for("model");
         let mut levels = match self.provider() {
             Provider::Claude => choice::efforts_for(model.as_deref(), self.claude_models.as_deref().unwrap_or_default()),
@@ -825,12 +836,8 @@ impl NewChat {
             let on = level == shown;
             let tip = hints.remove(&level).map(|hint| vec![hint.into()]);
             let label = SharedString::from(level.clone());
-            // The one shown takes the keyboard too, and stays as it came:
-            // what the files say does not turn into a pick by a click on it.
             let on_click = self.act(cx, move |v, _, cx| {
-                if !on {
-                    v.pick("effort", Some(&level), cx);
-                }
+                v.pick("effort", Some(&level), cx);
             });
             row = row.segment(Segment { id: format!("newchat-effort-{i}"), label, on, tip, on_click });
         }

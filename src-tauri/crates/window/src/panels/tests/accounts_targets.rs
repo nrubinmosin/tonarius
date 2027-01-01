@@ -68,6 +68,20 @@ fn this_pc_account_rename_names_guests_without_changing_their_rules(cx: &mut Tes
 }
 
 #[gpui::test]
+fn an_environment_that_comes_up_under_the_page_is_read_once(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    f.accounts();
+    let (_, guest) = add(&mut f, "work", 'b', "starting");
+    let panel = choose(&mut f, "work");
+    assert!(guest.calls_of(cmd::SETTINGS_SYNC_STATE).is_empty());
+    let up = json!({"state":"up","core":crate::demo::core(),"revision":2});
+    f.mailbox.local(guest.binding().target, crate::event::CORE_STATE, up);
+    f.cx.run_until_parked();
+    assert!(panel.read_with(f.cx, |v, _| v.accounts.is_some() && v.sync.is_some()));
+    assert_eq!(guest.calls_of(cmd::SETTINGS_SYNC_STATE).len(), 1);
+}
+
+#[gpui::test]
 fn accounts_ask_each_place_of_its_own_and_leave_one_that_is_down_alone(cx: &mut TestAppContext) {
     let mut f = open(cx);
     let pc = f.accounts();

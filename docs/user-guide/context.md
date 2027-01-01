@@ -49,7 +49,7 @@ each, and to the constraints a line saying they only narrow the rest (~57 in all
 ## The MCP server: instructions and tools
 
 Only a session with Tonarius's tools has Tonarius as an MCP server it can use: a chat
-with **Tonarius tools** ticked (off by default), a lead (a helper spawned with
+with **Tonarius tools** ticked (on by default), a lead (a helper spawned with
 `tools: true`). Nobody else is told of it.
 
 | Text | Who | When, where | ~Tokens | Change or turn off |

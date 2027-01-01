@@ -1009,7 +1009,9 @@ pub(crate) fn fake_smoke_assert_no_update(provider: Provider) {
 }
 
 fn pass(provider: Provider) {
+    let before = current_version(provider);
     let result = update_inner(provider);
+    let version = current_version(provider);
     publish(provider, |s| {
         s.checked_at_ms = Some(now_ms());
         s.got = 0;
@@ -1026,9 +1028,12 @@ fn pass(provider: Provider) {
                 s.note = None;
             }
         }
-        s.version = current_version(provider);
+        s.version.clone_from(&version);
         s.path = binary(provider).map(|b| b.to_string_lossy().into_owned()).unwrap_or_default();
     });
+    if version.is_some() && version != before {
+        crate::chat_models::cli_installed(provider);
+    }
     match result {
         Err(e) => crate::log::warn("cli", &format!("{} update failed: {e}", provider.as_str())),
         Ok(Some(note)) => crate::log::info("cli", &format!("{}: {note}", provider.as_str())),

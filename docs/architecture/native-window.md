@@ -2728,27 +2728,36 @@ so Esc closes the menu first.
   `~/projects` when the selection is empty. The browser can select that root.
   The account of the last chat made is preferred (an account renamed since is
   followed there too, `WindowState::rename_account`), with the boxes as the
-  folder's own start says, else as Settings' new-chat defaults
-  (`Workspace::start_in`); a flipped one offers Back and Keep for the folder
+  folder's own start says, else as Settings' new-chat defaults (worktree off,
+  Tonarius tools on). In both New chat and Quick chat, `Workspace::start_in`
+  supplies that choice. A flipped box offers Back and Keep for the folder
   (`Workspace::keep_start`, which drops a start that is Settings'
   anyway), each box by itself. What is picked for a chat and what the
   CLI's own files say for the account in that folder are kept apart
   (`Draft::picked`, `Draft::said`). The controls show the pick, else the
-  files' value, asked of the core (`claude_defaults`, `codex_defaults`,
-  `claude_models`, `codex_models`), else none; the end of each line says whose
+  files' value, asked of the core (`claude_defaults`, `codex_defaults`),
+  else none. The end of each line says whose
   settings give it, with the file and key in its tooltip, or that the CLI
   picks ("not known" where a file did not read), or offers "Back to" what it
   was once something is picked. A value with no control, such as Codex's
   `granular`, is said there as the file spells it. A pick stays through another
-  account or folder. Only the picks go into the chat, and so to the CLI
+  account or folder. A click on a checked item leaves its source as it is.
+  Only the picks go into the chat, and so to the CLI
   ([ADR-0048](../adr/0048-chats-run-on-the-clis-own-settings.md)). The effort
   shown follows the model: a full id's as the core gives it, none for an alias.
-  Where no file names a model, the CLI's own is shown and its effort with it
-  (`NewChat::own_model`): the first of Codex's list, and for Claude Code what
-  `claude_default_model` answers, asked once the list of models is in, since
-  both may take the one ask of the CLI. The files are read once more where they
-  gave no level for that model, read before the CLI had listed it. It is never
-  passed.
+  Where no file names a model, Codex's first catalog entry and its effort
+  can be shown. Claude Code chooses for itself at launch. The
+  `initialize` picker recommendation can differ from both the model used
+  with `-p` and the model used interactively.
+  Model and effort controls dim while the separate `claude_models` or
+  `codex_models` call is pending. This leaves Start chat free once the
+  settings, trust and folder checks finish. Unavailable catalogs have their
+  own message. A target-scoped `models://refresh` event asks again for the
+  affected account after installation or a sign-in file change. The
+  status bar's sign-in transition also refreshes the selected account,
+  even while the sign-in pane is up. A successful prefetch can refresh an
+  unavailable list. Request counters keep late answers from replacing the
+  dialog's current settings and catalog.
   A model in the files that the CLI's list does not have is said to be
   missing from it (`choice::unlisted_claude`, `unlisted_codex`): a CLI maps a
   retired model to another by a table of its own, which Tonarius cannot read. One

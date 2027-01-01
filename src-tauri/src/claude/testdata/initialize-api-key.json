@@ -1,0 +1,13 @@
+{
+  "type": "control_response",
+  "response": {
+    "subtype": "success",
+    "request_id": "r1",
+    "response": {
+      "account": { "apiKeySource": "user", "apiProvider": "firstParty" },
+      "models": [
+        { "value": "sonnet", "displayName": "Sonnet", "resolvedModel": "claude-sonnet-5-6", "supportsEffort": false }
+      ]
+    }
+  }
+}

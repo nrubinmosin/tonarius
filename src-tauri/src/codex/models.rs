@@ -113,6 +113,7 @@ pub fn read_models(account_path: &str) -> Vec<CodexModel> {
 
 /// `codex debug models`, bounded: a hung network must not hold the dialog.
 fn from_cli(exe: &Path, prefix: &[&str], account_path: &str, bundled: bool) -> Vec<CodexModel> {
+    let _slot = crate::chat_models::probe_slot();
     let mut cmd = Command::new(exe);
     if crate::core_volume::root().is_some() {
         cmd.env_remove(crate::core_volume::DRIVER_VOLUME);
@@ -122,28 +123,26 @@ fn from_cli(exe: &Path, prefix: &[&str], account_path: &str, bundled: bool) -> V
         cmd.arg("--bundled");
     }
     cmd.env("CODEX_HOME", account_path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
     read_cli_output(cmd, bundled)
 }
 
-fn read_cli_output(mut cmd: Command, bundled: bool) -> Vec<CodexModel> {
-    let Ok(mut child) = cmd.spawn() else { return vec![] };
-    let stdout = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let mut out = String::new();
-        if let Some(mut s) = stdout {
-            let _ = std::io::Read::read_to_string(&mut s, &mut out);
-        }
-        out
-    });
+fn read_cli_output(cmd: Command, bundled: bool) -> Vec<CodexModel> {
     let operation = if bundled { "codex debug models --bundled" } else { "codex debug models" };
+    let Ok(mut tree) = crate::cli::probe::Tree::spawn(cmd) else { return vec![] };
     let deadline = Instant::now() + Duration::from_secs(if bundled { 10 } else { 20 });
+    let stdout = tree.child.stdout.take();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let Some(stdout) = stdout else { return };
+        let mut out = String::new();
+        let max = crate::boundary::SETTINGS_MAX;
+        if stdout.take(max + 1).read_to_string(&mut out).is_ok() && out.len() as u64 <= max {
+            let _ = send.send(out);
+        }
+    });
     loop {
-        match child.try_wait() {
+        match tree.try_finish() {
             Ok(Some(status)) if status.success() => break,
             Ok(Some(status)) => {
                 crate::log::warn("codex-models", &format!("`{operation}` failed: {status}"));
@@ -151,21 +150,62 @@ fn read_cli_output(mut cmd: Command, bundled: bool) -> Vec<CodexModel> {
             }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
+                tree.end();
                 crate::log::warn("codex-models", &format!("`{operation}` timed out"));
                 return vec![];
             }
         }
     }
-    parse(&reader.join().unwrap_or_default())
+    match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(out) => parse(&out),
+        Err(_) => {
+            crate::log::warn("codex-models", &format!("`{operation}` left no complete output"));
+            vec![]
+        }
+    }
 }
 
 /// What the CLI said per account, for half an hour: asking it costs a process
 /// and, without `--bundled`, a request.
-fn asked() -> &'static Mutex<HashMap<String, (Instant, Vec<CodexModel>)>> {
-    static A: OnceLock<Mutex<HashMap<String, (Instant, Vec<CodexModel>)>>> = OnceLock::new();
-    A.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct Asked {
+    results: HashMap<String, ProbeResult>,
+    signed_in_again: std::collections::HashSet<String>,
+}
+
+impl Asked {
+    fn login_changed(&mut self, account_path: &str) {
+        self.results.remove(account_path);
+        self.signed_in_again.insert(account_path.to_owned());
+    }
+
+    fn cli_changed(&mut self, bundled: &BundledCache) {
+        self.results.clear();
+        bundled.results.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+struct ProbeResult {
+    at: Instant,
+    models: Vec<CodexModel>,
+    from_account: bool,
+    login: Option<crate::accounts::LoginStamp>,
+}
+
+impl ProbeResult {
+    fn current(&self) -> bool {
+        self.current_at(Instant::now())
+    }
+
+    fn current_at(&self, now: Instant) -> bool {
+        let minutes = if self.from_account { 30 } else { 10 };
+        now.duration_since(self.at) < Duration::from_secs(minutes * 60)
+    }
+}
+
+fn asked() -> &'static Mutex<Asked> {
+    static A: OnceLock<Mutex<Asked>> = OnceLock::new();
+    A.get_or_init(Default::default)
 }
 
 /// The account's list as far as it can be had without running the CLI: its
@@ -176,47 +216,73 @@ pub fn models_known(account_path: &str) -> Vec<CodexModel> {
     if !own.is_empty() {
         return own;
     }
-    if let Some((at, m)) = asked().lock().ok().and_then(|a| a.get(account_path).cloned()) {
-        if at.elapsed() < Duration::from_secs(30 * 60) && !m.is_empty() {
-            return m;
-        }
-    }
-    Vec::new()
+    let login = crate::accounts::login_stamp(Provider::Codex, account_path);
+    cached_probe(account_path, true, login).unwrap_or_default()
 }
 
-/// One CLI ask at a time: the new-chat dialog wants the list for its model
-/// buttons and for its defaults at the same moment, and two `codex debug
-/// models` would fetch the same catalog twice. The one that waited finds
-/// the answer the first left behind.
+fn cached_probe(account_path: &str, account_only: bool, login: Option<crate::accounts::LoginStamp>) -> Option<Vec<CodexModel>> {
+    let asked = asked().lock().unwrap_or_else(|e| e.into_inner());
+    let result = asked.results.get(account_path)?;
+    (result.login == login && result.current() && (!account_only || result.from_account)).then(|| result.models.clone())
+}
+
+fn cached_for_chat(account_path: &str) -> Option<Vec<CodexModel>> {
+    let login = crate::accounts::login_stamp(Provider::Codex, account_path);
+    if asked().lock().unwrap_or_else(|e| e.into_inner()).results.get(account_path).is_some_and(|result| result.login != login) {
+        return None;
+    }
+    let own = read_models(account_path);
+    if own.is_empty() {
+        cached_probe(account_path, false, login)
+    } else {
+        Some(own)
+    }
+}
+
+/// The dialog and the prefetch share one result, including a failure.
 fn asking() -> &'static Mutex<()> {
     static A: OnceLock<Mutex<()>> = OnceLock::new();
     A.get_or_init(|| Mutex::new(()))
 }
 
 pub fn models_for(account_path: &str) -> Vec<CodexModel> {
-    let mut found = models_known(account_path);
-    if !found.is_empty() {
-        return found;
+    let signed_in_again = asked().lock().unwrap_or_else(|e| e.into_inner()).signed_in_again.contains(account_path);
+    if !signed_in_again {
+        if let Some(models) = cached_for_chat(account_path) {
+            return models;
+        }
     }
     let _one = asking().lock().unwrap_or_else(|e| e.into_inner());
-    found = models_known(account_path);
-    if !found.is_empty() {
-        return found;
+    let signed_in_again = asked().lock().unwrap_or_else(|e| e.into_inner()).signed_in_again.contains(account_path);
+    if !signed_in_again {
+        if let Some(models) = cached_for_chat(account_path) {
+            return models;
+        }
     }
     if crate::elevation::guard().is_err() || !crate::token_use::allowed("asking Codex for its models", account_path) {
-        return found;
+        return vec![];
     }
     // Keep the version directory held while the CLI runs.
-    let Ok((exe, _on_version, prefix)) = crate::cli::for_account(Provider::Codex, account_path, None) else { return found };
-    found = from_cli(&exe, prefix, account_path, false);
-    if !found.is_empty() {
-        if let Ok(mut a) = asked().lock() {
-            a.insert(account_path.to_string(), (Instant::now(), found.clone()));
-        }
-        return found;
-    }
-    drop(_one);
-    bundled_for_cli(&exe, prefix, account_path)
+    let Ok((exe, _on_version, prefix)) = crate::cli::for_account(Provider::Codex, account_path, None) else { return vec![] };
+    let found = from_cli(&exe, prefix, account_path, false);
+    let from_account = !found.is_empty();
+    let models = if from_account { found } else { bundled_for_cli(&exe, prefix, account_path) };
+    let login = crate::accounts::login_stamp(Provider::Codex, account_path);
+    let result = ProbeResult { at: Instant::now(), models: models.clone(), from_account, login };
+    let mut asked = asked().lock().unwrap_or_else(|e| e.into_inner());
+    asked.results.insert(account_path.to_owned(), result);
+    asked.signed_in_again.remove(account_path);
+    models
+}
+
+pub(crate) fn login_changed(account_path: &str) {
+    let _one = asking().lock().unwrap_or_else(|e| e.into_inner());
+    asked().lock().unwrap_or_else(|e| e.into_inner()).login_changed(account_path);
+}
+
+pub(crate) fn cli_changed() {
+    let _one = asking().lock().unwrap_or_else(|e| e.into_inner());
+    asked().lock().unwrap_or_else(|e| e.into_inner()).cli_changed(bundled_cache());
 }
 
 #[derive(Eq, Hash, PartialEq)]
@@ -253,13 +319,12 @@ impl BundledCache {
         // Serialize only bundled probes here. A spawn need not wait for a dialog's
         // network probe, and readers of the cached efforts can proceed meanwhile.
         let _one = self.asking.lock().unwrap_or_else(|e| e.into_inner());
-        const RETRY_AFTER: Duration = Duration::from_secs(30);
         if let Some((_, models)) = self
             .results
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&key)
-            .filter(|(at, models)| !models.is_empty() || at.elapsed() < RETRY_AFTER)
+            .filter(|(at, models)| at.elapsed() < Duration::from_secs(if models.is_empty() { 30 } else { 10 * 60 }))
         {
             return models.clone();
         }
@@ -291,24 +356,57 @@ mod tests {
     #[ignore = "subprocess fixture for the bundled catalog probe"]
     fn bundled_probe_child() {
         let Ok(exit) = std::env::var("TONARIUS_BUNDLED_PROBE_TEST_EXIT") else { return };
+        if exit == "keep-pipe" {
+            eprintln!("ready");
+            std::thread::sleep(Duration::from_secs(30));
+            return;
+        }
+        if exit == "leave-child" {
+            let mut child = bundled_probe_command("keep-pipe");
+            child.stdout(Stdio::inherit()).stderr(Stdio::piped());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                child.creation_flags(0x0800_0000);
+            }
+            // The probe owns the tree and should clean up this descendant.
+            #[allow(clippy::zombie_processes)]
+            let mut fixture = child.spawn().unwrap();
+            // Let the test harness write its prefix to stdout before the
+            // parent writes the catalog. The child holds stdout open after that.
+            use std::io::BufRead;
+            let mut ready = String::new();
+            std::io::BufReader::new(fixture.stderr.take().unwrap()).read_line(&mut ready).unwrap();
+            assert_eq!(ready.trim(), "ready");
+        }
         println!(r#"{{"models":[{{"slug":"test-bundled","visibility":"list"}}]}}"#);
         std::io::Write::flush(&mut std::io::stdout()).unwrap();
-        std::process::exit(exit.parse().unwrap());
+        std::process::exit(if exit == "leave-child" { 0 } else { exit.parse().unwrap() });
+    }
+
+    fn bundled_probe_command(scenario: &str) -> Command {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--ignored", "--exact", "codex::models::tests::bundled_probe_child", "--nocapture"])
+            .env("TONARIUS_BUNDLED_PROBE_TEST_EXIT", scenario)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        cmd
+    }
+
+    #[test]
+    fn codex_model_probe_finishes_when_a_descendant_inherits_stdout() {
+        let started = Instant::now();
+        let models = read_cli_output(bundled_probe_command("leave-child"), true);
+        assert!(started.elapsed() < Duration::from_secs(15), "the probe must not wait for the descendant's exit");
+        assert_eq!(models[0].slug, "test-bundled");
     }
 
     #[test]
     fn bundled_probe_caches_by_binary_and_prefix_and_cools_down_after_failure() {
         let cache = BundledCache::default();
         let key = |exe, prefix| BundledKey { exe: PathBuf::from(exe), prefix };
-        let probe = |exit: &str| {
-            let mut cmd = Command::new(std::env::current_exe().unwrap());
-            cmd.args(["--ignored", "--exact", "codex::models::tests::bundled_probe_child", "--nocapture"])
-                .env("TONARIUS_BUNDLED_PROBE_TEST_EXIT", exit)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
-            read_cli_output(cmd, true)
-        };
+        let probe = |exit| read_cli_output(bundled_probe_command(exit), true);
         assert!(cache.models(key("codex-a", &[]), || probe("1")).is_empty());
         assert!(cache.models(key("codex-a", &[]), || panic!("failure should be cached")).is_empty());
         assert_eq!(cache.models(key("codex-b", &[]), || probe("0"))[0].slug, "test-bundled");
@@ -361,13 +459,55 @@ mod tests {
         // Never run, whichever accounts have: nothing known, so nothing to refuse a model by.
         assert!(models_known(&fresh).is_empty());
         // What the CLI said of it lately, once it has said.
-        asked()
-            .lock()
-            .unwrap()
-            .insert(fresh.clone(), (Instant::now(), parse(&std::fs::read_to_string(Path::new(&ran).join("models_cache.json")).unwrap())));
+        let result = ProbeResult { at: Instant::now(), models: read_models(&ran), from_account: true, login: None };
+        asked().lock().unwrap().results.insert(fresh.clone(), result);
         assert_eq!(models_known(&fresh).len(), 1);
-        asked().lock().unwrap().remove(&fresh);
+        asked().lock().unwrap().results.remove(&fresh);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn codex_model_cache_refreshes_after_a_login_and_a_new_cli() {
+        let mut state = Asked::default();
+        let bundled = BundledCache::default();
+        let at = Instant::now();
+        let later = at + Duration::from_secs(11 * 60);
+        let models = parse(r#"{"models":[{"slug":"fixture-model","visibility":"list"}]}"#);
+        let result = |from_account| ProbeResult { at, models: models.clone(), from_account, login: None };
+        assert!(result(true).current_at(later));
+        assert!(!result(false).current_at(later), "a bundled account fallback expires in ten minutes");
+        state.results.insert("one".into(), result(true));
+        state.results.insert("two".into(), result(true));
+        state.login_changed("one");
+        assert!(!state.results.contains_key("one") && state.signed_in_again.contains("one"));
+        assert!(state.results.contains_key("two"));
+        let key = || BundledKey { exe: "fixture".into(), prefix: &[] };
+        assert_eq!(bundled.models(key(), || models.clone())[0].slug, "fixture-model");
+        state.cli_changed(&bundled);
+        assert!(state.results.is_empty());
+        assert!(state.signed_in_again.contains("one"));
+        assert!(bundled.models(key(), Vec::new).is_empty(), "the old bundled result is gone even at the same path");
+    }
+
+    #[test]
+    fn codex_model_cache_is_not_used_after_the_login_file_changes() {
+        let dir = std::env::temp_dir().join(format!("tonarius-codex-model-login-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_str().unwrap();
+        let file = dir.join("auth.json");
+        std::fs::write(&file, r#"{"OPENAI_API_KEY":"fixture-key"}"#).unwrap();
+        let login = crate::accounts::login_stamp(Provider::Codex, path);
+        assert!(login.is_some());
+        let models = parse(r#"{"models":[{"slug":"fixture-model","visibility":"list"}]}"#);
+        let result = ProbeResult { at: Instant::now(), models, from_account: true, login };
+        asked().lock().unwrap().results.insert(path.to_owned(), result);
+        assert_eq!(cached_for_chat(path).unwrap()[0].slug, "fixture-model");
+        assert_eq!(models_known(path)[0].slug, "fixture-model");
+        std::fs::write(&file, r#"{"OPENAI_API_KEY":"other-fixture-key"}"#).unwrap();
+        assert!(cached_for_chat(path).is_none());
+        assert!(models_known(path).is_empty());
+        asked().lock().unwrap().results.remove(path);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

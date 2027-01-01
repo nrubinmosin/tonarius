@@ -75,6 +75,20 @@ pub fn new_chat(host: &FakeHost, scene: &str) {
     let account = |json: Value| json!({ "value": json, "source": "account" });
     match scene {
         "dialog-new-chat" | "dialog-new-chat-keys" => host.answer(cmd::CLAUDE_DEFAULTS, nothing_set(Provider::Claude)),
+        "dialog-new-chat-asking" => {
+            host.answer(cmd::CLAUDE_DEFAULTS, nothing_set(Provider::Claude));
+            host.defer(cmd::CLAUDE_MODELS);
+        }
+        "dialog-new-chat-codex-asking" => {
+            let mut defaults = codex_defaults();
+            defaults["effort"] = account(json!("medium"));
+            host.answer(cmd::CODEX_DEFAULTS, defaults);
+            host.defer(cmd::CODEX_MODELS);
+        }
+        "dialog-new-chat-models-unavailable" => {
+            host.answer(cmd::CLAUDE_DEFAULTS, nothing_set(Provider::Claude));
+            host.answer(cmd::CLAUDE_MODELS, json!([]));
+        }
         "dialog-new-chat-unread" => {
             let mut defaults = nothing_set(Provider::Claude);
             defaults["unread"] = json!(r"C:\accounts\anthropic\work\settings.json");
@@ -222,7 +236,6 @@ pub fn transcript() -> Value {
 /// itself.
 pub fn answer_all(host: &FakeHost) {
     host.answer(cmd::CLAUDE_DEFAULTS, claude_defaults());
-    host.answer(cmd::CLAUDE_DEFAULT_MODEL, json!("claude-opus-5-6"));
     host.answer(cmd::CLAUDE_MODELS, claude_models());
     host.answer(cmd::CODEX_DEFAULTS, codex_defaults());
     host.answer(cmd::CODEX_MODELS, codex_models());
@@ -286,6 +299,9 @@ pub(crate) fn asked_aside(window: &mut gpui::Window, cx: &mut gpui::App) {
 pub fn scenes() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         ("dialog-new-chat", vec!["dialog new-chat"]),
+        ("dialog-new-chat-asking", vec!["dialog new-chat"]),
+        ("dialog-new-chat-codex-asking", vec!["dialog new-chat", "newchat account 3"]),
+        ("dialog-new-chat-models-unavailable", vec!["dialog new-chat"]),
         ("dialog-new-chat-targets", vec!["dialog new-chat"]),
         ("dialog-new-chat-places", vec!["dialog new-chat", "newchat menu target"]),
         ("dialog-new-chat-stopped", vec!["dialog new-chat", "newchat target staging"]),
