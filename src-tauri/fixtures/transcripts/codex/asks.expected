@@ -1,0 +1,90 @@
+Seen {
+    consumed: 1885,
+    messages: [],
+    first_prompt: None,
+    cwd: None,
+    spawned_by: None,
+    tail_model: None,
+    context_tokens: None,
+    context_window: None,
+    rate_limits: None,
+    last_model: None,
+    answered_model: None,
+    due_ms: None,
+    scan_from_epoch: Scanned {
+        completed: 1,
+        working: Some(
+            true,
+        ),
+        ask: Some(
+            (
+                "call_b",
+                Ask {
+                    id: None,
+                    kind: "question",
+                    blocking: true,
+                    questions: [
+                        AskQuestion {
+                            text: "Which color?",
+                            options: [
+                                "Red (Recommended)",
+                                "Blue",
+                            ],
+                            multi: false,
+                            list_at: None,
+                            own_words: false,
+                            secret: false,
+                        },
+                    ],
+                    tool: None,
+                    detail: None,
+                    detail_cut: 0,
+                    source: None,
+                },
+            ),
+        ),
+        failed: None,
+        last_said: None,
+        last_said_at: None,
+        shells: [],
+        last_end_ms: Some(
+            1793700002000,
+        ),
+    },
+    scan_from_now: Scanned {
+        completed: 0,
+        working: None,
+        ask: Some(
+            (
+                "call_b",
+                Ask {
+                    id: None,
+                    kind: "question",
+                    blocking: true,
+                    questions: [
+                        AskQuestion {
+                            text: "Which color?",
+                            options: [
+                                "Red (Recommended)",
+                                "Blue",
+                            ],
+                            multi: false,
+                            list_at: None,
+                            own_words: false,
+                            secret: false,
+                        },
+                    ],
+                    tool: None,
+                    detail: None,
+                    detail_cut: 0,
+                    source: None,
+                },
+            ),
+        ),
+        failed: None,
+        last_said: None,
+        last_said_at: None,
+        shells: [],
+        last_end_ms: None,
+    },
+}

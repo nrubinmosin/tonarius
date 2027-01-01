@@ -1,0 +1,190 @@
+# The experimental macOS build (ADR-0052), for Apple silicon: GitHub's macOS
+# runner is the one place Tonarius is built and tested for macOS. Run by hand,
+# once a wave and before a release:
+#
+#   gh workflow run gpui.yml --ref <branch>
+#   gh workflow run gpui.yml --ref <branch> -f skip-shots=true
+#
+# It builds the app and packs an unsigned Tonarius.app of it (scripts/macos-app.sh),
+# then runs the window crate's tests and the app's unit tests, both required,
+# and shoots the window's demo scenes with the screenshot harness
+# (scripts/gpui-shots.ps1 on Windows), unless skip-shots leaves that out. The
+# app is one artifact, the logs and pictures another; the app is there as soon
+# as it is built, so a run that failed later has one too. No release carries
+# the app.
+#
+# GitHub may have no macOS arm64 runner to give: a job "not acquired by
+# Runner" has run nothing, so start the workflow anew.
+name: macOS (experimental)
+
+on:
+  workflow_dispatch:
+    inputs:
+      skip-shots:
+        description: Leave out the pictures, which take most of an hour
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# The app is downloaded and run: it is built from nothing, as a release is.
+cache-mode: none
+
+concurrency:
+  group: gpui-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  TONARIUS_BUILD: ${{ github.sha }}
+
+jobs:
+  macos:
+    # Pinned, not macos-latest, so the image does not move under the window.
+    # Apple silicon (arm64).
+    runs-on: macos-15
+    # The shots alone take most of an hour.
+    timeout-minutes: 150
+    defaults:
+      run:
+        # Named, bash runs with -o pipefail: a failing command before a
+        # `| tee` fails its step.
+        shell: bash
+        working-directory: src-tauri
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # rustup reads src-tauri/rust-toolchain.toml: the pinned Rust, plus the
+      # Windows target it lists, which nothing here builds.
+      - name: Rust
+        run: |
+          mkdir -p ../out
+          rustup show active-toolchain
+          { sw_vers; uname -m; xcodebuild -version; rustc -V; cargo -V; } | tee ../out/versions.txt
+
+      # The patched gpui_platform_windows and gpui_renderer_d3d11 (vendor/) are
+      # Windows-only dependencies and must not be in this graph;
+      # gpui_platform_macos's CoreText text system
+      # (zed-font-kit, the font-kit feature) must be, or no glyph is drawn.
+      - name: Dependency graph
+        run: |
+          cargo tree --locked -p tonarius -e normal --prefix none | sort -u > ../out/cargo-tree.txt
+          if grep -E '^gpui_(platform_windows|renderer_d3d11) ' ../out/cargo-tree.txt; then
+            echo 'a Windows-only GPUI crate is in the macOS graph' >&2; exit 1
+          fi
+          grep -q '^zed-font-kit ' ../out/cargo-tree.txt || { echo 'no zed-font-kit: the window would draw no text' >&2; exit 1; }
+          grep -E '^(gpui|gpui_platform(_macos|_apple)?|gpui-(component|base)|zed-font-kit|tonarius-window) ' ../out/cargo-tree.txt
+
+      # The app people run: the release profile and no test flavor, which
+      # would keep its data inside the bundle and never look for a release.
+      - name: Build
+        run: |
+          start=$(date +%s)
+          cargo build --locked --release -p tonarius 2>&1 | tee ../out/build.txt
+          echo "build_release_seconds=$(( $(date +%s) - start ))" | tee -a ../out/build.txt
+
+      # The bundle, zipped by ditto: the zip GitHub makes of an artifact keeps
+      # no executable bit. What is checked is the app unpacked from that zip,
+      # as a person gets it. The exe's one call that opens no window and
+      # starts nothing is --core-fingerprint; a window it opened instead
+      # would run into the step's time limit.
+      - name: Tonarius.app
+        timeout-minutes: 5
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "tonarius") | .version')
+          sh ../scripts/macos-app.sh target/release/tonarius "$version" ../out/app
+          ditto -c -k --sequesterRsrc --keepParent ../out/app/Tonarius.app "../out/Tonarius-$version-macos-arm64.zip"
+
+          ditto -x -k "../out/Tonarius-$version-macos-arm64.zip" "$RUNNER_TEMP/unpacked"
+          app="$RUNNER_TEMP/unpacked/Tonarius.app"
+          exe="$app/Contents/MacOS/tonarius"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          test -x "$exe"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version"
+          test "$(lipo -archs "$exe")" = arm64
+          "$exe" --core-fingerprint "$RUNNER_TEMP/fingerprint.txt"
+          cmp "$RUNNER_TEMP/fingerprint.txt" target/release/core-fingerprint.txt
+
+          {
+            echo "## Tonarius $version for macOS (Apple silicon), experimental"
+            echo
+            echo "Size of Tonarius.app: $(du -sh "$app" | cut -f1); of its executable: $(stat -f %z "$exe") bytes."
+            echo
+            echo "Download the artifact Tonarius-macos-arm64, unpack it and the zip inside, and move Tonarius.app to Applications."
+            echo "It is unsigned: docs/user-guide/updates.md, \"Tonarius on a Mac\", says how to open it the first time."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Tonarius-macos-arm64
+          path: out/Tonarius-*-macos-arm64.zip
+          if-no-files-found: error
+
+      # The tests keep a test build's data beside their exe and their own
+      # files in TMPDIR. Both folders are short, as a Unix socket's path in
+      # them has 103 bytes at most, and real, as the temp folder macOS gives
+      # is behind the /var link.
+      - name: Test folders
+        if: ${{ !cancelled() }} # lang-check: allow
+        run: |
+          mkdir -p /private/tmp/lt
+          echo "TMPDIR=/private/tmp/lt" >> "$GITHUB_ENV"
+
+      # The tests and the shots are of the test flavor, as the Linux check
+      # builds it: nothing they run reaches for the runner's own folders.
+      # In a debug build, which records the selectors the click tests find
+      # the buttons by.
+      - name: Window crate tests
+        # The function is GitHub's, spelled as GitHub spells it.
+        if: ${{ !cancelled() }} # lang-check: allow
+        env:
+          TONARIUS_FLAVOR: test
+          CARGO_TARGET_DIR: /private/tmp/t
+        run: cargo test --locked --no-fail-fast -p tonarius-window 2>&1 | tee ../out/window-tests.txt
+
+      # The app's own unit tests, macOS being Unix as Linux is. What cannot
+      # hold here is left out in the test itself, with why.
+      - name: App unit tests
+        # The function is GitHub's, spelled as GitHub spells it.
+        if: ${{ !cancelled() }} # lang-check: allow
+        env:
+          TONARIUS_FLAVOR: test
+          CARGO_TARGET_DIR: /private/tmp/t
+        run: cargo test --locked --no-fail-fast -p tonarius --lib --bins 2>&1 | tee ../out/app-tests.txt
+
+      # The names of the tests that failed, on the page of the run. Before the
+      # shots, which may run into the job's time limit.
+      - name: Test summary
+        # The function is GitHub's, spelled as GitHub spells it.
+        if: ${{ !cancelled() }} # lang-check: allow
+        run: |
+          for tests in window-tests app-tests; do
+            [ -f "../out/$tests.txt" ] || continue
+            echo "### $tests"
+            grep -E '^test result: ' "../out/$tests.txt" || echo 'No test ran to its end.'
+            sed -nE 's/^test (.*) \.\.\. FAILED$/- `\1` failed/p' "../out/$tests.txt"
+          done >> "$GITHUB_STEP_SUMMARY"
+
+      # Every demo scene in both themes, off screen, rendered in the app.
+      - name: Shots
+        # The function is GitHub's, spelled as GitHub spells it.
+        if: ${{ !cancelled() && !inputs.skip-shots }} # lang-check: allow
+        env:
+          TONARIUS_FLAVOR: test
+        run: |
+          cargo build --locked --profile quick -p tonarius-window --features shots --bin tonarius-window-shots
+          ./target/quick/tonarius-window-shots ../out/shots 2>&1 | tee ../out/shots.txt
+
+      - name: Upload logs and shots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gpui-macos
+          path: |
+            out/*.txt
+            out/shots/*.png
+          if-no-files-found: warn

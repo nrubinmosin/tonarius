@@ -1,0 +1,1044 @@
+//! One held exchange. Listing claims it for that control connection.
+//! Disconnecting the connection before answering cancels the exchange.
+use super::{Error, Result, deny, host_bind, strict};
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
+use std::sync::{
+    Mutex,
+    mpsc::{self, SyncSender},
+};
+use std::time::{Duration, Instant};
+
+const REQUEST_LIMIT: u64 = 16384;
+const REPLY_LIMIT: usize = 16384;
+const DEADLINE: Duration = Duration::from_secs(600);
+/// The end of a question however long the operator reads it: that of every
+/// request in Tonarius's window (its `reading::LONGEST`).
+const LONGEST: Duration = Duration::from_secs(25 * 60);
+const SHORT_WAIT: Duration = Duration::from_secs(45);
+const UNLINKED: &str = "approval link disconnected";
+const RETRY: &str = "waiting for operator approval in the Tonarius window; retry the same command after they approve";
+const INTERVAL: Duration = Duration::from_secs(5);
+const GRANT_TTL: Duration = Duration::from_secs(3);
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Command {
+    Hello {},
+    List {},
+    BindProbe {},
+    BindResult {
+        id: String,
+        resolved: Option<Vec<host_bind::Resolved>>,
+        blocked_by: Option<String>,
+        networks: Option<Vec<crate::net_join::Network>>,
+        #[serde(default)]
+        dns_conflict: bool,
+        #[serde(default)]
+        full: Option<host_bind::Full>,
+        #[serde(default)]
+        late: bool,
+    },
+    SetNetworkGrants {
+        ids: Vec<String>,
+    },
+    BindMissing {
+        ids: Vec<String>,
+    },
+    /// The operator is reading the open question, which so has at least that long
+    /// from now. A proxy of another build that does not know this closes the
+    /// link over it.
+    Reading {
+        id: String,
+        left_ms: u64,
+    },
+    Notices {},
+    Drain {},
+    Approve {
+        id: String,
+    },
+    Deny {
+        id: String,
+    },
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Frame {
+    version: u32,
+    command: Command,
+}
+
+#[derive(Default, Serialize)]
+pub struct Details {
+    pub image: String,
+    pub target: String,
+    pub command: Vec<String>,
+    pub entrypoint: Vec<String>,
+    #[serde(skip)]
+    pub checked_request: Option<String>,
+    pub joins_network: bool,
+}
+
+#[derive(Serialize)]
+struct Question {
+    age: u64,
+    waiting: bool,
+    id: String,
+    environment: String,
+    fields: Vec<String>,
+    #[serde(flatten)]
+    details: Details,
+}
+#[derive(Serialize)]
+struct Answer<'a> {
+    version: u32,
+    held: Option<&'a Question>,
+    accepted: bool,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+struct Key {
+    environment: String,
+    peer: (u32, u32),
+    digest: [u8; 32],
+}
+struct Hold {
+    key: Key,
+    created: Instant,
+    client: Option<UnixStream>,
+    uid: u32,
+    question: Question,
+    deadline: Instant,
+    answer: SyncSender<bool>,
+    link: Option<u128>,
+}
+struct BindProbe {
+    question: host_bind::Probe,
+    answer: SyncSender<Result<ProbeResult>>,
+    link: Option<u128>,
+}
+
+struct ProbeResult {
+    binds: Option<Vec<host_bind::Resolved>>,
+    networks: Option<Vec<crate::net_join::Network>>,
+}
+
+#[derive(Default)]
+struct State {
+    draining: bool,
+    held: Option<Hold>,
+    binds: std::collections::VecDeque<BindProbe>,
+    network_grants: Option<(u128, Instant, Vec<String>)>,
+    retries: std::collections::BTreeMap<Key, Instant>,
+    #[cfg(test)]
+    offset: Duration,
+    last: Option<Instant>,
+    notices: std::collections::VecDeque<String>,
+    denied: std::collections::BTreeMap<u32, (Instant, Duration)>,
+}
+#[derive(Default)]
+pub struct Control(Mutex<State>);
+
+/// How many checks on the host wait at once.
+pub const CHECKS: usize = 16;
+
+pub fn random() -> Result<u128> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| Error::Engine)?;
+    Ok(u128::from_ne_bytes(bytes))
+}
+
+fn peer(stream: &UnixStream) -> Result<(u32, u32)> {
+    let mut cred = libc::ucred { uid: 0, gid: 0, pid: 0 };
+    let mut len = std::mem::size_of_val(&cred) as libc::socklen_t;
+    // SAFETY: both output buffers have their stated size and remain
+    // live, and the stream owns its file descriptor throughout.
+    let rc = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &mut len) };
+    if rc != 0 || len as usize != std::mem::size_of_val(&cred) {
+        return deny("invalid control peer");
+    }
+
+    Ok((cred.uid, cred.gid))
+}
+
+impl State {
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        {
+            Instant::now() + self.offset
+        }
+        #[cfg(not(test))]
+        {
+            Instant::now()
+        }
+    }
+    fn expire(&mut self, now: Instant) {
+        self.retries.retain(|_, until| *until > now);
+        if self.held.as_ref().is_some_and(|h| h.deadline <= now) {
+            self.held = None;
+        }
+    }
+    fn remember(&mut self, key: Key, now: Instant) {
+        if self.retries.len() >= 128
+            && !self.retries.contains_key(&key)
+            && let Some((oldest, _)) = self.retries.iter().min_by_key(|(_, until)| *until)
+        {
+            self.retries.remove(&oldest.clone());
+        }
+        self.retries.insert(key, now + DEADLINE);
+    }
+
+    fn answered(&mut self, uid: u32, approved: bool) {
+        if approved {
+            self.denied.remove(&uid);
+            return;
+        }
+        let delay = self.denied.get(&uid).map_or(INTERVAL, |(_, last)| (*last * 2).min(Duration::from_secs(300)));
+        if self.denied.len() >= 256
+            && !self.denied.contains_key(&uid)
+            && let Some(oldest) = self.denied.iter().min_by_key(|(_, (at, _))| *at).map(|(&id, _)| id)
+        {
+            self.denied.remove(&oldest);
+        }
+        self.denied.insert(uid, (self.now(), delay));
+    }
+}
+
+fn encode(answer: &Answer<'_>) -> Result<Vec<u8>> {
+    let mut line = serde_json::to_vec(answer)?;
+    line.push(b'\n');
+    if line.len() > REPLY_LIMIT {
+        return deny("approval details too large");
+    }
+    Ok(line)
+}
+
+fn connected(stream: &UnixStream) -> bool {
+    let mut fd = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLIN | libc::POLLRDHUP, revents: 0 };
+    // A held client has already sent the whole request. Any further
+    // input (including a pipelined request), EOF or error cancels it.
+    // SAFETY: fd is a single live pollfd for the duration of this call.
+    unsafe { libc::poll(&mut fd, 1, 0) == 0 }
+}
+
+/// Whether the client has closed its end. One that only finished sending
+/// still reads the answer.
+pub(crate) fn gone(stream: &UnixStream) -> bool {
+    let mut fd = libc::pollfd { fd: stream.as_raw_fd(), events: 0, revents: 0 };
+    // SAFETY: fd is a single live pollfd for the duration of this call.
+    unsafe { libc::poll(&mut fd, 1, 0) > 0 && fd.revents & (libc::POLLHUP | libc::POLLERR) != 0 }
+}
+
+fn visible(input: &str) -> String {
+    input
+        .chars()
+        .take(500)
+        .map(|c| if c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') { ' ' } else { c })
+        .collect()
+}
+
+fn guest_fields(fields: &[String]) -> String {
+    let subject = fields
+        .iter()
+        .map(|field| if field.starts_with(host_bind::DESCRIPTION_PREFIX) { "a Windows host bind" } else { field })
+        .collect::<Vec<_>>()
+        .join(", ");
+    visible(&subject).trim_end_matches('.').to_owned()
+}
+
+fn approval_error(fields: &[String], cause: &str) -> String {
+    let detail = match cause {
+        "approval expired" => "approval expired, as nobody answered it in time",
+        "approval denied" => "approval denied by the operator",
+        // Many things end a link, and it does not say which.
+        UNLINKED => {
+            "Tonarius's link to this environment closed before the request was answered, so nothing was approved. Run the command again"
+        }
+        "approval busy or rate limited" => "approval requests are rate limited. Wait before retrying",
+        RETRY => RETRY,
+        other => other,
+    };
+    let alternative = if fields.iter().any(|field| field.starts_with(host_bind::DESCRIPTION_PREFIX)) {
+        "The folder is outside this environment's project. Put the data in the project folder or ask the operator to approve the request in Tonarius."
+    } else {
+        "Remove the option that grants extra access or ask the operator to approve the request in Tonarius."
+    };
+    format!("Tonarius: {detail}. Operator approval is required for {}. {alternative}", guest_fields(fields))
+}
+
+impl Control {
+    pub fn resolve_binds(
+        &self,
+        environment: &str,
+        id: &str,
+        action: host_bind::Action,
+        binds: Vec<host_bind::Bind>,
+    ) -> Result<Vec<host_bind::Resolved>> {
+        // Only the first check comes before any question. Past it the path was
+        // found good, and the person may have been asked.
+        let refused = match action {
+            host_bind::Action::Check => host_bind::refusal(&binds),
+            _ => "Windows host bind could not be verified",
+        };
+        let question =
+            host_bind::Probe { id: id.into(), environment: environment.into(), binds, network_ids: Vec::new(), network_join: None, action };
+        let count = question.binds.len();
+        self.probe(question)?.binds.filter(|resolved| resolved.len() == count).ok_or(Error::Denied(refused))
+    }
+
+    pub fn resolve_networks(
+        &self,
+        environment: &str,
+        id: &str,
+        join: crate::net_join::Join,
+        verify: bool,
+    ) -> Result<Vec<crate::net_join::Network>> {
+        let ids = join.aliases.keys().cloned().collect::<Vec<_>>();
+        let action = if verify { host_bind::Action::NetworkVerify } else { host_bind::Action::NetworkCheck };
+        let question = host_bind::Probe {
+            id: id.into(),
+            environment: environment.into(),
+            binds: Vec::new(),
+            network_ids: ids.clone(),
+            network_join: Some(join),
+            action,
+        };
+        self.probe(question)?
+            .networks
+            .filter(|networks| {
+                networks.iter().map(|network| &network.id).eq(&ids)
+                    && networks.iter().all(|network| crate::net_join::valid_name(&network.name) && (!verify || network.granted))
+            })
+            .ok_or(Error::Denied("This PC network join could not be verified or is no longer granted"))
+    }
+
+    pub fn network_grants(&self) -> Vec<String> {
+        let state = self.0.lock().unwrap();
+        state.network_grants.as_ref().filter(|(_, until, _)| state.now() < *until).map(|(_, _, ids)| ids.clone()).unwrap_or_default()
+    }
+
+    fn probe(&self, question: host_bind::Probe) -> Result<ProbeResult> {
+        let (answer, rx) = mpsc::sync_channel(1);
+        let id = question.id.clone();
+        let ahead = {
+            let mut state = self.0.lock().unwrap();
+            if state.draining {
+                return deny(host_bind::STOPPING);
+            }
+            if question.binds.len() > 32 || question.network_ids.len() > crate::net_join::LIMIT {
+                return deny("bind or network check is too large");
+            }
+            if state.binds.len() >= CHECKS {
+                return deny(host_bind::BUSY);
+            }
+            if serde_json::to_vec(&serde_json::json!({"version":1,"accepted":true,"probe":question}))?.len() >= REPLY_LIMIT {
+                return deny("bind or network check is too large");
+            }
+            let ahead = state.binds.len() as u64;
+            state.binds.push_back(BindProbe { question, answer, link: None });
+            ahead
+        };
+        let result = rx.recv_timeout(Duration::from_secs(8 + ahead * 7));
+        let mut state = self.0.lock().unwrap();
+        state.binds.retain(|probe| probe.question.id != id);
+        result.unwrap_or_else(|why| {
+            deny(match why {
+                _ if state.draining => host_bind::STOPPING,
+                mpsc::RecvTimeoutError::Timeout => host_bind::LATE,
+                mpsc::RecvTimeoutError::Disconnected => host_bind::UNLINKED,
+            })
+        })
+    }
+
+    #[cfg(test)]
+    pub fn advance(&self, seconds: u64) {
+        self.0.lock().unwrap().offset += Duration::from_secs(seconds);
+    }
+    #[cfg(test)]
+    pub fn checks(&self) -> usize {
+        self.0.lock().unwrap().binds.len()
+    }
+
+    pub fn draining(&self) -> bool {
+        self.0.lock().unwrap().draining
+    }
+
+    pub fn hold(
+        &self,
+        client: &super::wire::Reader,
+        environment: &str,
+        fields: Vec<String>,
+        details: Details,
+        digest: [u8; 32],
+        short: bool,
+    ) -> Result<()> {
+        if !client.buffer().is_empty() {
+            return deny("unexpected data while waiting");
+        }
+        let key = Key { environment: environment.into(), peer: peer(client.get_ref())?, digest };
+        let reason = fields.clone();
+        self.wait(client.get_ref(), key, fields, details, short.then_some(SHORT_WAIT)).map_err(|error| match error {
+            Error::Denied(cause) => Error::Refusal(approval_error(&reason, cause)),
+            other => other,
+        })
+    }
+
+    fn wait(&self, client: &UnixStream, key: Key, fields: Vec<String>, details: Details, short: Option<Duration>) -> Result<()> {
+        let uid = key.peer.0;
+        let (answer, rx) = mpsc::sync_channel(1);
+        let id = match &details.checked_request {
+            Some(id) => id.clone(),
+            None => format!("{:032x}", random()?),
+        };
+        let question =
+            Question { id: id.clone(), environment: key.environment.clone(), fields, details, age: LONGEST.as_secs(), waiting: false };
+        // Check the largest representation including the future age.
+        encode(&Answer { version: 1, held: Some(&question), accepted: true })?;
+        let (created, mut deadline) = {
+            let mut state = self.0.lock().unwrap();
+            let now = state.now();
+            state.expire(now);
+            if state.draining {
+                return deny(host_bind::STOPPING);
+            }
+            if state.retries.remove(&key).is_some() {
+                return Ok(());
+            }
+            if let Some(h) = &state.held {
+                return Err(Error::Refusal(format!(
+                    "Tonarius: Another question is open ({}) for {}. Your request needs approval for {}. Answer the open question in Tonarius, then retry.",
+                    h.question.id,
+                    guest_fields(&h.question.fields),
+                    guest_fields(&question.fields)
+                )));
+            }
+            if state.denied.get(&uid).is_some_and(|(at, delay)| now.duration_since(*at) < *delay)
+                || state.last.is_some_and(|t| now.duration_since(t) < INTERVAL)
+            {
+                return deny("approval busy or rate limited");
+            }
+            state.last = Some(now);
+            let deadline = now + DEADLINE;
+            state.held = Some(Hold {
+                client: Some(client.try_clone()?),
+                key: key.clone(),
+                created: now,
+                uid,
+                question,
+                answer,
+                deadline,
+                link: None,
+            });
+            (now, deadline)
+        };
+        loop {
+            let mut state = self.0.lock().unwrap();
+            let now = state.now();
+            if let Some(h) = state.held.as_mut().filter(|h| h.question.id == id) {
+                // Later than it was, where the operator reads the question.
+                deadline = h.deadline;
+                if now < deadline && (!connected(client) || short.is_some_and(|limit| now.duration_since(created) >= limit)) {
+                    // The proxy retains only the description and canonical
+                    // identity, never an executable upload or a dead socket.
+                    h.client = None;
+                    return deny(RETRY);
+                }
+            }
+            // One that expires here takes its sender along.
+            state.expire(now);
+            drop(state);
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(true) if connected(client) => return Ok(()),
+                Ok(true) => {
+                    let mut state = self.0.lock().unwrap();
+                    let now = state.now();
+                    if !state.draining {
+                        state.remember(key, now)
+                    }
+                    return deny(RETRY);
+                }
+                Ok(false) => return deny("approval denied"),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if self.0.lock().unwrap().now() >= deadline {
+                        return deny("approval expired");
+                    }
+                    return deny(UNLINKED);
+                }
+            }
+        }
+    }
+
+    pub fn notice(&self, text: String) {
+        let mut state = self.0.lock().unwrap();
+        if state.notices.len() >= 16 {
+            state.notices.pop_front();
+        }
+        state.notices.push_back(text);
+    }
+    fn handle(&self, link: u128, command: Command) -> Result<Vec<u8>> {
+        let mut state = self.0.lock().unwrap();
+        let now = state.now();
+        state.expire(now);
+        let mut answer = Answer { version: 1, held: None, accepted: false };
+        match command {
+            Command::Hello {} => {
+                return Ok(format!("{{\"version\":1,\"accepted\":true,\"protocol\":{}}}\n", host_bind::CONTROL_REVISION).into_bytes());
+            }
+            Command::Drain {} => {
+                // A different control connection may own the question. Only
+                // shutdown can revoke that claim, and it can only deny.
+                state.draining = true;
+                state.retries.clear();
+                state.binds.clear();
+                state.network_grants = None;
+                if let Some(hold) = state.held.take()
+                    && let Some(mut client) = hold.client
+                {
+                    client.set_write_timeout(Some(Duration::from_secs(1)))?;
+                    let msg = approval_error(&hold.question.fields, host_bind::STOPPING);
+                    let _ = super::wire::message(&mut client, 403, &msg);
+                    let _ = client.shutdown(std::net::Shutdown::Write);
+                    let _ = hold.answer.try_send(false);
+                }
+                answer.accepted = true;
+            }
+            Command::Notices {} => {
+                let mut line = serde_json::to_vec(&serde_json::json!({"version":1,"accepted":true,"notices":state.notices}))?;
+                line.push(b'\n');
+                if line.len() > REPLY_LIMIT {
+                    return deny("too many notices");
+                }
+                state.notices.clear();
+                return Ok(line);
+            }
+            Command::List {} => {
+                answer.accepted = true;
+                if let Some(h) = state.held.as_mut().filter(|h| now < h.deadline && h.link.is_none_or(|owner| owner == link)) {
+                    h.link = Some(link);
+                    h.question.age = now.duration_since(h.created).as_secs();
+                    h.question.waiting = h.client.as_ref().is_some_and(connected);
+                    answer.held = Some(&h.question);
+                }
+            }
+            Command::BindProbe {} => {
+                let probe = state.binds.iter_mut().find(|p| p.link.is_none_or(|owner| owner == link)).map(|probe| {
+                    probe.link = Some(link);
+                    &probe.question
+                });
+                let mut line = serde_json::to_vec(&serde_json::json!({"version":1,"accepted":true,"probe":probe}))?;
+                line.push(b'\n');
+                return Ok(line);
+            }
+            Command::SetNetworkGrants { ids } => {
+                if !crate::net_join::valid_grants(&ids) {
+                    return deny("invalid network grants");
+                }
+                if !state.draining {
+                    state.network_grants = Some((link, now + GRANT_TTL, ids));
+                }
+                answer.accepted = true;
+            }
+            Command::BindResult { id, resolved, blocked_by, networks, dns_conflict, full, late } => {
+                if let Some(i) = state.binds.iter().position(|p| p.link == Some(link) && p.question.id == id) {
+                    let probe = state.binds.remove(i).unwrap();
+                    let result = if late {
+                        Err(Error::Denied(host_bind::LATE))
+                    } else if let Some(container) = blocked_by {
+                        if probe.question.action != host_bind::Action::Reserve
+                            || resolved.is_some()
+                            || container.len() != 64
+                            || !container.bytes().all(|c| c.is_ascii_hexdigit())
+                        {
+                            return deny("invalid bind refusal");
+                        }
+                        Err(Error::Refusal(format!(
+                            "Tonarius could not verify an existing host bind on container {container}. Remove or recreate that container."
+                        )))
+                    } else if let Some(full) = full {
+                        if !matches!(probe.question.action, host_bind::Action::Check | host_bind::Action::Reserve) || resolved.is_some() {
+                            return deny("invalid bind refusal");
+                        }
+                        Err(Error::Denied(full.reason()))
+                    } else if dns_conflict && probe.question.network_join.is_some() {
+                        Err(Error::Denied(crate::net_join::DNS_CONFLICT))
+                    } else {
+                        Ok(ProbeResult { binds: resolved, networks })
+                    };
+                    let _ = probe.answer.try_send(result);
+                }
+                // A request can time out while the host is resolving it.
+                answer.accepted = true;
+            }
+            Command::BindMissing { .. } => return deny("bind receipt lookup unavailable"),
+            Command::Reading { id, left_ms } => {
+                if let Some(h) = state.held.as_mut().filter(|h| h.link == Some(link) && h.question.id == id) {
+                    let until = now + Duration::from_millis(left_ms).min(LONGEST);
+                    h.deadline = h.deadline.max(until.min(h.created + LONGEST));
+                }
+                // It can end while the word is on its way.
+                answer.accepted = true;
+            }
+            Command::Approve { ref id } | Command::Deny { ref id } => {
+                if state.held.as_ref().is_some_and(|h| h.link == Some(link) && h.question.id == *id && now < h.deadline) {
+                    let hold = state.held.take().unwrap();
+                    let approved = matches!(command, Command::Approve { .. });
+                    if hold.client.as_ref().is_some_and(connected) {
+                        answer.accepted = hold.answer.try_send(approved).is_ok();
+                    } else {
+                        if approved {
+                            state.remember(hold.key, now);
+                        }
+                        answer.accepted = true;
+                    }
+                    if answer.accepted {
+                        state.answered(hold.uid, approved)
+                    }
+                }
+            }
+        }
+        encode(&answer)
+    }
+
+    #[cfg(test)]
+    pub fn serve(&self, stream: UnixStream, uid: u32) -> Result<()> {
+        self.serve_with_receipts(stream, uid, |_| Some(Vec::new()))
+    }
+
+    pub fn serve_with_receipts(&self, stream: UnixStream, uid: u32, missing: impl Fn(Vec<String>) -> Option<Vec<String>>) -> Result<()> {
+        let mut cred = libc::ucred { uid: 0, gid: 0, pid: 0 };
+        let mut len = std::mem::size_of_val(&cred) as libc::socklen_t;
+        // SAFETY: both output buffers have their stated size and remain
+        // live, and the stream owns its file descriptor throughout.
+        let rc = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &mut len) };
+        if rc != 0 || len as usize != std::mem::size_of_val(&cred) || cred.uid != uid {
+            return deny("invalid control peer");
+        }
+        let link = random()?;
+        let mut reader = BufReader::new(stream);
+        let result = (|| loop {
+            let mut buf = Vec::new();
+            if reader.by_ref().take(REQUEST_LIMIT).read_until(b'\n', &mut buf)? == 0 {
+                return Ok(());
+            }
+            if !buf.ends_with(b"\n") {
+                return deny("invalid control frame");
+            }
+            let frame: Frame = strict(&buf)?;
+            if frame.version != 1 {
+                return deny("invalid control version");
+            }
+            let reply = match frame.command {
+                Command::BindMissing { ids } => {
+                    if ids.is_empty() || ids.len() > 64 || ids.iter().any(|id| id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()))
+                    {
+                        return deny("invalid bind receipt lookup");
+                    }
+                    let mut line = serde_json::to_vec(&serde_json::json!({"version":1,"accepted":true,"missing":missing(ids)}))?;
+                    line.push(b'\n');
+                    line
+                }
+                command => self.handle(link, command)?,
+            };
+            reader.get_mut().write_all(&reply)?;
+        })();
+        let mut state = self.0.lock().unwrap();
+        if state.held.as_ref().is_some_and(|h| h.link == Some(link)) {
+            state.held = None
+        }
+        state.binds.retain(|probe| probe.link != Some(link));
+        if state.network_grants.as_ref().is_some_and(|(owner, _, _)| *owner == link) {
+            state.network_grants = None;
+        }
+        result
+    }
+}
+
+/// One native exec owns one socket. A stuck or detached Docker exec
+/// cannot keep a claim alive after the native heartbeat stops.
+pub fn relay() -> std::io::Result<()> {
+    use std::io::{self, Error};
+    let mut socket = BufReader::new(UnixStream::connect("/control/control.sock")?);
+    let mut input = io::stdin().lock();
+    let mut line = Vec::new();
+    loop {
+        // SAFETY: this helper is a single-purpose process. SIGALRM's
+        // default action closes both file descriptors, including on a
+        // partially delivered frame or a blocked write.
+        unsafe { libc::alarm(10) };
+        line.clear();
+        if input.by_ref().take(REQUEST_LIMIT).read_until(b'\n', &mut line)? == 0 {
+            return Ok(());
+        }
+        if !line.ends_with(b"\n") {
+            return Err(Error::other("invalid control request"));
+        }
+        socket.get_mut().write_all(&line)?;
+        line.clear();
+        socket.by_ref().take(REPLY_LIMIT as u64).read_until(b'\n', &mut line)?;
+        if !line.ends_with(b"\n") {
+            return Err(Error::other("invalid control reply"));
+        }
+        io::stdout().write_all(&line)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_client_that_closed_its_end_is_gone() {
+        let (client, server) = UnixStream::pair().unwrap();
+        assert!(!gone(&server));
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        assert!(!gone(&server), "a client that finished sending still reads");
+        drop(client);
+        assert!(gone(&server));
+    }
+
+    use std::sync::Arc;
+    use std::thread;
+
+    #[test]
+    fn net_join_discovery_snapshot_expires_and_clears_on_disconnect() {
+        let control = Control::default();
+        let id = "a".repeat(64);
+        control.handle(42, Command::SetNetworkGrants { ids: vec![id.clone()] }).unwrap();
+        assert_eq!(control.network_grants(), vec![id.clone()]);
+        control.advance(GRANT_TTL.as_secs());
+        assert!(control.network_grants().is_empty());
+        thread::scope(|scope| {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            // SAFETY: geteuid has no preconditions.
+            let worker = scope.spawn(|| control.serve(server, unsafe { libc::geteuid() }).unwrap());
+            writeln!(client, "{}", serde_json::json!({"version":1,"command":{"op":"set_network_grants","ids":[id]}})).unwrap();
+            let mut reader = BufReader::new(client);
+            reader.read_line(&mut String::new()).unwrap();
+            assert_eq!(control.network_grants(), vec![id]);
+            drop(reader);
+            worker.join().unwrap();
+            assert!(control.network_grants().is_empty());
+        });
+    }
+
+    #[test]
+    fn host_bind_resolved_paths_are_private_until_approval() {
+        let fields =
+            vec![format!("{}D:\\private mounted at /fixture (read-only)", host_bind::DESCRIPTION_PREFIX), "Host networking".into()];
+        let refused = approval_error(&fields, "approval denied");
+        assert!(refused.contains("a Windows host bind"));
+        assert!(refused.contains("Host networking"));
+        assert!(!refused.contains("private") && !refused.contains("/fixture"));
+    }
+
+    fn test_key() -> Key {
+        Key { environment: "guest".into(), peer: (1000, 1000), digest: [1; 32] }
+    }
+    fn pending(c: &Arc<Control>) -> (UnixStream, thread::JoinHandle<Result<()>>, String) {
+        let (client, proxy) = UnixStream::pair().unwrap();
+        let other = c.clone();
+        let handle = thread::spawn(move || other.wait(&proxy, test_key(), vec!["Privileged".into()], Details::default(), None));
+        let id = loop {
+            let answer: serde_json::Value = serde_json::from_slice(&c.handle(42, Command::List {}).unwrap()).unwrap();
+            if let Some(id) = answer["held"]["id"].as_str() {
+                break id.to_string();
+            }
+            assert!(!handle.is_finished());
+            thread::sleep(Duration::from_millis(5));
+        };
+        (client, handle, id)
+    }
+
+    #[test]
+    fn replacement_explicitly_denies_a_claimed_request_before_stopping() {
+        let c = Arc::new(Control::default());
+        let (mut client, handle, id) = pending(&c);
+        c.handle(99, Command::Drain {}).unwrap();
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        assert!(handle.join().unwrap().is_err());
+        let reply: serde_json::Value = serde_json::from_slice(&c.handle(42, Command::Approve { id }).unwrap()).unwrap();
+        assert_eq!(reply["accepted"], false);
+        assert!(c.0.lock().unwrap().draining);
+    }
+
+    #[test]
+    fn approve_only_on_listing_link_once_then_rate_limit() {
+        let c = Arc::new(Control::default());
+        let (client, handle, id) = pending(&c);
+        assert!(c.wait(&client, test_key(), vec![], Details::default(), None).is_err());
+        let approve = |link, id| {
+            let response = c.handle(link, Command::Approve { id }).unwrap();
+            serde_json::from_slice::<serde_json::Value>(&response).unwrap()["accepted"] == true
+        };
+        assert!(!approve(42, "wrong".into()));
+        assert!(!approve(41, id.clone()));
+        assert!(approve(42, id.clone()));
+        assert!(!approve(42, id));
+        handle.join().unwrap().unwrap();
+        assert!(matches!(
+            c.wait(&client, test_key(), vec![], Details::default(), None),
+            Err(Error::Denied("approval busy or rate limited"))
+        ));
+    }
+
+    #[test]
+    fn a_link_that_closes_is_not_called_the_window_or_a_no() {
+        let c = Arc::new(Control::default());
+        let (_client, handle, _) = pending(&c);
+        // What `serve` does once its link is gone.
+        c.0.lock().unwrap().held = None;
+        let Err(Error::Denied(cause)) = handle.join().unwrap() else { panic!("nothing was approved") };
+        let said = approval_error(&["Privileged".into()], cause);
+        assert!(said.contains("link to this environment closed") && said.contains("nothing was approved"), "{said}");
+        assert!(!said.contains("window disconnected") && !said.contains("denied by"), "{said}");
+    }
+
+    #[test]
+    fn a_check_with_no_result_says_what_became_of_it() {
+        let ask = |c: &Control| c.resolve_binds("guest", &"a".repeat(32), host_bind::Action::Verify, vec![]).unwrap_err();
+        let probe = json!({"op":"bind_result","id":"a".repeat(32),"late":true});
+        for (end, said) in [("late", host_bind::LATE), ("closed", host_bind::UNLINKED), ("drained", host_bind::STOPPING)] {
+            let c = Control::default();
+            let refused = thread::scope(|scope| {
+                let asked = scope.spawn(|| ask(&c));
+                while c.0.lock().unwrap().binds.is_empty() {
+                    assert!(!asked.is_finished());
+                    thread::sleep(Duration::from_millis(5));
+                }
+                c.handle(42, Command::BindProbe {}).unwrap();
+                match end {
+                    "late" => drop(c.handle(42, serde_json::from_value(probe.clone()).unwrap()).unwrap()),
+                    "closed" => c.0.lock().unwrap().binds.clear(),
+                    _ => drop(c.handle(99, Command::Drain {}).unwrap()),
+                }
+                asked.join().unwrap()
+            });
+            assert!(matches!(refused, Error::Denied(why) if why == said), "{end}: {refused:?}");
+            if end == "drained" {
+                let next = ask(&c);
+                assert!(matches!(next, Error::Denied(host_bind::STOPPING)), "{next:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn denied_expired_and_disconnected() {
+        let c = Arc::new(Control::default());
+        let (_client, handle, id) = pending(&c);
+        c.handle(42, Command::Deny { id }).unwrap();
+        assert!(handle.join().unwrap().is_err());
+        let c = Arc::new(Control::default());
+        let (client, handle, _) = pending(&c);
+        drop(client);
+        assert!(matches!(handle.join().unwrap(), Err(Error::Denied(RETRY))));
+        assert!(c.0.lock().unwrap().held.is_some());
+        let c = Arc::new(Control::default());
+        let (_client, handle, id) = pending(&c);
+        c.0.lock().unwrap().offset = DEADLINE;
+        assert!(matches!(handle.join().unwrap(), Err(Error::Denied("approval expired"))));
+        let reply: serde_json::Value = serde_json::from_slice(&c.handle(42, Command::Approve { id }).unwrap()).unwrap();
+        assert_eq!(reply["accepted"], false);
+        assert!(c.0.lock().unwrap().retries.is_empty());
+    }
+
+    fn reads(c: &Control, link: u128, id: &str, left: Duration) {
+        let word = json!({"op":"reading","id":id,"left_ms":left.as_millis() as u64});
+        c.handle(link, serde_json::from_value(word).unwrap()).unwrap();
+    }
+    fn at(c: &Control, seconds: u64) -> serde_json::Value {
+        c.0.lock().unwrap().offset = Duration::from_secs(seconds);
+        serde_json::from_slice::<serde_json::Value>(&c.handle(42, Command::List {}).unwrap()).unwrap()["held"].take()
+    }
+
+    #[test]
+    fn a_question_that_is_read_outlasts_ten_minutes_and_ends_after_twenty_five() {
+        let c = Arc::new(Control::default());
+        let (_client, handle, id) = pending(&c);
+        at(&c, 590);
+        reads(&c, 42, &id, Duration::from_secs(150));
+        assert_eq!(at(&c, 730)["age"], 730);
+        // Never sooner than it was, whatever the word says.
+        reads(&c, 42, &id, Duration::ZERO);
+        assert_eq!(at(&c, 735)["id"], json!(id));
+        for seconds in (735..1500).step_by(100) {
+            assert_eq!(at(&c, seconds)["id"], json!(id), "{seconds}");
+            reads(&c, 42, &id, Duration::from_millis(u64::MAX));
+        }
+        assert_eq!(at(&c, 1490)["waiting"], true, "the command waits all that time");
+        assert!(at(&c, 1500).is_null());
+        let Err(Error::Denied(cause)) = handle.join().unwrap() else { panic!("nothing was approved") };
+        assert_eq!(cause, "approval expired");
+        assert!(approval_error(&["Privileged".into()], cause).contains("nobody answered it in time"));
+    }
+
+    #[test]
+    fn a_yes_after_ten_minutes_of_reading_sends_the_request_and_a_retry_keeps_its_ten() {
+        let c = Arc::new(Control::default());
+        let (_client, handle, id) = pending(&c);
+        at(&c, 590);
+        reads(&c, 42, &id, Duration::from_secs(300));
+        at(&c, 800);
+        c.handle(42, Command::Approve { id }).unwrap();
+        handle.join().unwrap().unwrap();
+
+        let c = Arc::new(Control::default());
+        let (client, handle, id) = pending(&c);
+        reads(&c, 42, &id, LONGEST);
+        drop(client);
+        assert!(matches!(handle.join().unwrap(), Err(Error::Denied(RETRY))));
+        at(&c, 700);
+        c.handle(42, Command::Approve { id }).unwrap();
+        let mut state = c.0.lock().unwrap();
+        let now = state.now();
+        assert_eq!(state.retries.len(), 1);
+        state.expire(now + DEADLINE);
+        assert!(state.retries.is_empty(), "the retry's time is not the question's");
+    }
+
+    #[test]
+    fn only_the_claiming_link_gives_its_own_question_more_time() {
+        let c = Arc::new(Control::default());
+        let (_client, handle, id) = pending(&c);
+        reads(&c, 41, &id, LONGEST);
+        reads(&c, 42, "another", LONGEST);
+        assert!(at(&c, 600).is_null());
+        assert!(matches!(handle.join().unwrap(), Err(Error::Denied("approval expired"))));
+        // One that is over stays so.
+        reads(&c, 42, &id, LONGEST);
+        assert!(at(&c, 600).is_null());
+        for wrong in
+            [json!({"op":"reading"}), json!({"op":"reading","id":"a","left_ms":-1}), json!({"op":"reading","id":"a","left_ms":1,"x":1})]
+        {
+            assert!(serde_json::from_value::<Command>(wrong).is_err());
+        }
+    }
+
+    #[test]
+    fn new_late_approval_evicts_the_oldest_at_capacity() {
+        let mut state = State::default();
+        let now = Instant::now();
+        let key = |n| Key { digest: [n; 32], ..test_key() };
+        for n in (0..=128).rev() {
+            state.remember(key(n), now + Duration::from_secs(128 - u64::from(n)));
+        }
+        assert_eq!(state.retries.len(), 128);
+        assert!(!state.retries.contains_key(&key(128)));
+        assert!(state.retries.contains_key(&key(0)));
+        state.remember(key(0), now + Duration::from_secs(129));
+        assert_eq!(state.retries.len(), 128);
+    }
+
+    #[test]
+    fn late_approval_is_peer_scoped_single_use_and_expires() {
+        for changed in 0..5 {
+            let c = Arc::new(Control::default());
+            let (client, handle, id) = pending(&c);
+            drop(client);
+            assert!(handle.join().unwrap().is_err());
+            c.0.lock().unwrap().offset = Duration::from_secs(20);
+            let held: serde_json::Value = serde_json::from_slice(&c.handle(42, Command::List {}).unwrap()).unwrap();
+            assert_eq!(held["held"]["waiting"], false);
+            assert_eq!(held["held"]["age"], 20);
+            c.handle(42, Command::Approve { id }).unwrap();
+            let (server, _client) = UnixStream::pair().unwrap();
+            let mut key = test_key();
+            match changed {
+                1 => key.peer.0 += 1,
+                2 => key.environment.push('x'),
+                3 => key.digest[4] += 1,
+                4 => c.0.lock().unwrap().offset += DEADLINE,
+                _ => (),
+            }
+            let attempt = || c.wait(&server, key.clone(), vec!["Privileged".into()], Details::default(), Some(Duration::ZERO));
+            if changed == 0 {
+                attempt().unwrap();
+            }
+            assert!(matches!(attempt(), Err(Error::Denied(RETRY))));
+            assert!(c.0.lock().unwrap().held.is_some());
+        }
+    }
+
+    #[test]
+    fn short_client_detaches_but_operator_can_still_answer() {
+        let c = Control::default();
+        let (server, _client) = UnixStream::pair().unwrap();
+        let retry = c.wait(&server, test_key(), vec!["Privileged".into()], Details::default(), Some(Duration::ZERO));
+        assert!(matches!(retry, Err(Error::Denied(RETRY))));
+        let listed: serde_json::Value = serde_json::from_slice(&c.handle(7, Command::List {}).unwrap()).unwrap();
+        let id = listed["held"]["id"].as_str().unwrap().to_string();
+        let another = c.wait(&server, test_key(), vec!["host".into()], Details::default(), Some(Duration::ZERO));
+        assert!(matches!(another,Err(Error::Refusal(ref detail)) if detail.contains(&id)&&detail.contains("Privileged")));
+        c.handle(7, Command::Deny { id }).unwrap();
+        assert!(c.0.lock().unwrap().retries.is_empty());
+    }
+
+    #[test]
+    fn limits_include_escaping_and_line_ending() {
+        let mut question = Question {
+            age: 0,
+            waiting: true,
+            id: String::new(),
+            environment: String::new(),
+            fields: vec!["\n".repeat(2000)],
+            details: Details::default(),
+        };
+        let size = |q: &Question| encode(&Answer { version: 1, held: Some(q), accepted: true }).map(|s| s.len());
+        question.details.image = "a".repeat(REPLY_LIMIT - size(&question).unwrap());
+        assert_eq!(size(&question).unwrap(), REPLY_LIMIT);
+        question.details.image.push('x');
+        assert!(size(&question).is_err());
+        for len in [REQUEST_LIMIT, REQUEST_LIMIT + 1] {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            let mut line = br#"{"version":1,"command":{"op":"list"}}"#.to_vec();
+            line.resize(len as usize - 1, b' ');
+            line.push(b'\n');
+            client.write_all(&line).unwrap();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+            assert_eq!(Control::default().serve(server, peer(&client).unwrap().0).is_ok(), len == REQUEST_LIMIT);
+        }
+    }
+
+    #[test]
+    fn notices_are_bounded_and_do_not_claim_holds() {
+        let c = Arc::new(Control::default());
+        let (_client, handle, id) = pending(&c);
+        for i in 0..20 {
+            c.notice(i.to_string())
+        }
+        let drain = || serde_json::from_slice::<serde_json::Value>(&c.handle(51, Command::Notices {}).unwrap()).unwrap();
+        let reply = drain();
+        assert_eq!(reply["notices"].as_array().unwrap().len(), 16);
+        assert_eq!(reply["notices"][0], "4");
+        assert_eq!(drain()["notices"], serde_json::json!([]));
+        c.handle(42, Command::Approve { id }).unwrap();
+        handle.join().unwrap().unwrap()
+    }
+    #[test]
+    fn backoff_is_per_uid_and_resets() {
+        let mut state = State::default();
+        for seconds in [5, 10, 20, 40, 80, 160, 300, 300] {
+            state.answered(1, false);
+            assert_eq!(state.denied[&1].1, Duration::from_secs(seconds));
+        }
+        state.answered(2, false);
+        state.answered(1, true);
+        assert!(!state.denied.contains_key(&1));
+        assert_eq!(state.denied[&2].1, INTERVAL);
+    }
+
+    #[test]
+    fn peer_and_version_checked() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let c = Control::default();
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        assert!(matches!(c.serve(server.try_clone().unwrap(), !uid), Err(Error::Denied("invalid control peer"))));
+        client.write_all(b"{\"version\":2,\"command\":{\"op\":\"list\"}}\n").unwrap();
+        assert!(matches!(c.serve(server, uid), Err(Error::Denied("invalid control version"))));
+    }
+}

@@ -1,0 +1,8 @@
+src-tauri/target/
+*.local
+.DS_Store
+.claude/worktrees/
+# The test flavor: exe, its own cargo target, log, settings, CLIs (scripts/test-build.ps1).
+test-build/
+# The GPUI patches use src-tauri/Cargo.lock (src-tauri/vendor/PATCHES.md).
+/src-tauri/vendor/*/Cargo.lock

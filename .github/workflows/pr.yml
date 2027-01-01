@@ -1,0 +1,63 @@
+# The PR title and body become the commit message on master. Check them on
+# edits as well as new commits, including the PR number GitHub appends. What is
+# private is looked for in them, in the branch's name and in its commits.
+#
+# No run here is canceled. A push and an edit close together start two runs on
+# one commit, and a canceled pr-message beside a passed one holds the merge.
+# So a pull request's runs wait their turn, usually in the order they came,
+# which GitHub does not guarantee; `queue: max` keeps them all waiting, where
+# the default drops a waiting run for a newer one.
+name: PR
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  # The title and the body are read from GitHub as the job runs, not taken from
+  # its event: whichever of two runs ends last, the newest one checked the text
+  # the pull request has now. A fork's token reads them as well.
+  pr-message:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: PR title and body follow the commit message rules
+        shell: sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: sh scripts/check-pr-message.sh
+
+  # A fork's pull request has no secrets: there the general patterns run
+  # without the owner's list of names, and the log says so. The owner's own
+  # fails without the list. The script reads the
+  # text from the event's file: a step's env is printed in its log.
+  private-names:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the pull request's commits, and master to leave out
+      # The addresses on the commits too, but in a pull request from a fork.
+      - name: Nothing private in the title, the body, the branch name and the commits
+        shell: sh
+        env:
+          PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/check-private-event.sh

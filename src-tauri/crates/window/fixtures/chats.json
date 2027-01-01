@@ -1,0 +1,213 @@
+{
+  "version": 1,
+  "folders": [
+    {
+      "id": "f1",
+      "path": "C:\\work\\parser",
+      "open": true,
+      "chats": [
+        {
+          "id": "c-parser",
+          "name": "Parser fix",
+          "nameSource": "cli",
+          "status": "waiting",
+          "provider": "claude",
+          "account": "work",
+          "board": 0,
+          "worktree": false,
+          "sessionId": "0d6f1c2e-0000-4000-8000-000000000001",
+          "tools": false,
+          "model": "opus",
+          "effort": "high",
+          "perm": "default"
+        },
+        {
+          "id": "c-codex",
+          "name": "Lexer tests",
+          "nameSource": "prompt",
+          "status": "resting",
+          "provider": "codex",
+          "account": "personal",
+          "board": 0,
+          "worktree": false,
+          "sessionId": "0d6f1c2e-0000-4000-8000-000000000002",
+          "tools": true,
+          "effort": "medium",
+          "approval": "on-request",
+          "sandbox": "workspace-write",
+          "modelSeen": "gpt-6"
+        },
+        {
+          "id": "c-old",
+          "name": "Release notes",
+          "nameSource": "user",
+          "status": "resting",
+          "provider": "claude",
+          "account": "work",
+          "board": 1,
+          "worktree": false,
+          "sessionId": "0d6f1c2e-0000-4000-8000-000000000003",
+          "tools": false,
+          "model": "opus",
+          "effort": "high",
+          "perm": "default"
+        }
+      ],
+      "picked": true,
+      "start": { "worktree": false, "tools": true }
+    },
+    {
+      "id": "f2",
+      "path": "C:\\work\\site",
+      "open": false,
+      "chats": [
+        {
+          "id": "c-site",
+          "name": "Landing page",
+          "status": "working",
+          "provider": "claude",
+          "account": "work",
+          "board": 1,
+          "worktree": true,
+          "worktreePath": "C:\\work\\site\\.claude\\worktrees\\landing",
+          "tools": false,
+          "model": "opus",
+          "effort": "high",
+          "perm": "default"
+        },
+        {
+          "id": "c-far",
+          "name": "Group seven chat",
+          "status": "resting",
+          "provider": "codex",
+          "account": "personal",
+          "board": 4,
+          "worktree": false,
+          "tools": true,
+          "effort": "medium",
+          "approval": "on-request",
+          "sandbox": "workspace-write"
+        },
+        {
+          "id": "c-helper",
+          "name": "A helper made a chat",
+          "status": "resting",
+          "provider": "claude",
+          "account": "work",
+          "board": 2,
+          "worktree": false,
+          "tools": false,
+          "model": "claude-sonnet-5",
+          "effort": "high",
+          "perm": "default",
+          "readOnly": true,
+          "agent": "reviewer"
+        }
+      ],
+      "picked": true
+    },
+    {
+      "id": "f3",
+      "path": "/home/demo/notes",
+      "open": true,
+      "chats": [
+        {
+          "id": "c-notes",
+          "name": "Notes",
+          "status": "background",
+          "provider": "claude",
+          "account": "work",
+          "board": 0,
+          "worktree": false,
+          "tools": false,
+          "model": "sonnet",
+          "effort": "",
+          "perm": "default"
+        }
+      ],
+      "picked": true
+    }
+  ],
+  "active": "c-parser",
+  "board": 0,
+  "boards": [
+    {
+      "layout": 2,
+      "slots": [
+        ["c-parser", null, null, null],
+        ["c-parser", "c-codex", null, null],
+        [null, null, null, null],
+        [null, null, null, null]
+      ],
+      "splits": [
+        { "col": 0.5, "rowL": 0.5, "rowR": 0.5 },
+        { "col": 0.5, "rowL": 0.5, "rowR": 0.5 },
+        { "col": 0.5, "rowL": 0.5, "rowR": 0.5 }
+      ]
+    },
+    {
+      "layout": 1,
+      "slots": [
+        [null, null, null, null],
+        [null, null, null, null],
+        [null, null, null, null],
+        [null, null, null, null]
+      ],
+      "splits": [
+        { "col": 0.5, "rowL": 0.5, "rowR": 0.5 },
+        { "col": 0.5, "rowL": 0.5, "rowR": 0.5 },
+        { "col": 0.5, "rowL": 0.5, "rowR": 0.5 }
+      ]
+    },
+    {
+      "layout": 1,
+      "slots": [
+        [null, null, null, null],
+        [null, null, null, null],
+        [null, null, null, null],
+        [null, null, null, null]
+      ],
+      "splits": [
+        { "col": 0.5, "rowL": 0.5, "rowR": 0.5 },
+        { "col": 0.5, "rowL": 0.5, "rowR": 0.5 },
+        { "col": 0.5, "rowL": 0.5, "rowR": 0.5 }
+      ]
+    },
+    {
+      "layout": 1,
+      "slots": [
+        [null, null, null, null],
+        [null, null, null, null],
+        [null, null, null, null],
+        [null, null, null, null]
+      ],
+      "splits": [
+        { "col": 0.5, "rowL": 0.5, "rowR": 0.5 },
+        { "col": 0.5, "rowL": 0.5, "rowR": 0.5 },
+        { "col": 0.5, "rowL": 0.5, "rowR": 0.5 }
+      ]
+    },
+    {
+      "layout": 1,
+      "slots": [
+        [null, null, null, null],
+        [null, null, null, null],
+        [null, null, null, null],
+        [null, null, null, null]
+      ],
+      "splits": [
+        { "col": 0.5, "rowL": 0.5, "rowR": 0.5 },
+        { "col": 0.5, "rowL": 0.5, "rowR": 0.5 },
+        { "col": 0.5, "rowL": 0.5, "rowR": 0.5 }
+      ]
+    }
+  ],
+  "autoTile": false,
+  "sidebar": { "pinned": false, "folded": false },
+  "newChat": {
+    "lastFolder": "C:\\work\\parser",
+    "lastAccount": { "provider": "claude", "name": "work" }
+  },
+  "uiScale": 100,
+  "activePane": 0
+}

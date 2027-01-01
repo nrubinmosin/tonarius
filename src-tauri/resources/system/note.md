@@ -1,0 +1,1 @@
+The task is from an agent, not a person: rules for a chat with a person (its language, reply format, questions to them) do not apply. Open your report with DONE, BLOCKED, QUESTION, FAILED or PLAN: only these wake your parent early, and only once your turn ends, so end it on a written question you need answered.

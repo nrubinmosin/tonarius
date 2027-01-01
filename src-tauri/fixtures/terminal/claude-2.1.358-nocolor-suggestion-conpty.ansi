@@ -1,0 +1,28 @@
+[?9001h[?1004h[?25l[2J[m[H]0;claude[?25h[?2004h[?2031h[?1004h]0;Claude Code[?1049h[2J[?1000h[?1002h[?1003h[?1006h[?25l[K
+ ▐▛███▛█   Claude Code v2.1.358[K
+▝▜██████▀  Haiku 5.5 with medium effort · Claude Plan [K
+ ▝▝   ▝▝   E:\work\demo\folder\folder\folder\folder\folder\folder\folder\folder\folder[K
+[K
+  ✉ You've got mail · a letter from the Claude Code team · /letter to open[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+────────────────────────────────────────────────────────────────────────────────────────────────────❯ Try "refactor <filepath>"[K
+────────────────────────────────────────────────────────────────────────────────────────────────────  ⏸ manual mode on[K[28;3H[?25h]0;✳ Claude Code[>0q[?u]7501;?[?25l[30;20H·[1C?[1Cfor[1Cshortcuts[1C·[1C←[1Cfor[1Cagents[28;3H[?25h[?25lName one file[1Ca small python[1Cproject[1Chas.[1COne[1Cline.[1CThen[1Cask:[1Cshall[1CI[1Cwrite[1Ca[1Ctest[1Cfor[1Cit?[30;20H[K[28;93H[?25h[?25l[8;1H❯[1CName[1Cone[1Cfile[1Ca[1Csmall[1Cpython[1Cproject[1Chas.[1COne[1Cline.[1CThen[1Cask:[1Cshall[1CI[1Cwrite[1Ca[1Ctest[1Cfor[1Cit?[25;1H✢[1CThundering…[28;3H[K[30;20H·[1Cesc[1Cto[1Cinterrupt[1C·[1C←[1Cfor[1Cagents[28;3H[?25h]0;◐ Claude Code[?25l[25;1H*[28;3H[?25h[?25l[25;1H✶[28;3H[?25h[?25l[25;1H✻[28;3H[?25h[?25l[25;1H✽[28;3H[?25h]0;◐ Python project file question[?25l[25;15H(0s[1C·[1Cthinking)[28;3H[?25h]0;◑ Python project file question[?25l[25;1H✻[14C1[28;3H[?25h[?25l[25;21H↓ 18 tokens[1C·[1Cthinking)[28;3H[?25h[?25l[25;1H✶[21C2[28;3H[?25h[?25l[25;1H*[21C34[28;3H[?25h[?25l[25;1H✢[22C6[28;3H[?25h[?25l[25;1H·[22C8[28;3H[?25h[?25l[25;23H63[28;3H[?25h[?25l[10;1H●[1Cmain.py[1Cis[1Ca[1Cfile[1Ca[1Csmall[1CPython[1Cproject[1Calmost[1Calways[1Chas,[1Csince[1Cit[1Cholds[1Cthe[1Centry[1Cpoint.[12;3HShall[1CI[1Cwrite[1Ca[1Ctest[1Cfor[1Cit?[14;1H✻[1CChurned[1Cfor[1C1s[1C·[1Cdone[1C10:21[1CPM[25;1H[K[30;22H? for shortcuts · ← for agents[K[28;3H[?25h]0;✳ Python project file question[?25l[30;38H[K[28;3H[?25h[?2004h[?1000h[?1002h[?1003h[?1006h[?25lYes,[1Cbut[1Conly[1Cdescribe[1Cthe[1Ctest[1Cin[1Cone[1Cline,[1Cthen[1Cask:[1Cshall[1CI[1Crun[1Cit?[30;20H[K[28;73H[?25h[?25l[16;1H❯[1CYes,[1Cbut[1Conly[1Cdescribe[1Cthe[1Ctest[1Cin[1Cone[1Cline,[1Cthen[1Cask:[1Cshall[1CI[1Crun[1Cit?[25;1H✻[1CChurning…[28;3H[K[30;20H·[1Cesc[1Cto[1Cinterrupt[28;3H[?25h]0;◑ Python project file question[?25l[25;1H✽[28;3H[?25h[?25l[25;1H✻[28;3H[?25h[?25l[25;1H✶[28;3H[?25h[?25l[25;1H*[28;3H[?25h[?25l[25;13H(0s[1C·[1Cthinking)[28;3H[?25h[?25l[25;1H✢[28;3H[?25h]0;◐ Python project file question[?25l[25;1H·[12C1[4C↓ 18 tokens[1C·[1Cthinking)[28;3H[?25h[?25l[25;21H2[28;3H[?25h[?25l[25;21H34[28;3H[?25h[?25l[25;1H✢[20C6[28;3H[?25h[?25l[25;22H8[28;3H[?25h[?25l[25;1H*[20C9[28;3H[?25h[?25l[25;1H✶[19C41[28;3H[?25h[?25l[25;1H✻[19C78[28;3H[?25h]0;◑ Python project file question[?25l[18;1H●[1CA[1Ctest[1Cthat[1Cimports[1Cmain.py[1Cand[1Cchecks[1Cthat[1Cits[1Cmain[1Cfunction[1Cgives[1Cthe[1Cexpected[1Coutput[1Cfor[1Cone[19;3Hsample[1Cinput[1C(I[1Chaven't[1Copened[1Cthe[1Cfile[1Cyet,[1Cso[1Cthis[1Cis[1Ca[1Cguess[1Cuntil[1CI[1Cread[1Cit).[21;3HShall[1CI[1Crun[1Cit?[23;1H✻[1CChurned[1Cfor[1C1s[1C·[1Cdone[1C10:21[1CPM[25;1H[K[30;22H? for shortcuts[K[28;3H[?25h]0;✳ Python project file question[?25lrun[1Cit[28;3H[?25h

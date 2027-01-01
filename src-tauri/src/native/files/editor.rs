@@ -1,0 +1,475 @@
+use crate::editor::{arguments, resolve, BLANK};
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub(super) fn saved_command(file: &Path) -> Result<String, String> {
+    let mut kept = match super::super::private_kept_at(file) {
+        Ok(kept) => kept,
+        #[cfg(windows)]
+        Err(_) => {
+            static LOG_FALLBACK: std::sync::Once = std::sync::Once::new();
+            LOG_FALLBACK.call_once(|| {
+                crate::log::warn(
+                    "window",
+                    "The editor setting in window.json could not be read privately. Open in editor is using Notepad.",
+                );
+            });
+            return Ok(String::new());
+        }
+        #[cfg(not(windows))]
+        Err(_) => return Err("The saved editor command could not be read privately.".into()),
+    };
+    Ok(kept.remove("editor").and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default())
+}
+
+pub(super) fn launch(setting: &str, path: &Path) -> Result<(), String> {
+    crate::elevation::guard()?;
+    let mut command = command(setting, path, resolve)?;
+    crate::pty::clean_env(&mut command);
+    without_tonarius_env(&mut command, std::env::vars_os().map(|(key, _)| key));
+    #[cfg(windows)]
+    let result = spawn_windows(command).map(drop);
+    #[cfg(unix)]
+    let result = spawn(command);
+    result.map_err(|error| error.to_string())
+}
+
+/// Takes Tonarius's own variables out of what the editor inherits, whichever way
+/// they are spelled: Windows reads no case in a name.
+fn without_tonarius_env(command: &mut Command, inherited: impl Iterator<Item = OsString>) {
+    for key in inherited.filter(|key| key.to_string_lossy().to_uppercase().starts_with("TONARIUS_")) {
+        command.env_remove(key);
+    }
+}
+
+#[cfg(windows)]
+const EDITOR_CREATION_FLAGS: u32 = {
+    use windows::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, DETACHED_PROCESS};
+    CREATE_BREAKAWAY_FROM_JOB.0 | CREATE_NEW_PROCESS_GROUP.0 | CREATE_SUSPENDED.0 | DETACHED_PROCESS.0
+};
+
+#[cfg(windows)]
+fn spawn_windows_command(mut command: Command, flags: u32) -> io::Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+
+    // Rust std handles .cmd and .bat arguments, including refusing unsafe arguments.
+    command.creation_flags(flags).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+}
+
+#[cfg(windows)]
+fn spawn_windows(command: Command) -> io::Result<std::process::Child> {
+    let mut child = spawn_windows_command(command, EDITOR_CREATION_FLAGS)?;
+    start_detached_editor(&mut child)?;
+    Ok(child)
+}
+
+#[cfg(windows)]
+fn start_detached_editor(child: &mut std::process::Child) -> io::Result<()> {
+    // Breakaway can leave the child in an outer job. Verify it before any
+    // of the editor's code runs.
+    let ready = outlives_tonarius(child).and_then(|free| {
+        if free {
+            crate::procs::resume_primary(child)
+        } else {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "The editor could not leave the Windows job."))
+        }
+    });
+    if ready.is_err() {
+        let _ = child.kill();
+    }
+    ready
+}
+
+/// Whether no job can end the editor with Tonarius. Windows puts a Store program
+/// into a job of its own, which does not close with Tonarius's: such a one is
+/// free if Tonarius's job does not list it. That list is of the innermost job
+/// Tonarius is in, so one further out goes unseen.
+#[cfg(windows)]
+fn outlives_tonarius(child: &std::process::Child) -> io::Result<bool> {
+    free_of_tonarius(in_windows_job(child), packaged(child), crate::elevation::in_my_job(child.id()))
+}
+
+/// The decision on the three reads. Of a process in no job the other two say
+/// nothing; of one in a job, a read that failed refuses it.
+#[cfg(windows)]
+fn free_of_tonarius(in_job: io::Result<bool>, packaged: io::Result<bool>, in_tonarius: Option<bool>) -> io::Result<bool> {
+    Ok(!in_job? || packaged? && in_tonarius == Some(false))
+}
+
+/// Whether the process has a package identity, as Store programs do.
+#[cfg(windows)]
+fn packaged(child: &std::process::Child) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{APPMODEL_ERROR_NO_PACKAGE, ERROR_INSUFFICIENT_BUFFER, HANDLE};
+    use windows::Win32::Storage::Packaging::Appx::GetPackageFullName;
+
+    let mut length = 0;
+    // SAFETY: Child owns the process handle throughout; with no buffer the
+    // call writes the length alone.
+    match unsafe { GetPackageFullName(HANDLE(child.as_raw_handle()), &mut length, None) } {
+        ERROR_INSUFFICIENT_BUFFER => Ok(true),
+        APPMODEL_ERROR_NO_PACKAGE => Ok(false),
+        other => Err(io::Error::from_raw_os_error(other.0 as i32)),
+    }
+}
+
+#[cfg(windows)]
+fn in_windows_job(child: &std::process::Child) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::IsProcessInJob;
+
+    let mut in_job = BOOL(0);
+    // SAFETY: Child owns the process handle throughout; in_job is writable.
+    unsafe { IsProcessInJob(HANDLE(child.as_raw_handle()), None, &mut in_job) }.map_err(io::Error::other)?;
+    Ok(in_job.as_bool())
+}
+
+#[cfg(unix)]
+fn spawn(command: Command) -> io::Result<()> {
+    use nix::fcntl::OFlag;
+    use nix::spawn::{posix_spawn, PosixSpawnAttr, PosixSpawnFileActions, PosixSpawnFlags};
+    use nix::sys::signal::{SigSet, Signal};
+    use nix::sys::stat::Mode;
+    use nix::sys::wait::waitpid;
+    use nix::unistd::Pid;
+    use std::ffi::CString;
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let program = command.get_program();
+    let argv = std::iter::once(program).chain(command.get_args()).map(|arg| CString::new(arg.as_bytes())).collect::<Result<Vec<_>, _>>()?;
+    // The edits on Command are removals from the inherited environment.
+    let env = std::env::vars_os()
+        .filter(|(key, _)| command.get_envs().all(|(removed, _)| removed != key))
+        .map(|(mut key, value)| {
+            key.push("=");
+            key.push(value);
+            CString::new(key.into_vec())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut stdio = PosixSpawnFileActions::init()?;
+    for fd in 0..=2 {
+        stdio.add_open(fd, "/dev/null", OFlag::O_RDWR, Mode::empty())?;
+    }
+    let mut attrs = PosixSpawnAttr::init()?;
+    attrs.set_pgroup(Pid::from_raw(0))?;
+    let mut defaults = SigSet::empty();
+    defaults.add(Signal::SIGPIPE);
+    attrs.set_sigdefault(&defaults)?;
+    attrs.set_sigmask(&SigSet::empty())?;
+    attrs.set_flags(
+        PosixSpawnFlags::POSIX_SPAWN_SETPGROUP | PosixSpawnFlags::POSIX_SPAWN_SETSIGDEF | PosixSpawnFlags::POSIX_SPAWN_SETSIGMASK,
+    )?;
+    // Set up the reaper before spawning, so a failed thread start cannot
+    // leave an editor without a reaper.
+    let (started, child) = std::sync::mpsc::channel::<Pid>();
+    std::thread::Builder::new().name("tonarius-editor-reaper".into()).spawn(move || {
+        if let Ok(pid) = child.recv() {
+            while waitpid(pid, None) == Err(nix::errno::Errno::EINTR) {}
+        }
+    })?;
+    // posix_spawn executes this pathname without execvp's shell fallback.
+    let pid = posix_spawn(Path::new(program), &stdio, &attrs, &argv, &env)?;
+    started.send(pid).expect("editor reaper is waiting for its child");
+    Ok(())
+}
+
+fn command(setting: &str, file: &Path, resolve: impl FnOnce(&Path) -> Result<PathBuf, String>) -> Result<Command, String> {
+    let setting = Some(setting.trim()).filter(|s| !s.is_empty()).or(BLANK).ok_or("Set an editor in Settings first.")?;
+    if setting.contains('\0') {
+        return Err("The editor command contains an invalid character.".into());
+    }
+    let words = arguments(setting)?;
+    let (program, args) = words.split_first().filter(|(p, _)| !p.is_empty()).ok_or("The editor command needs a program.")?;
+    let mut command = Command::new(resolve(Path::new(program))?);
+    // Keep the admitted pathname out of command parsing and out of the editor's working directory.
+    command.args(args).arg(file);
+    Ok(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(windows)]
+    use crate::editor::{notepad, on_windows_path, windows_program};
+    use std::ffi::OsStr;
+
+    #[test]
+    fn editor_blank_uses_windows_notepad_only_on_windows() {
+        let file = Path::new("notes.txt");
+        #[cfg(windows)]
+        {
+            // A PC may have System32's, the Store's or neither.
+            let notepad = notepad();
+            for setting in ["", "  ", "notepad", "NOTEPAD.EXE"] {
+                match (command(setting, file, resolve), &notepad) {
+                    (Ok(cmd), Ok(notepad)) => {
+                        assert!(notepad.is_absolute() && notepad.is_file(), "{notepad:?}");
+                        assert_eq!(cmd.get_program(), notepad.as_os_str());
+                        assert_eq!(cmd.get_args().collect::<Vec<_>>(), [file.as_os_str()]);
+                    }
+                    (Err(why), Err(none)) => assert_eq!(&why, none),
+                    (got, _) => panic!("{setting:?}: {got:?}, and Notepad is {notepad:?}"),
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        assert_eq!(command(" ", file, resolve).unwrap_err(), "Set an editor in Settings first.");
+    }
+
+    #[test]
+    fn editor_argv_puts_file_last_as_one_argument() {
+        let file = if cfg!(windows) { Path::new(r"C:\project\draft and notes.md") } else { Path::new("/project/draft and notes.md") };
+        let command = command(r#"code --reuse-window --profile "My profile""#, file, |p| Ok(p.to_owned())).unwrap();
+        assert_eq!(command.get_program(), OsStr::new("code"));
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [OsStr::new("--reuse-window"), OsStr::new("--profile"), OsStr::new("My profile"), file.as_os_str()],
+        );
+    }
+
+    #[test]
+    fn editor_starts_without_tonarius_variables() {
+        let mut command = Command::new("code");
+        let inherited =
+            ["PATH", "TONARIUS_DEV_TOKEN", "tonarius_dev_folder", "TONARIUS_", "TONARIUS", "TONARIUSX_A", "MY_TONARIUS_A", "TONAR"];
+        without_tonarius_env(&mut command, inherited.into_iter().map(OsString::from));
+        assert!(command.get_envs().all(|(_, value)| value.is_none()), "taken out, not set");
+        let mut removed: Vec<_> = command.get_envs().map(|(key, _)| key.to_str().unwrap().to_lowercase()).collect();
+        removed.sort();
+        assert_eq!(removed, ["tonarius_", "tonarius_dev_folder", "tonarius_dev_token"]);
+    }
+
+    #[test]
+    fn editor_setting_never_loads_from_or_preserves_a_shared_file() {
+        use super::super::super::{read_kept_at, update_settings_at};
+
+        let dir = std::env::temp_dir().join(format!("tonarius-editor-settings-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let settings = dir.join("window.json");
+        let json = br#"{"version":2,"editor":"code","sound":false}"#;
+        // The Windows CI account is elevated and may create files owned by Administrators.
+        #[cfg(windows)]
+        let owns_its_files = crate::secret::acl::maker_sid().unwrap() == crate::secret::acl::user_sid().unwrap();
+        #[cfg(unix)]
+        let owns_its_files = true;
+        crate::secret::write_private(&settings, json).unwrap();
+        if owns_its_files {
+            assert_eq!(saved_command(&settings).unwrap(), "code");
+        } else {
+            assert_eq!(saved_command(&settings).unwrap(), "");
+        }
+        std::fs::remove_file(&settings).unwrap();
+        std::fs::write(&settings, json).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        #[cfg(windows)]
+        assert!(Command::new("icacls").arg(&settings).args(["/grant", "*S-1-1-0:(R)"]).output().unwrap().status.success());
+        #[cfg(windows)]
+        {
+            let setting = saved_command(&settings).unwrap();
+            assert!(setting.is_empty());
+            let command = command(&setting, Path::new("notes.txt"), resolve).map(|command| command.get_program().to_owned());
+            assert_eq!(command, notepad().map(PathBuf::into_os_string));
+        }
+        #[cfg(unix)]
+        assert!(saved_command(&settings).is_err());
+        assert_eq!(read_kept_at(&settings).unwrap()["sound"], false);
+        assert!(!read_kept_at(&settings).unwrap().contains_key("editor"));
+        update_settings_at(&settings, |kept| {
+            kept.insert("sound".into(), true.into());
+        })
+        .unwrap();
+        assert!(!read_kept_at(&settings).unwrap().contains_key("editor"));
+        if owns_its_files {
+            assert!(saved_command(&settings).unwrap().is_empty());
+        }
+        std::fs::remove_file(&settings).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_unix_returns_exec_format_error_without_a_shell() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let program = std::env::temp_dir().join(format!("tonarius-editor-format-{}", std::process::id()));
+        std::fs::write(&program, b"exit 0\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let error = spawn(Command::new(&program)).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC));
+        std::fs::remove_file(program).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn batch_fixture() -> tempfile::TempDir {
+        let temp = tempfile::Builder::new().prefix("editor-pathext-").tempdir().unwrap();
+        // Quoted assignment preserves the first argument with expansion off.
+        // Delayed expansion writes that value as data without reparsing it.
+        std::fs::write(
+            temp.path().join("code.cmd"),
+            b"@echo off\r\nsetlocal DisableDelayedExpansion\r\nset \"received=%~1\"\r\ncd /d \"%~dp0\"\r\nsetlocal EnableDelayedExpansion\r\n>received.txt echo(!received!\r\n",
+        )
+        .unwrap();
+        temp
+    }
+
+    #[cfg(windows)]
+    fn wait_for_fixture(mut child: std::process::Child) -> std::process::ExitStatus {
+        use std::time::{Duration, Instant};
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return status,
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                result => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("batch fixture did not finish: {result:?}");
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editor_windows_resolves_batch_and_preserves_its_file_argument() {
+        use windows::Win32::System::Threading::DETACHED_PROCESS;
+
+        let temp = batch_fixture();
+        let dir = temp.path();
+        let received = dir.join("received.txt");
+        std::fs::write(dir.join("code.exe"), b"").unwrap();
+        let paths = std::env::join_paths([dir]).unwrap();
+        let parsed = arguments(r#""C:\Program Files\Editor\code.cmd" --profile "My profile""#).unwrap();
+        assert_eq!(parsed, [r"C:\Program Files\Editor\code.cmd", "--profile", "My profile"]);
+        let resolved = on_windows_path(Path::new("code"), &paths, ".CMD;.EXE").unwrap();
+        assert_eq!(resolved.parent(), Some(dir));
+        assert!(resolved.file_name().unwrap().eq_ignore_ascii_case("code.cmd"));
+        let preferred_exe = on_windows_path(Path::new("code"), &paths, ".EXE;.CMD").unwrap();
+        assert!(preferred_exe.file_name().unwrap().eq_ignore_ascii_case("code.exe"));
+        for name in ["file name.bin", "notes&draft.bin", "%PATH%.bin", "notes^.bin", "notes!.bin", "(draft).bin"] {
+            // This script records argv without opening the file. An ASCII
+            // path keeps the exact byte check independent of the temp path's
+            // spelling and cmd's output code page.
+            let path = Path::new(r"C:\project").join(name);
+            let cmd = command("code", &path, |_| windows_program(&resolved)).unwrap();
+            let child = spawn_windows_command(cmd, DETACHED_PROCESS.0).unwrap();
+            assert!(wait_for_fixture(child).success(), "{name}");
+            let actual = std::fs::read(&received).unwrap();
+            assert_eq!(actual.strip_suffix(b"\r\n").unwrap(), path.to_str().unwrap().as_bytes(), "{name}");
+            std::fs::remove_file(&received).unwrap();
+        }
+        // Rust 1.100 rejects carriage returns and line feeds in batch argv.
+        for name in ["line\rbreak.bin", "line\nbreak.bin"] {
+            let path = Path::new(r"C:\project").join(name);
+            let cmd = command("code", &path, |_| windows_program(&resolved)).unwrap();
+            assert_eq!(spawn_windows_command(cmd, DETACHED_PROCESS.0).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            assert!(!received.exists());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editor_windows_refused_job_never_runs_the_child() {
+        use windows::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_SUSPENDED, DETACHED_PROCESS};
+
+        let required = CREATE_BREAKAWAY_FROM_JOB.0 | CREATE_SUSPENDED.0;
+        assert_eq!(EDITOR_CREATION_FLAGS & required, required);
+        let temp = batch_fixture();
+        let cmd = Command::new(windows_program(&temp.path().join("code.cmd")).unwrap());
+        let mut child = spawn_windows_command(cmd, CREATE_SUSPENDED.0 | DETACHED_PROCESS.0).unwrap();
+        // CI can inherit a job. On an unrestricted host, put only this
+        // suspended fixture in a temporary job to exercise the same check.
+        let _job = if matches!(in_windows_job(&child), Ok(false)) { crate::procs::adopt(child.id()) } else { None };
+        let packaged = packaged(&child);
+        let result = start_detached_editor(&mut child);
+        assert!(!wait_for_fixture(child).success());
+        assert!(!packaged.unwrap());
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(!temp.path().join("received.txt").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editor_windows_in_a_job_is_free_only_if_packaged_and_not_in_tonarius() {
+        let failed = || Err(io::Error::other("not read"));
+        let read = |value: Option<bool>| value.map_or_else(failed, Ok);
+        let all = [Some(true), Some(false), None];
+        for in_job in all {
+            for packaged in all {
+                for in_tonarius in all {
+                    let free = free_of_tonarius(read(in_job), read(packaged), in_tonarius).unwrap_or(false);
+                    let want = in_job == Some(false) || (in_job, packaged, in_tonarius) == (Some(true), Some(true), Some(false));
+                    assert_eq!(free, want, "in a job {in_job:?}, packaged {packaged:?}, in Tonarius's {in_tonarius:?}");
+                }
+            }
+        }
+    }
+
+    /// Looks at the Store's Notepad where this PC has it, and ends it before
+    /// it is ever resumed: no window opens.
+    #[cfg(windows)]
+    #[test]
+    fn editor_windows_store_notepad_outlives_tonarius_in_a_job_of_its_own() {
+        use windows::Win32::System::Threading::{CREATE_SUSPENDED, DETACHED_PROCESS};
+
+        let alias = dirs::data_local_dir().unwrap().join(r"Microsoft\WindowsApps\notepad.exe");
+        if !alias.is_file() {
+            return;
+        }
+        // Without breakaway, which a job the tests run in may refuse.
+        let mut child =
+            spawn_windows_command(Command::new(windows_program(&alias).unwrap()), CREATE_SUSPENDED.0 | DETACHED_PROCESS.0).unwrap();
+        let (in_job, packaged, free) = (in_windows_job(&child), packaged(&child), outlives_tonarius(&child));
+        let _ = child.kill();
+        assert!(!wait_for_fixture(child).success());
+        assert!(in_job.unwrap() && packaged.unwrap());
+        assert!(free.unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editor_windows_primary_thread_requires_one_suspension() {
+        use std::os::windows::io::AsRawHandle;
+        use std::os::windows::process::ChildExt;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Threading::{SuspendThread, CREATE_SUSPENDED, DETACHED_PROCESS};
+
+        let temp = batch_fixture();
+        let cmd = Command::new(windows_program(&temp.path().join("code.cmd")).unwrap());
+        let mut child = spawn_windows_command(cmd, CREATE_SUSPENDED.0 | DETACHED_PROCESS.0).unwrap();
+        // SAFETY: the child owns the borrowed primary thread handle, which
+        // already has one suspension from CreateProcess.
+        let previous = unsafe { SuspendThread(HANDLE(child.main_thread_handle().as_raw_handle())) };
+        let first = crate::procs::resume_primary(&child);
+        let second = crate::procs::resume_primary(&child);
+        if second.is_err() {
+            let _ = child.kill();
+        }
+        let status = wait_for_fixture(child);
+        assert_eq!(previous, 1);
+        let error = first.unwrap_err();
+        assert!(error.to_string().contains("suspend count (2)"));
+        second.unwrap();
+        assert!(status.success());
+        assert!(temp.path().join("received.txt").is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editor_windows_refuses_percent_and_caret_in_batch_programs() {
+        for path in [r"C:\editors\%name%\code.CMD", r"C:\editors\code^.bat", r"C:\editors^\.cmd"] {
+            assert!(windows_program(Path::new(path)).unwrap_err().contains("% or ^"));
+        }
+        assert!(windows_program(Path::new(r"C:\editors\code^.exe")).is_ok());
+    }
+}

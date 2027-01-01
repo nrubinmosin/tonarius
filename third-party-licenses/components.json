@@ -1,0 +1,37 @@
+{
+  "$comment": "What the Windows installer carries outside the crate graph. See README.md for where the license texts came from.",
+  "components": [
+    {
+      "name": "NSIS (the installer's stub, its LZMA decompressor and the NSISdl plug-in)",
+      "version": "3.11",
+      "license": "Zlib AND bzip2-1.0.6 AND CPL-1.0",
+      "source": "https://github.com/kichik/nsis/tree/v311 (Debian trixie's nsis package, in docker/windows-build.Dockerfile)",
+      "note": "setup.exe is built with NSIS and carries its runtime code; the zlib/libpng license covers NSIS itself and the Common Public License its LZMA module, as COPYING says.",
+      "texts": "installer/nsis"
+    },
+    {
+      "name": "Tauri's NSIS installer template (adapted in src-tauri/windows/installer.nsi)",
+      "version": "tauri-bundler 2.10.5",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://github.com/tauri-apps/tauri/blob/tauri-bundler-v2.10.5/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi",
+      "note": "The installer script, compiled into setup.exe: build-windows.ps1 makes setup.exe from installer.nsi, which reproduces parts of the template with changes (its header lists them).",
+      "texts": "installer/tauri-nsis-template"
+    },
+    {
+      "name": "Cascadia Mono (Regular and Bold, static TrueType)",
+      "version": "2407.24",
+      "license": "OFL-1.1",
+      "source": "https://github.com/microsoft/cascadia-code/releases/tag/v2407.24 (ttf/static of CascadiaCode-2407.24.zip)",
+      "note": "The native window's one font, compiled into tonarius.exe unmodified (src-tauri/crates/window/assets/fonts, its font.rs). The Reserved Font Name is Cascadia Code.",
+      "texts": "installer/cascadia-mono"
+    },
+    {
+      "name": "Microsoft Visual C++ runtime (vcruntime, static library)",
+      "version": "14.44 (Visual Studio 2022 17.14, as cargo-xwin fetches it)",
+      "license": "Microsoft Visual Studio license terms, Distributable Code",
+      "source": "not published; https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files",
+      "note": "Linked statically into tonarius.exe (static_vcruntime, from the crate's build script); the Universal CRT it links dynamically is part of Windows. The runtime libraries are Distributable Code under the Visual Studio license terms (https://visualstudio.microsoft.com/license-terms/; the list at https://learn.microsoft.com/visualstudio/releases/2022/redistribution), distributed here on the conditions those terms set.",
+      "noText": "Microsoft publishes the terms, not a license text to reproduce; they are linked above."
+    }
+  ]
+}

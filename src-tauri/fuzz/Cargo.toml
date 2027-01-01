@@ -1,0 +1,54 @@
+# The fuzz targets: the transcript readers (tonarius_lib::transcripts) fed
+# whatever bytes libFuzzer makes up. A workspace of its own, so the app's
+# builds never see it; built on the nightly in rust-toolchain.toml here, in
+# docker/fuzz.Dockerfile, by scripts/fuzz.ps1, which starts its Cargo.lock from
+# the app's own (src-tauri/Cargo.lock): the targets read with the crates the
+# app ships.
+[package]
+name = "tonarius-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+tonarius = { path = ".." }
+serde_json = "1"
+# Pinned exactly: the app's lockfile, a copy of which the fuzz build starts from,
+# holds neither, so nothing else holds them.
+libfuzzer-sys = "=0.4.13"
+arbitrary = "=1.5.0"
+
+[[bin]]
+name = "claude_transcript"
+path = "fuzz_targets/claude_transcript.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "codex_rollout"
+path = "fuzz_targets/codex_rollout.rs"
+test = false
+doc = false
+bench = false
+
+# Overflow checks on, as in a debug build: an arithmetic overflow on what a
+# transcript says is a finding, not a wrap. Line tables for the stack a crash
+# prints.
+[profile.release]
+debug = 1
+overflow-checks = true
+
+# scripts/fuzz.ps1 builds with --debug-assertions, which cargo fuzz hands only
+# to what is built for the target. Proc macros follow this instead, and they
+# must agree: gpui, linked in with the app, derives through a macro that
+# gpui-macros has only with debug assertions on.
+[profile.release.build-override]
+debug-assertions = true

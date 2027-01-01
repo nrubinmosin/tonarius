@@ -1,0 +1,11 @@
+# Scorecard reads these exceptions beside Cargo.lock. Keep them in sync with deny.toml.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0436"
+reason = "paste: pulled in by gpui-component 1.1.0, pinned, and by rav1e, under image; revisit at the next GPUI upgrade. Expires 2027-02-19"
+ignoreUntil = 2027-02-19
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0192"
+reason = "ttf-parser: pulled in by gpui 0.3.0, pinned; revisit at the next GPUI upgrade. Expires 2027-02-19"
+ignoreUntil = 2027-02-19

@@ -1,0 +1,115 @@
+#Requires -Version 7.4
+# Tests for what lib.ps1 does with processes: a script's exit code under
+# `pwsh -Command`, a test executable that hangs, and an app started apart from
+# its caller. A pwsh of its own stands for each program.
+# Run: pwsh scripts/lib.test.ps1 (the gate runs it with the scripts group)
+. "$PSScriptRoot/lib.ps1"
+
+$failures = 0
+function Check([string]$Name, [scriptblock]$Test) {
+    try {
+        & $Test
+        Write-Host "ok   $Name"
+    } catch {
+        $script:failures++
+        Write-Host "FAIL ${Name}: $_" -ForegroundColor Red
+    }
+}
+function Assert-Equal($Actual, $Expected) {
+    if ($Actual -cne $Expected) { throw "expected '$Expected', got '$Actual'" }
+}
+
+$pwsh = [Environment]::ProcessPath
+$scratch = New-Item -ItemType Directory -Force (Join-Path $RepoRoot "test-build/lib-$([guid]::NewGuid().ToString('n'))")
+Push-Location -LiteralPath $scratch.FullName
+try {
+    Check 'a command line is told from a script and a session' {
+        foreach ($line in '-Command', '-c', '-NoProfile -NonInteractive -EncodedCommand', '-ec', '-ExecutionPolicy Bypass -c', '/c') {
+            Assert-Equal (Test-CommandHost (@('pwsh') + -split $line)) $true
+        }
+        foreach ($line in '', '-NoProfile', '-File x.ps1 -c', 'x.ps1 -c', '-NoExit -Command', '-ex Bypass') {
+            Assert-Equal (Test-CommandHost (@('pwsh') + -split $line)) $false
+        }
+    }
+
+    Check 'quick.ps1 ends with its own code under pwsh -Command, a redirection or more after it' {
+        $quick = Join-Path $PSScriptRoot 'quick.ps1'
+        foreach ($command in "& { & '$quick' nothing } *> out.txt", "& '$quick' nothing > out.txt; Get-Content out.txt") {
+            & $pwsh -NoProfile -Command $command *> $null
+            Assert-Equal $LASTEXITCODE 3
+        }
+    }
+
+    Check 'a test executable passes its lines and exit code on' {
+        $ended = @{}
+        $lines = @(Invoke-Watched $pwsh @('-NoProfile', '-Command', "'out'; [Console]::Error.WriteLine('err'); exit 7") 60 $ended)
+        Assert-Equal (($lines | Sort-Object) -join ',') 'err,out'
+        Assert-Equal $ended.ExitCode 7
+        Assert-Equal $ended.Hung $false
+    }
+
+    Check 'a test executable that hangs is stopped, and the test that did not end is named' {
+        $said = "'test a::ends has been running for over 60 seconds'; 'test a::ends ... ok'; " +
+            "'test a::stuck has been running for over 60 seconds'; Start-Sleep 120"
+        $ended = @{}
+        $lines = @(Invoke-Watched $pwsh @('-NoProfile', '-Command', $said) 15 $ended)
+        Assert-Equal $ended.Hung $true
+        Assert-Equal (@(Get-HungLines 'x.exe' $lines 15) -join '|') 'HUNG: a::stuck did not end (x.exe, stopped after 15 s)'
+        Assert-Equal (@(Get-HungLines 'x.exe' @('test b ... ok') 15) -join '|') 'HUNG: x.exe was stopped after 15 s, with no test named as running long (1 had reported)'
+    }
+
+    Check 'a build that GitHub did not make fails with 1, whatever quick.ps1 exited with' {
+        # As quick.ps1 leaves it under `pwsh -Command`.
+        $quick = Join-Path (Get-Location) 'quick.ps1'
+        Set-Content -LiteralPath $quick -Value @"
+param([string]`$What, [switch]`$Push)
+. '$PSScriptRoot/lib.ps1'
+"`$What `$Push"
+Set-HostExitCode ([int]`$env:QUICK_CODE)
+exit [int]`$env:QUICK_CODE
+"@
+        $caller = Join-Path (Get-Location) 'caller.ps1'
+        Set-Content -LiteralPath $caller -Value @"
+`$ErrorActionPreference = 'Stop'
+. '$PSScriptRoot/lib.ps1'
+Get-GitHubBuild 'live-tests' `$true '$quick'
+'goes on'
+"@
+        try {
+            foreach ($how in @('-File', $caller), @('-Command', "& '$caller'"), @('-Command', "& { & '$caller' }")) {
+                $env:QUICK_CODE = 2
+                $said = "$(& $pwsh -NoProfile @how 2>&1)"
+                Assert-Equal $LASTEXITCODE 1
+                if ($said -notlike 'live-tests True*quick.ps1 exit 2*' -or $said -like '*goes on*') { throw "$how said $said" }
+                $env:QUICK_CODE = 0
+                $said = "$(& $pwsh -NoProfile @how 2>&1)"
+                Assert-Equal $LASTEXITCODE 0
+                Assert-Equal $said 'live-tests True goes on'
+            }
+        } finally { $env:QUICK_CODE = $null }
+    }
+
+    if ($IsWindows) {
+        Check 'an app started detached holds none of the output of its caller' {
+            $app = 'Start-Sleep 90'
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($app))
+            $start = ". '$(Join-Path $PSScriptRoot 'lib.ps1')'; Start-Detached '$pwsh' '$PSScriptRoot' @('-NoProfile', '-EncodedCommand', '$encoded')"
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            # Reading the pipe ends only when no process holds it.
+            $id = [int](& $pwsh -NoProfile -Command $start | Select-Object -Last 1)
+            try {
+                if ($timer.Elapsed.TotalSeconds -ge 60) { throw "the caller was held for $($timer.Elapsed.TotalSeconds) s" }
+                if (-not (Get-Process -Id $id -ErrorAction SilentlyContinue)) { throw "the app $id is not running" }
+            } finally {
+                Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+                Wait-Process -Id $id -Timeout 30 -ErrorAction SilentlyContinue
+            }
+        }
+    }
+} finally {
+    Pop-Location
+    Remove-Item -LiteralPath $scratch.FullName -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+if ($failures) { Write-Host "$failures failed" -ForegroundColor Red; exit 1 }
+Write-Host 'all passed'

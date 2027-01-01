@@ -1,0 +1,33 @@
+#!/bin/sh
+# Applies the branch's commit message rules (CONTRIBUTING.md, "Commits") and
+# refuses a message with something private in it ("Nothing private" there), and
+# a commit whose author's or committer's address is not meant to be public
+# ("Your address on a commit"). The rules live in scripts/check-commit-msg.sh,
+# scripts/check-private.sh and scripts/check-address.sh, where CI uses them too.
+# The address is looked at here rather than in pre-commit, which git does not
+# run for a merge.
+#
+# Enable once per clone:  git config core.hooksPath .githooks
+#
+# Plain sh and git, so it runs the same from Git for Windows' sh.
+
+# A reader that is gone (| head) must not end the hook before its verdict: git
+# for Windows takes a hook killed that way for one that passed.
+trap '' PIPE
+
+# A rebase detaches HEAD while rewriting the original branch.
+branch=$(git symbolic-ref --short -q HEAD)
+if [ -z "$branch" ]; then
+    for backend in rebase-merge rebase-apply; do
+        head_name=$(git rev-parse --git-path "$backend/head-name")
+        [ -f "$head_name" ] && IFS= read -r ref <"$head_name" || continue
+        case $ref in
+            refs/heads/*) branch=${ref#refs/heads/}; break ;;
+        esac
+    done
+fi
+scripts=$(git rev-parse --show-toplevel)/scripts
+sh "$scripts/check-private.sh" --message "$1" || exit 1
+sh "$scripts/check-address.sh" --commit || exit 1
+# Other detached HEADs use the full form.
+exec sh "$scripts/check-commit-msg.sh" --branch "$branch" "$1"

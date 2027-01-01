@@ -1,0 +1,106 @@
+[package]
+name = "tonarius-window"
+# Never published; it goes out inside the app, under the app's version.
+version = "0.1.0"
+description = "Tonarius's native window on GPUI, over the host that runs the app"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/nrubinmosin/tonarius"
+edition = "2024"
+# The toolchain in ../../rust-toolchain.toml, as the app's.
+rust-version = "1.100.1"
+publish = false
+
+[lib]
+name = "tonarius_window"
+
+# The screenshot harness (src/bin/shots.rs): demo scenes over a fake host,
+# off screen, each rendered to a PNG, and the terminal's burst bench
+# (src/term/bench.rs). Only with the `shots` feature, which
+# turns on gpui's test support: never in the app's exe.
+[[bin]]
+name = "tonarius-window-shots"
+path = "src/bin/shots.rs"
+required-features = ["shots"]
+
+[features]
+shots = ["dep:image", "gpui/test-support", "gpui_platform/test-support"]
+
+[dependencies]
+getrandom = "0.4.3"
+# gpui-component 1.1.0 pins gpui =0.3.0 (its Cargo.toml); the platform crate is
+# pinned to the same release. Its Windows platform and renderer crates are
+# patched in the workspace (../../vendor/PATCHES.md). GPUI is pre-1.0: it moves
+# only on purpose, all of them together.
+gpui = "=0.3.0"
+# runtime_shaders: on macOS (and only there) the Metal shaders are compiled at
+# startup, so a build needs no Metal toolchain. font-kit: gpui_platform_macos's
+# CoreText text system; without it macOS falls back to gpui's NoopTextSystem,
+# which lays text out but draws no glyph. Only the macOS crate reads either.
+gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
+# Its Root, theme, inputs and editor. The library uses Markdown and account
+# settings use JSON and TOML highlighting. The grammars are C, compiled by
+# clang-cl on Windows.
+gpui-component = { version = "=1.1.0", features = ["tree-sitter-markdown", "tree-sitter-toml"] }
+# The pinned renderer's native link and heading colors.
+gpui-base = "=1.1.0"
+# The clock times the panels say (a limit's reset, a check's), on the local
+# zone; the version the app already links.
+jiff = "1"
+# The host's channels and the calls' answers.
+futures = "0.3"
+# What goes wrong is logged as gpui logs its own; the host takes the lines.
+log = "0.4"
+# The window's own handle, to hide and show it (desktop.rs) and to make a
+# dialog modal to it; the version gpui and the app already link.
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex-syntax = "0.8"
+toml = "1"
+# The terminal pane's grid and parser (src/term/): Apache-2.0, pinned
+# exactly. Its own PTY and event loop are not used: a
+# session's PTY is the core's.
+alacritty_terminal = "=0.26.0"
+base64 = "0.23"
+# A composition's width in cells, for the IME's candidate window.
+unicode-width = "0.2"
+# A web address taken apart as browsers do, with its host's every spelling and
+# punycode (src/web_address.rs); the version the app already links.
+url = "2"
+# The shots' PNGs (`shots` only); the version gpui already brings.
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The virtual screen and the primary display's DPI, for off-screen bounds
+# (src/offscreen.rs), which key is down for Ctrl+digit by the physical key
+# (src/keys.rs), when a key went down (src/diagnostics/keys.rs), and the local
+# time of an instant (src/panels/mod.rs). The version the app already links, with features of its
+# own.
+[target.'cfg(windows)'.dependencies]
+# The patched platform crate itself, for its switch for unattended windows
+# (vendor/PATCHES.md, patch 2): gpui reaches it through gpui_platform.
+gpui_platform_windows = "=0.3.0"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time", "Win32_System_WindowsProgramming", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tempfile = "3"
+# TestAppContext, VisualTestContext and #[gpui::test].
+gpui = { version = "=0.3.0", features = ["test-support"] }
+
+# The text system gpui's Linux platform draws with, for the fit test to measure
+# by (src/fit_tests.rs): a crate gpui_platform links there already.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui_renderer_wgpu = "=0.3.0"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+type_complexity = "allow"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"

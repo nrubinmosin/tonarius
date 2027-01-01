@@ -1,0 +1,5 @@
+# A 140-column limit, with "Max", keeps short calls, chains and struct literals
+# on one line and leaves lines narrow enough to read side by side in a diff.
+# Stable options only, so any toolchain formats the same.
+max_width = 140
+use_small_heuristics = "Max"

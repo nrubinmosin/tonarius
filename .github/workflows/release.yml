@@ -1,0 +1,392 @@
+# Releases from a v* tag on GitHub's runners: verified, built and signed,
+# attested, and drafted as a GitHub Release for the maintainer to publish.
+# scripts/release.ps1 makes the tag; docs/releasing.md walks through the flow,
+# the secrets and environment it needs, and how to check what it published.
+#
+#   verify ─┬─ build ── sign (the signing key, in the `release` environment) ─┬─ attest ── publish (draft)
+#           └─ sbom ───────────────────────────────────────────────────────────┘
+#
+# The build runs every dependency's build code and holds no secret; the key
+# reaches only the sign job, which runs none of it: the runner's own OpenSSL
+# and the release scripts sign.
+#
+# A manual run is a dry run unless told otherwise: everything short of the
+# attestations and the release. A v* tag rehearses with the protected keys
+# after approval. A branch dry run rehearses only with a throwaway key.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Build and check only; attest and publish nothing
+        type: boolean
+        default: true
+
+# Each job asks for what it uses.
+permissions: {}
+
+# What is released is built from nothing: no job reads or writes a cache.
+cache-mode: none
+
+# One run per tag (or branch) at a time, and none canceled halfway: a release
+# stopped between its attestations and its draft would leave half a release.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  # The version files agree with each other and with the tag, the tag is
+  # annotated and on the default branch, and CI has passed on the commit
+  # (scripts/release-verify.ps1). Nothing is built, and no secret is in
+  # reach, until this has passed.
+  verify:
+    runs-on: ubuntu-24.04
+    # Mostly waiting for CI, when the tag was pushed with its commit.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read # the runs of ci.yml on the commit
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+      tag: ${{ steps.verify.outputs.tag }}
+      signed: ${{ steps.verify.outputs.signed }}
+      publish: ${{ steps.verify.outputs.publish }}
+      previous: ${{ steps.verify.outputs.previous }} # the latest published release, the notes' baseline
+      notes: ${{ steps.verify.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+        run: >-
+          ./scripts/release-verify.ps1 -Ref $env:GITHUB_REF -Sha $env:GITHUB_SHA
+          -Repo $env:GITHUB_REPOSITORY -DefaultBranch $env:DEFAULT_BRANCH
+          -DryRun:($env:DRY_RUN -eq 'true')
+
+  # The installer, Linux core and latest.json, built by the same scripts as
+  # on the maintainer's machine, unsigned: the build runs every dependency's
+  # build scripts and proc-macros, so this job gets no secret and no
+  # environment, and signs nothing.
+  build:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the installer
+        run: ./scripts/build-windows.ps1 -Installer
+      - name: Build and load the Linux core on Debian 13
+        run: ./scripts/build-linux-core.ps1 -Out "$env:RUNNER_TEMP/linux-core"
+      - name: Gather the installer, Linux core and latest.json
+        env:
+          NOTES: ${{ needs.verify.outputs.notes }}
+        run: ./scripts/release-bundle.ps1 -Out "$env:RUNNER_TEMP/unsigned" -LinuxCoreDir "$env:RUNNER_TEMP/linux-core" -Notes $env:NOTES
+      # What sign has to find in the artifact, handed over as a job output,
+      # which no later job can change.
+      - id: sums
+        shell: bash
+        working-directory: ${{ runner.temp }}/unsigned
+        env:
+          LC_ALL: C
+        run: |
+          delimiter="sums-$(openssl rand -hex 16)"
+          { echo "sums<<$delimiter"; sha256sum -- *; echo "$delimiter"; } >> "$GITHUB_OUTPUT"
+          sha256sum -- *
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: ${{ runner.temp }}/unsigned/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Signatures for the installer and Linux core, and latest.json carrying the
+  # installer signature alone. The signing
+  # key is a secret of the `release` environment alone, which hands it to v*
+  # tags only and only once a reviewer has approved the run: the one approval
+  # of a release, given with the build done. A branch dry run names no
+  # environment, gets no key and passes the bundle on unsigned.
+  #
+  # Nothing of the build's runs here, nor any dependency's code. The checkout
+  # holds only the files the signing reads, so no package manifest, lockfile
+  # hook or build script is even on disk; the bundle is checked against the
+  # checksums its job took; release-sign.ps1 signs with the runner image's own
+  # OpenSSL (Ubuntu's /usr/bin/openssl) and the release scripts, nothing else
+  # holding the key, and every signature held to RFC 8032's deterministic one;
+  # OpenSSL then verifies the signature, field for field, before latest.json
+  # takes it, and no message carries anything of the key's.
+  sign:
+    needs: [verify, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ needs.verify.outputs.signed == 'true' && 'release' || '' }}
+    permissions:
+      contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/lib.ps1
+            /scripts/release-lib.ps1
+            /scripts/release-sign.ps1
+            /src-tauri/updater.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+          path: ${{ runner.temp }}/assets
+      - name: Check the bundle against its checksums
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: |
+          . ./scripts/lib.ps1
+          . ./scripts/release-lib.ps1
+          Assert-AssetChecksums "$env:RUNNER_TEMP/assets" $env:SUMS
+      # The key goes to this step alone, and from it only to OpenSSL, on its
+      # input or by an environment variable's name. UPDATER_TRUSTED_PUBKEY, a variable of the `release`
+      # environment, is `embedded` but for a key rotation's bridge release,
+      # when it is the old public key installed copies hold, which the
+      # signature is checked against in place of the new one the release
+      # embeds. `vars` falls back to a repository variable, which any
+      # collaborator can write, where the environment's only its owner can;
+      # so the environment always defines it, its value wins, and an empty
+      # one, which would mean it does not, stops the step.
+      - name: Sign the installer and Linux core
+        if: needs.verify.outputs.signed == 'true'
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          TONARIUS_UPDATER_TRUSTED_PUBKEY: ${{ vars.UPDATER_TRUSTED_PUBKEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TONARIUS_CORE_SIGNING_PRIVATE_KEY: ${{ secrets.TONARIUS_CORE_SIGNING_PRIVATE_KEY }}
+          TONARIUS_CORE_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TONARIUS_CORE_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: ./scripts/release-sign.ps1 -Dir "$env:RUNNER_TEMP/assets" -Version $env:VERSION -RequireTrustedPubkey
+      # A run without the key goes through the same signing on a copy of the
+      # bundle, with a key made for it and thrown away, so a dry run fails
+      # where the release's signing would; the bundle itself goes on unsigned.
+      - name: Sign a copy with a throwaway key
+        if: needs.verify.outputs.signed != 'true'
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          Copy-Item -Recurse "$env:RUNNER_TEMP/assets" "$env:RUNNER_TEMP/throwaway"
+          ./scripts/release-sign.ps1 -Dir "$env:RUNNER_TEMP/throwaway" -Version $env:VERSION -Throwaway
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP/throwaway"
+      # What attest has to find in the artifact, as build gives it to sign.
+      - id: sums
+        shell: bash
+        working-directory: ${{ runner.temp }}/assets
+        run: |
+          delimiter="sums-$(openssl rand -hex 16)"
+          { echo "sums<<$delimiter"; sha256sum -- *; echo "$delimiter"; } >> "$GITHUB_OUTPUT"
+          sha256sum -- *
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: assets
+          path: ${{ runner.temp }}/assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  # CycloneDX SBOMs and notices of the crates that go into each build. The
+  # SBOM tool is built here and writes into the folder, so the folder is held
+  # to the four files expected before they are zipped, the same bytes for the
+  # same files, into the licenses zip the release publishes. The five files'
+  # checksums go to attest. The job holds no secret and no OIDC token.
+  sbom:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./scripts/sbom.ps1 -Out "$env:RUNNER_TEMP/sbom"
+      - run: ./scripts/sbom.ps1 -Out "$env:RUNNER_TEMP/sbom" -LinuxCore
+      # The third-party notices the installer carries, made by the same script
+      # from the same lockfile as in the build, published in the zip.
+      - env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: ./scripts/third-party-notices.ps1 -Out "$env:RUNNER_TEMP/sbom/tonarius-$env:VERSION-third-party-notices.txt"
+      - env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: ./scripts/third-party-notices.ps1 -Out "$env:RUNNER_TEMP/sbom/tonarius-$env:VERSION-linux-x86_64-third-party-notices.txt" -LinuxCore
+      - name: Check the SBOMs and notices, and zip them
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          . ./scripts/lib.ps1
+          . ./scripts/release-lib.ps1
+          Assert-ReleaseDocuments "$env:RUNNER_TEMP/sbom" $env:VERSION
+          New-ReleaseLicenses "$env:RUNNER_TEMP/sbom" (Get-ReleaseDocumentNames $env:VERSION) "$env:RUNNER_TEMP/sbom/$(Get-ReleaseLicensesName $env:VERSION)"
+      - id: sums
+        shell: bash
+        working-directory: ${{ runner.temp }}/sbom
+        run: |
+          delimiter="sums-$(openssl rand -hex 16)"
+          { echo "sums<<$delimiter"; sha256sum -- *; echo "$delimiter"; } >> "$GITHUB_OUTPUT"
+          sha256sum -- *
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: ${{ runner.temp }}/sbom/
+          if-no-files-found: error
+          retention-days: 7
+
+  # The five files a release publishes, put together, and for a release a build
+  # provenance attestation of each and each SBOM attested against its
+  # executable, signed through Sigstore with this run's identity. A job of its
+  # own, so the build, which runs every dependency's build code, never holds
+  # the OIDC token. The two artifacts come down into a folder each, and only
+  # files with the name and checksum their job gave go from there into assets/
+  # (release-lib.ps1, Join-ReleaseAssets). The zip has to be the one the SBOMs
+  # and notices beside it make. The installer's .sig, which no updater fetches,
+  # stays behind once latest.json is seen to carry it. SHA256SUMS is the jobs'
+  # checksums of the five, for the attestation, and is not published: GitHub
+  # shows each asset's digest.
+  # actions/attest with sbom-path is what actions/attest-sbom wrapped before it
+  # was deprecated; sbom.ps1 has already checked the SBOM is one it takes.
+  attest:
+    needs: [verify, sign, sbom]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # the Sigstore certificate for this run's identity
+      attestations: write # to keep the attestations with the repo
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/lib.ps1
+            /scripts/release-lib.ps1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: assets
+          path: ${{ runner.temp }}/signed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbom
+          path: ${{ runner.temp }}/sbom
+      - name: Put the assets together
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          SIGNED: ${{ needs.verify.outputs.signed }}
+          SIGNED_SUMS: ${{ needs.sign.outputs.sums }}
+          SBOM_SUMS: ${{ needs.sbom.outputs.sums }}
+        run: |
+          . ./scripts/lib.ps1
+          . ./scripts/release-lib.ps1
+          Join-ReleaseAssets -Version $env:VERSION -Out assets -SumsFile "$env:RUNNER_TEMP/SHA256SUMS" -Signed:($env:SIGNED -eq 'true') `
+            -SignedDir "$env:RUNNER_TEMP/signed" -SignedSums $env:SIGNED_SUMS `
+            -DocumentsDir "$env:RUNNER_TEMP/sbom" -DocumentsSums $env:SBOM_SUMS
+          Get-Content "$env:RUNNER_TEMP/SHA256SUMS"
+      # What publish has to find in the artifact.
+      - id: sums
+        shell: bash
+        working-directory: assets
+        run: |
+          delimiter="sums-$(openssl rand -hex 16)"
+          { echo "sums<<$delimiter"; sha256sum -- *; echo "$delimiter"; } >> "$GITHUB_OUTPUT"
+          sha256sum -- *
+      # Dry runs attest nothing: an attestation is a lasting public record of
+      # a build, and theirs are never published.
+      - if: needs.verify.outputs.publish == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/SHA256SUMS
+      - if: needs.verify.outputs.publish == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: assets/tonarius_${{ needs.verify.outputs.version }}_x64-setup.exe
+          sbom-path: ${{ runner.temp }}/sbom/tonarius-${{ needs.verify.outputs.version }}-cargo.cdx.json
+      - if: needs.verify.outputs.publish == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: assets/tonarius-${{ needs.verify.outputs.version }}-linux-x86_64
+          sbom-path: ${{ runner.temp }}/sbom/tonarius-${{ needs.verify.outputs.version }}-linux-x86_64-cargo.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ needs.verify.outputs.tag }}
+          path: assets/
+          if-no-files-found: error
+          retention-days: 14
+
+  # A draft, not a release: installed copies poll the latest published
+  # release's latest.json, so nothing reaches them until the maintainer has
+  # looked the draft over and published it. Its notes come from CHANGELOG.md
+  # (scripts/release-notes.ps1): the version's intro, the intros of every
+  # version newer than the latest published release as verify found it, and
+  # links to the full changes and to how the assets are verified.
+  publish:
+    needs: [verify, attest]
+    if: needs.verify.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      # For CHANGELOG.md and the scripts the notes are made with.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ needs.verify.outputs.tag }}
+          path: ${{ runner.temp }}/assets
+      - name: Check the assets against their checksums
+        env:
+          SUMS: ${{ needs.attest.outputs.sums }}
+        run: |
+          . ./scripts/lib.ps1
+          . ./scripts/release-lib.ps1
+          Assert-AssetChecksums "$env:RUNNER_TEMP/assets" $env:SUMS
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          PREVIOUS: ${{ needs.verify.outputs.previous }}
+        run: |
+          . ./scripts/lib.ps1
+          . ./scripts/release-lib.ps1
+          # Drafts show only to a token that can push, as this one can: a
+          # release of the tag, a draft left by an earlier run included, is
+          # deleted by hand or kept, never replaced here.
+          $existing = gh api --paginate "repos/$env:GH_REPO/releases" --jq '.[] | select(.tag_name == $ENV.TAG) | .html_url'
+          if ($LASTEXITCODE) { throw "listing the releases failed (exit $LASTEXITCODE)" }
+          if ($existing) { throw "$env:TAG already has a release: $existing" }
+          ./scripts/release-notes.ps1 -Previous $env:PREVIOUS -Out "$env:RUNNER_TEMP/notes.md"
+          $assets = (Get-ChildItem "$env:RUNNER_TEMP/assets" -File).FullName
+          # The run may have waited for days, or be a re-run: the tag is asked
+          # for again, last, as the draft goes under it.
+          Assert-GitHubTag $env:GH_REPO $env:TAG $env:GITHUB_SHA
+          gh release create $env:TAG @assets --draft --verify-tag --title "Tonarius $env:VERSION" --notes-file "$env:RUNNER_TEMP/notes.md"
+          if ($LASTEXITCODE) { throw "gh release create failed (exit $LASTEXITCODE)" }

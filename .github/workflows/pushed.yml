@@ -1,0 +1,49 @@
+# The commit messages and the private names of every push to a slice branch, or to
+# the quick/ branch that quick.ps1 -Push gives it.
+# ci.yml cancels a slice branch's run when a newer push comes, and a commit that
+# push drops (a force-push) stays readable on GitHub by its sha: so this check
+# has a workflow of its own, which nothing cancels. ci-wait.ps1, land-slice.ps1
+# and quick.ps1 read its runs of the whole branch. ci.yml's `scripts` job,
+# which the master ruleset asks for, checks the branch as it is.
+name: Pushed commits
+
+on:
+  push:
+    branches: ['slice/**', 'quick/**']
+
+permissions:
+  contents: read
+
+cache-mode: none
+
+jobs:
+  pushed-commits:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the branch's commits, and master to leave out
+      # Every commit master lacks, so those of this push among them.
+      - name: Commit messages follow the rules
+        shell: sh
+        run: sh scripts/check-commit-msg.sh --branch "$GITHUB_REF_NAME" --range "origin/master..$GITHUB_SHA"
+      # As in ci.yml: the names come from a secret, in no log, and only a fork's
+      # own CI and a push by Dependabot go without them. In a fork the addresses
+      # on the commits are its owner's affair.
+      - name: Nothing private in the pushed commits and the branch name
+        if: ${{ !cancelled() }} # lang-check: allow
+        shell: sh
+        env:
+          PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
+          NO_SECRETS: ${{ github.event.repository.fork || github.actor == 'dependabot[bot]' }}
+          FORK: ${{ github.event.repository.fork }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          need=--need-list
+          [ "$NO_SECRETS" != true ] || need=
+          failed=0
+          [ "$FORK" = true ] || sh scripts/check-address.sh --github "$GITHUB_REPOSITORY" --range "origin/master..$GITHUB_SHA" || failed=1
+          sh scripts/check-private.sh $need --name "$GITHUB_REF_NAME" --range "origin/master..$GITHUB_SHA" || failed=1
+          exit "$failed"

@@ -1,0 +1,279 @@
+# ADR-0030: A smaller Tonarius in a native GPUI window
+
+- **Status:** Accepted; its look amended by [ADR-0036](0036-gruvbox-aqua-look.md);
+  its account config editor decision superseded by
+  [ADR-0038](0038-edit-cli-account-settings-in-tonarius.md); and what its
+  2026-11-20 amendment says of a helper's mode and of answering its prompts
+  by [ADR-0046](0046-authority-is-one-bit.md); its cut of dragging chats and
+  panes undone by the 2026-12-26 amendment; and when its macOS build
+  is made and how it is shipped by
+  [ADR-0052](0052-windows-first-macos-experimental.md)
+- **Date:** 2026-11-19
+
+## Context
+
+A WebView window adds the memory of its renderer and of the WebView2 GPU
+process, and leaks are hard to keep out of it. Handoffs, account moves and lead
+rotation add much for little use. Two independent reviews weighed GPUI
+against Iced, egui, Slint, Makepad, Floem, Xilem, Dioxus/Blitz, a custom wgpu
+stack and per-platform native UIs; both put GPUI first, on a current pinned
+snapshot and conditional on an experiment. An audit of
+Codex against Claude Code in Tonarius, and a survey of what both CLIs now offer
+natively for helpers and for the library, found work Tonarius does by hand that
+the CLIs do themselves, and security bugs in how Tonarius reads Codex defaults.
+
+## Decision
+
+All of the following lands together.
+
+**Window.** The window moves from Tauri + WebView2 + React to GPUI
+(`gpui-pre` pinned exactly, with `gpui-component` of the same snapshot). No
+JS or TS stays in the repository. The core stays a separate process. Windows
+11 is the home platform; macOS is built and tested on GitHub's macOS runners
+only, shipped unsigned and marked experimental. Linux is not supported, but
+the crate keeps compiling on Linux for the Docker test runs. Screen readers
+are not supported (GPUI has no UI Automation). The terminal is our own,
+over `alacritty_terminal`; no code from Zed's GPL crates is copied. One
+monospace font (Cascadia Mono) for the whole window. The look is retro,
+high-contrast and static: no animation, no blinking.
+
+**Cut.**
+- Handoff entirely: automatic and manual, account moves, lead rotation,
+  their UI, `tonarius_session_handoff`. The CLIs' own compaction stays.
+- Worktree management: Tonarius creates, inspects and removes no worktree. The
+  `worktree` parameter of `tonarius_session_spawn` goes; a parent wanting
+  isolation makes the worktree itself and passes it as `folder`, and Tonarius
+  says so in the tool's description, `tonarius_guide_get` and the
+  tonarius-orchestrator skill. A chat's worktree box stays, only for folders in
+  git, as a flag passed to the CLI.
+- Tonarius's wait-guard hook, on both CLIs.
+- The activity sampler: CPU and I/O of processes, output freshness, the
+  two-hour leftover hold, screen parsing for status.
+- The account recommendations dialog and the recommendations window and
+  chip; Applied settings; the account config editor (files open in an
+  external editor); the library's "Needs a look" and its diffs; peek by Alt
+  and the mouse Back button; chat colors; Even out; drag and drop of chats
+  and panes; the F1 window; the Waiting marker; link handling in the
+  terminal (a link is text); the attachments store once the window is
+  native (dropped or pasted files are typed in as their paths, images go
+  through the CLI's own paste key).
+- The CLI known-good list, channels, pins and good/bad marks.
+- "Codex hooks without asking" (`--dangerously-bypass-hook-trust`) and the
+  check that recommends it.
+
+**Kept or simplified.**
+- Roles chat / lead / helper, Tonarius's MCP tools (less the handoff tool), the
+  library with its editor, role filters, folder overrides and Tonarius's own
+  system texts. The library is the source of truth: it overwrites what Tonarius
+  manages in an account and leaves foreign files alone.
+- Liveness is one record per session from the CLIs' own signals: a turn
+  running or waiting for an answer, a shell or cron running, unknown. Claude
+  Code: its hooks (status, `Stop` with `session_crons` and
+  `background_tasks`) and its `sessions/<pid>.json`. Codex: Tonarius's status
+  hooks (trusted one by one through `hooks.state`), its rollout, and the
+  shells in the session's own job. Unknown counts as active.
+- Power: keep awake while anything is active; "shut down when all is quiet"
+  fires only when no session is active for the whole quiet window, with a
+  cancellable countdown. Better not to shut down than to shut down wrongly.
+- Peek: a chat not on the board opens full screen over it; "To board" pins
+  it; Esc closes it. Boards are five, fixed. The session id copy stays.
+- CLI versions: always the newest, a floor raised only by a Tonarius release,
+  automatic rollback when a new version's first sessions fail.
+- Settings a CLI needs inside Tonarius are passed at every launch, never written
+  into an account: for Claude `tui: fullscreen` and `copyOnSelect: false`
+  through `--settings`, and `CLAUDE_CODE_NO_FLICKER=1`, which outranks the
+  CLI's own fullscreen auto-disable; for Codex its update check, its
+  notifications and copy-on-select through `-c`. Settings sync between
+  accounts stays.
+
+**Codex to parity.** In order: (A) security — unknown or unreadable
+approval and sandbox values mean `on-request` + `read-only`, `on-failure` is
+`on-request`, `untrusted` and granular tables are passed through `-c`;
+settings sync keeps each account's own `hooks.state`; connectors off holds
+for project and plugin MCP servers; the Windows sandbox's real guarantees
+are verified and documented. (B) status hooks for Codex chats, shells seen
+through code mode's results, a helper's usage-limit stop recognized. (C)
+Codex helpers and leads run on `codex app-server` (`turn/start`,
+`turn/steer`, `turn/interrupt`, approvals and questions routed to the
+caller, role text as `developerInstructions`). (D) the instruction size cap,
+notices into a chat holding a draft, resume bound to account and thread,
+per-account model catalogs, report reading, Authenticode check of the
+download.
+
+**Native CLI mechanisms for helpers and the library.** The CLIs' own
+interrupt (Claude's `interrupt` control request, Codex's `turn/interrupt`)
+instead of killing a turn, falling back to the kill; Claude helpers'
+permission prompts over `--permission-prompt-tool=stdio`; Claude folder
+skills through a per-session `--plugin-dir` holding only that session's
+skills (piloted first); Codex skills hidden by path, not by name; a helper's
+result and stderr tail logged on any failed exit.
+
+**Not in git.** Nothing assumes the folder is a git repository: worktree
+options appear only in one, and chats, helpers and leads are tested in a
+folder without git on both CLIs.
+
+**Fixes.** An update no longer lands the new window on a core of the old
+build that still counts a helper's leftover processes as a session:
+`stop_all_sessions` ends what helpers' turns left running, and panes wait
+for a core rather than fail while it is being replaced.
+
+## Consequences
+
+- The core loses most of handoff (about 15,000 lines of Rust with tests),
+  worktree management, the sampler and the power arming machinery; the
+  threat model drops the WebView boundary and is redone through
+  `tonarius-security-review`.
+
+- GPUI is pre-1.0: the snapshot is pinned, upgraded deliberately, and two
+  small patches are carried (runtime shader compilation for release builds
+  cross-compiled from Linux; frames on demand instead of a redraw at every
+  vsync).
+- Codex's `app-server` is experimental in 0.169: every new Codex version
+  runs the live suite against it.
+- ADRs 0020, 0022, 0023, 0024 and 0027 (handoff and account moves) are
+  superseded by this one; ADR-0019 (CLI channels and rollback) is
+  superseded in part (channels and marks).
+
+## Amendment, 2026-11-20: Tonarius is a runtime for the CLIs
+
+**What Tonarius is for.** Tonarius is a convenient runtime for Claude Code and
+Codex that imposes as little of its own as it can. What it adds are
+conveniences around the CLIs: the three roles (a person's chat, a lead, a
+helper) with Tonarius's MCP tools between them, and the library of skills and
+instructions. Anything that checks, judges or polices what the CLIs do is
+out of scope, unless it serves one of those conveniences.
+
+**What Tonarius answers for.** Its own surfaces only: the hub's token and who
+it admits to which tool, a session's reach over the sessions under it, its
+files and their ACLs, and the link between the window and the core. It
+guarantees nothing about the CLIs' own security: their permission modes,
+sandboxes and network are theirs, run as their settings and the flags a
+session asks for say.
+
+**Decision.**
+- The privilege ladder goes (`agents/privilege.rs`): Tonarius no longer ranks
+  the CLIs' modes or compares a helper's with its parent's, at a spawn, a
+  move, an answer or text that a CLI reads as a command. A helper runs in
+  the mode its parent names; named none, Tonarius passes none and the CLI's own
+  settings decide. A parent answers any prompt of its own helpers. The
+  setting that lifted the cap ("Allow helpers more permissions than their
+  parent chat", `helpersAboveCaller`) and the one that chose a helper's mode
+  when none was named (`helperMode`) go with it.
+- What stays is Tonarius's own admission: who may call which tool, the hub's
+  tokens, a session reaching only its own subtree (ADR-0025, ADR-0028), text
+  a CLI reads as a command going only into one's own helpers, no helper in
+  or above Tonarius's data folder.
+- Codex's approval and sandbox, where its config names none, are Codex's
+  own defaults, and Tonarius passes no flag for them; where Tonarius has to pick a
+  value it cannot read, it still takes `on-request` and `read-only`. A
+  permission profile of the user's own (`default_permissions`) is passed
+  through. `windows.sandbox="unelevated"` is still given where the account
+  names none: a usability fix (Codex refuses every command without one),
+  not a guarantee.
+
+**Consequences.** The threat model's scope says the CLIs' modes, sandboxes
+and network are theirs; what it measured of them stays as observations in
+`docs/cli-compatibility.md`. ADR-0007 is superseded by this amendment, as is
+what ADR-0015, ADR-0026 and ADR-0028 say of the cap.
+
+## Note, 2026-11-22: `copyOnSelect` is not passed
+
+The Decision's `copyOnSelect: false` through `--settings` is not passed.
+Claude Code (seen on 2.1.325) reads `copyOnSelect` only from its global
+config, `.claude.json`, not from `--settings` or any variable, and writing
+that file is not Tonarius's to do; so Tonarius leaves it as the account has it
+(`docs/cli-compatibility.md`, the line on `copyOnSelect`). `tui: fullscreen`
+and `CLAUDE_CODE_NO_FLICKER=1` are passed as the Decision says.
+
+## Amendment, 2026-11-23: copy-on-select, a setting of the person's
+
+The note of 2026-11-22 left Claude Code's copy-on-select as the account has
+it, which is on unless the person turned it off in the CLI: a selection in a
+Claude Code chat went to the clipboard, where Tonarius's terminal and Codex's
+chats copy only when asked.
+
+**Decision.** A narrow exception to "Tonarius writes no setting into an account
+for its own sake": a setting the person chose in Tonarius, on a key that no start
+can reach, is written into the account. Today that is one key, Claude Code's
+`copyOnSelect` in `.claude.json` (seen on 2.1.325 and 2.1.330: read from that
+file alone). Settings › Chats › Copy on select is Off (the default), On, or As
+the account has it (`copyOnSelect` in Tonarius's `settings.json`). Before a
+Claude Code chat's start, Off or On is written where the account's value
+differs, that key alone, through the same locked write as a trust mark
+(`claude/config.rs`); a missing file is not made, sign-ins and helpers are
+left alone, and a failed write is logged and the chat starts all the same.
+As the account has it writes nothing.
+
+**Consequences.** Tonarius writes into `.claude.json` at chat starts, not only
+when the person ticks a trust box, so the file's write path is one helper
+with the locks and the temp-file rename for both. A key the CLI could take
+from a start (a flag, a variable, `--settings`) is still passed, never
+written: should Claude Code ever read `copyOnSelect` from a start, the
+exception goes. The same choice covers Codex, which needs no write: its
+`tui.copy_on_select` goes with every chat as a `-c`, `"never"` for Off (as
+before), `"always"` for On, and none for As the account has it.
+
+## Amendment, 2026-12-24: a report's question is shown again
+
+The Decision cut the Waiting marker along with the activity sampler, whose
+status it overlaid. What it was for stayed: a chat that ends its turn with a
+question reads as idle, and nobody is told that it waits.
+
+**Decision.** A chat whose last finished message ends on a listed text
+(`AWAITING OPERATOR` and `QUESTIONS: N` unless the person changes the list, or
+turns it off) shows as waiting for its person, with one notification. It is
+read off the finished message that both CLIs write to their transcripts, once
+per message, and never off the screen, the output or the processes. It is kept
+beside the lifecycle record (ADR-0031), never in it: a chat at work with a
+question stays at work and wears a mark. It is for the eye alone: the PC's
+sleep and an armed "off when done" go by the record, for which the turn is
+over, as a question nobody is there to answer must not keep the PC on all
+night. Helpers are left out: their parents hear their questions
+(`agents-and-tools.md`).
+
+**Consequences.** Tonarius does not guess from wording: a report without a listed
+text on its last line reads as before. A chat whose reply format writes no
+such line needs one, or another text in the list.
+
+## Amendment, 2026-12-24: one theme file in the account, on Windows
+
+Claude Code's `auto` theme asks the terminal for its background. The ConPTY
+answers nothing, so on This PC under Windows a chat was dark in a light Tonarius, and
+stayed as it was when Tonarius's theme changed. Nothing passed at a start helps
+a running chat: the CLI follows only a custom theme's file, and reads those only
+in the account's folder (`docs/cli-compatibility.md`).
+
+**Decision.** A second narrow exception to "Tonarius writes no setting into an
+account for its own sake": one file of Tonarius's own, `themes/tonarius.json`, which
+names the CLI's own light or dark. Only on This PC under Windows, and only where
+the account's theme is `auto`, which asks for just this, or `custom:tonarius`, this
+file's own name: the CLI's `/theme` list opens on it in such a chat, and Enter
+there, meant to change nothing, writes the name into the account. No other value
+counts. The chat's `--settings` names the theme, so Tonarius changes no key of the
+account, and any other `/theme` pick of the person's goes before it. Never through a link, never over a file that is not Tonarius's
+(`claude/theme.rs`).
+
+**Consequences.** The file stays when the account's theme is no longer one of the
+two and when Tonarius is uninstalled: a running chat may be drawn by it. Then nobody
+names it but an account left at `custom:tonarius`, which keeps the light or dark the
+file last had. Should the ConPTY pass the query on, or the CLI take a change of
+theme another way, the exception goes. Codex has no such file and asks nothing
+while it runs: it keeps the colors it started with.
+
+## Amendment, 2026-12-26: chats and panes are dragged again
+
+The cut list took out drag and drop of chats and panes along with a dozen other
+things and gave no reason of its own for it. The pane menu's Move, Swap and Put
+stood in for it, but they start from a pane, not from the chat in the list, and
+so the drag was missed.
+
+**Decision.** A chat's row dragged onto a pane is seated there, and a pane's
+title bar dragged onto another pane swaps the two. The row's menu
+also gets a button for each pane of the board on screen, and one that adds a
+pane. All go by one rule (`WindowState::send`): a chat on the board swaps, one
+off it takes the pane. Only panes of the board on screen are offered, not other
+boards.
+
+**Consequences.** The window follows the mouse itself (`carry.rs`), not with
+GPUI's drag, so a CLI that asks for mouse motion hears nothing of it. The pane
+menu stays as it was. The rest of the cut list stands.

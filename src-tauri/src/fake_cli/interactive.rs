@@ -1,0 +1,530 @@
+use super::*;
+use crate::http::{Agent, Error, Timeouts};
+use serde_json::{json, Value};
+#[cfg(unix)]
+use std::io::BufRead;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+use toml_edit::{DocumentMut, Item};
+
+pub(super) fn composer(provider: Provider, draft: &str) -> String {
+    match provider {
+        Provider::Claude => format!("\x1b[?25h─\r\n❯ {draft}\r\n─\x1b[1A\r\x1b[{}C", 2 + draft.len()),
+        Provider::Codex => format!("\x1b[?25h› {draft}"),
+    }
+}
+
+pub(super) fn run(provider: Provider, account: &Path, cwd: &Path, args: &[String]) -> Result<()> {
+    let resume = match provider {
+        Provider::Claude => flag(args, "--resume").or_else(|| flag(args, "--session-id")).ok_or("Claude session ID was not supplied")?,
+        Provider::Codex => flag(args, "resume").unwrap_or_default(),
+    };
+    let id = if resume.is_empty() { uuid() } else { thread_id(resume)?.to_owned() };
+    let mut transcript = transcript::Transcript::open(provider, account, cwd, &id, true)?;
+    let pid = std::process::id();
+    let mut registry = (provider == Provider::Claude).then(|| transcript::Registry::open(account, cwd, &id, pid)).transpose()?;
+    let config = Config::load(provider, args)?;
+    let chat = std::env::var("TONARIUS_SESSION_ID")?;
+    term_setup()?;
+    let mut out = io::stdout().lock();
+    if provider == Provider::Codex {
+        write!(out, "\x1b]0;{id}\x07")?;
+    }
+    write!(out, "FAKE-CLI-SCROLL {chat}\r\n{}\r\n", provider.as_str())?;
+    write!(out, "{}", composer(provider, ""))?;
+    out.flush()?;
+    #[cfg(unix)]
+    let mut input = io::stdin().lock().lines();
+    #[cfg(unix)]
+    let mut next = || -> Result<Option<String>> { Ok(input.next().transpose()?) };
+    #[cfg(windows)]
+    let next = console_line;
+    #[cfg(target_os = "linux")]
+    let mut repaint_size = None;
+    loop {
+        #[cfg(target_os = "linux")]
+        if let Some(size) = &mut repaint_size {
+            wait_for_input_or_repaint(size, &mut out, provider, &chat)?;
+        }
+        let Some(line) = next()? else { break };
+        let line = line.trim();
+        if matches!(line, "exit" | "/exit" | "/quit") {
+            break;
+        }
+        if line == "exit-error" {
+            return Err("scripted unsuccessful exit".into());
+        }
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(registry) = &mut registry {
+            registry.status("busy")?;
+        }
+        let result = match line {
+            "acceptance-typing-stall" => {
+                write!(out, "\r\nFAKE-CLI-STALL-ARMED\r\n")?;
+                out.flush()?;
+                std::thread::sleep(Duration::from_secs(6));
+                "FAKE-CLI-STALL-RECOVERED".into()
+            }
+            "acceptance-diagnostics-delay" => {
+                std::thread::sleep(Duration::from_secs(6));
+                "FAKE-CLI-ECHO-DELAYED".into()
+            }
+            "core-markers" => {
+                no_core_markers()?;
+                CORE_MARKERS_KEPT.into()
+            }
+            #[cfg(target_os = "linux")]
+            "acceptance-tools-path" => {
+                environment_tools(cwd)?;
+                "FAKE-CLI-TOOLS-PATH".into()
+            }
+            #[cfg(target_os = "linux")]
+            "acceptance-project-hook" => project_hook(provider, args, cwd)?.into(),
+            #[cfg(target_os = "linux")]
+            "acceptance-library-proposal" => {
+                let url = config.mcp.as_deref().ok_or("missing Tonarius MCP config")?;
+                let token = std::env::var("TONARIUS_MCP_TOKEN")?;
+                mcp_for_chat(url, &token, &chat)?;
+                let key = "skills/acceptance-review";
+                let item = mcp_call(url, &token, "tonarius_library_get", json!({"key":key}))?;
+                let version = item["version"].as_str().ok_or("missing fixture Library version")?;
+                mcp_call(
+                    url,
+                    &token,
+                    "tonarius_library_propose",
+                    json!({"key":key,"action":"write","base":version,"why":"Environment acceptance fixture",
+                        "files":[{"path":"edited.txt","text":"guest MCP proposal"}]}),
+                )?;
+                "FAKE-CLI-LIBRARY-PROPOSED".into()
+            }
+            #[cfg(target_os = "linux")]
+            _ if line.trim_matches('\'').starts_with("/home/agent/.tonarius/attachments/")
+                || line.trim_matches('\'').starts_with("/home/agent/pasted/") =>
+            {
+                read_attachment(line, &chat)?
+            }
+            #[cfg(target_os = "linux")]
+            "acceptance-power" => {
+                // Leave the registry busy until the fixture has sampled
+                // the native power report. A second line ends the turn.
+                write!(out, "\r\nFAKE-CLI-POWER-BUSY\r\n")?;
+                out.flush()?;
+                if next()?.as_deref().map(str::trim) != Some("acceptance-done") {
+                    break;
+                }
+                "FAKE-CLI-POWER-IDLE".into()
+            }
+            #[cfg(target_os = "linux")]
+            "acceptance-repaint" => {
+                repaint_size = Some(dimensions()?);
+                "FAKE-CLI-REPAINT-ARMED".into()
+            }
+            _ if line
+                .strip_prefix("acceptance-")
+                .is_some_and(|nonce| nonce.len() == 24 && nonce.bytes().all(|b| b.is_ascii_hexdigit())) =>
+            {
+                format!("FAKE-CLI-ECHO {line}")
+            }
+            "size" => {
+                let (rows, cols) = dimensions()?;
+                format!("FAKE-CLI-SIZE {rows}x{cols}")
+            }
+            "mcp" => {
+                let token = std::env::var("TONARIUS_MCP_TOKEN")?;
+                mcp_for_chat(config.mcp.as_deref().ok_or("missing Tonarius MCP config")?, &token, &chat)?;
+                format!("FAKE-CLI-MCP {chat}")
+            }
+            "compose-fixture" | "compose-fixture-rejected" => {
+                let command = config.hook.as_deref().ok_or("missing Tonarius UserPromptSubmit hook")?;
+                let allow = hook(
+                    provider,
+                    command,
+                    &json!({"hook_event_name":"UserPromptSubmit","session_id":id,"cwd":cwd,"prompt":line}),
+                    line == "compose-fixture-rejected",
+                )?;
+                if allow {
+                    format!("FAKE-CLI-HOOK continue {line}")
+                } else {
+                    "FAKE-CLI-HOOK deny".into()
+                }
+            }
+            _ => ANSWER.to_string(),
+        };
+        transcript.turn(line, &result, None)?;
+        if let Some(registry) = &mut registry {
+            registry.status("idle")?;
+        }
+        write!(out, "\r\n\x1b[K{result}\r\n{}", composer(provider, ""))?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn read_attachment(input: &str, chat: &str) -> Result<String> {
+    use tonarius_window::guest_attachment as wire;
+    let path = Path::new(input.trim_matches('\''));
+    // The fake CLI is a child process with its own executable's data directory.
+    let data = crate::paths::data_dir();
+    let (relative, short) = if let Ok(relative) = path.strip_prefix(wire::PASTED_ROOT) {
+        (relative, true)
+    } else {
+        (path.strip_prefix(data.join("attachments").join(chat))?, false)
+    };
+    let parts: Vec<_> = relative.components().map(|p| p.as_os_str().to_str().unwrap_or_default()).collect();
+    let [ticket, name] = parts.as_slice() else { return Err("invalid acceptance attachment path".into()) };
+    let valid = if short { wire::valid_short_id(ticket) && wire::short_name(name) == *name } else { wire::valid_ticket(ticket) };
+    if !valid {
+        return Err("invalid acceptance attachment ticket".into());
+    }
+    let bytes = read_plain(path, 1024)?;
+    match *name {
+        "image.png" | "1-image.png" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Ok("FAKE-CLI-ATTACHMENT-PNG".into()),
+        "acceptance-file.txt" | "1-acceptance-file.txt" if bytes == b"environment acceptance attachment" => {
+            Ok("FAKE-CLI-ATTACHMENT-FILE".into())
+        }
+        _ => Err("unexpected acceptance attachment contents".into()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn project_hook(provider: Provider, args: &[String], cwd: &Path) -> Result<&'static str> {
+    if provider != Provider::Codex || !cwd.ends_with("projects/acceptance-folder") {
+        return Err("wrong caller for the Codex project-hook fixture".into());
+    }
+    let key = format!("{}:user_prompt_submit:0:0", cwd.join(".codex/hooks.json").display());
+    let granted = args.windows(2).filter(|pair| pair[0] == "-c").filter_map(|pair| pair[1].strip_prefix("hooks.state=")).any(|state| {
+        let Ok(doc) = format!("v={state}").parse::<DocumentMut>() else { return false };
+        doc["v"].as_inline_table().is_some_and(|table| {
+            table.iter().filter(|(key, _)| key.contains("/.codex/")).count() == 1
+                && table
+                    .get(&key)
+                    .and_then(|item| item.as_inline_table())
+                    .and_then(|entry| entry.get("trusted_hash"))
+                    .and_then(|hash| hash.as_str())
+                    == Some("sha256:a65634e08659b370a49a92c9fb9c2e0503da58ba9f557686c792ea1aaa5ac5e6")
+        })
+    });
+    if !granted {
+        return Err("fake Codex did not receive the individual project hook grant".into());
+    }
+    Ok("FAKE-CLI-PROJECT-HOOK")
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn environment_tools(cwd: &Path) -> Result<()> {
+    let fixture = include_str!("../../../scripts/env-image-tools.test.sh");
+    for mode in ["-c", "-lc"] {
+        let output = Command::new("/bin/bash").current_dir(cwd).args([mode, fixture, "tools-test", "path"]).arg(cwd).output()?;
+        if !output.status.success() {
+            return Err(format!("environment tool PATH failed (bash {mode}): {}", String::from_utf8_lossy(&output.stderr)).into());
+        }
+    }
+    Ok(())
+}
+
+/// A fake opts in to repainting its composer on real PTY resizes. Keep all
+/// stdout writes on its input loop so a repaint cannot split another escape.
+#[cfg(target_os = "linux")]
+fn wait_for_input_or_repaint(last: &mut (u16, u16), out: &mut impl Write, provider: Provider, chat: &str) -> io::Result<()> {
+    loop {
+        let size = dimensions()?;
+        if size != *last {
+            *last = size;
+            write!(out, "\r\nFAKE-CLI-REPAINT {chat}\r\n{}", composer(provider, ""))?;
+            out.flush()?;
+        }
+        let mut input = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+        // SAFETY: the single descriptor belongs to this loop and lives through poll.
+        match unsafe { libc::poll(&mut input, 1, 15) } {
+            n if n > 0 => return Ok(()),
+            0 => {}
+            _ => {
+                let e = io::Error::last_os_error();
+                if e.kind() != io::ErrorKind::Interrupted {
+                    return Err(e);
+                }
+            }
+        }
+    }
+}
+
+pub(super) const CORE_MARKERS_KEPT: &str = "FAKE-CLI-CORE-MARKERS none";
+
+/// What tells a core that it runs in an environment is the core's alone: a CLI
+/// it starts, and what that runs, are to have none of it.
+pub(super) fn no_core_markers() -> Result<()> {
+    for marker in [crate::environments::GUEST_ENV, crate::environments::GUEST_VOLUME, crate::environments::PROXY_MARKER] {
+        if std::env::var_os(marker).is_some() {
+            return Err("a provider inherited a core-only startup marker".into());
+        }
+    }
+    Ok(())
+}
+
+struct Config {
+    hook: Option<String>,
+    mcp: Option<String>,
+}
+
+impl Config {
+    fn load(provider: Provider, args: &[String]) -> Result<Self> {
+        match provider {
+            Provider::Claude => {
+                let settings: Value = flag(args, "--settings")
+                    .map(|value| {
+                        if value.starts_with('{') {
+                            Ok(value.as_bytes().to_vec())
+                        } else {
+                            fs::read(value).map_err(|_| "cannot read Claude launch settings")
+                        }
+                    })
+                    .transpose()?
+                    .map(|bytes| serde_json::from_slice(&bytes))
+                    .transpose()?
+                    .unwrap_or_default();
+                let cfg: Value = flag(args, "--mcp-config")
+                    .map(|file| fs::read(file).map_err(|_| "cannot read Claude launch MCP config"))
+                    .transpose()?
+                    .map(|bytes| serde_json::from_slice(&bytes))
+                    .transpose()?
+                    .unwrap_or_default();
+                let server = &cfg["mcpServers"]["tonarius"];
+                let mcp = (server["headers"]["Authorization"] == "Bearer ${TONARIUS_MCP_TOKEN}")
+                    .then(|| server["url"].as_str().map(|url| url.replace("?job=${CLAUDE_JOB_DIR:-}", "")))
+                    .flatten();
+                let hook = settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"].as_str().map(str::to_owned);
+                Ok(Self { hook, mcp })
+            }
+            Provider::Codex => {
+                let mut hook = None;
+                let mut mcp = None;
+                let mut bearer = false;
+                for arg in args.windows(2).filter(|a| a[0] == "-c").map(|a| &a[1]) {
+                    let Some((key, value)) = arg.split_once('=') else { continue };
+                    if !matches!(key, "hooks.UserPromptSubmit" | "mcp_servers.tonarius.url" | "mcp_servers.tonarius.bearer_token_env_var") {
+                        continue;
+                    }
+                    let doc = format!("v={value}").parse::<DocumentMut>().map_err(|_| "invalid Codex launch config")?;
+                    match key {
+                        "hooks.UserPromptSubmit" => {
+                            hook = doc
+                                .get("v")
+                                .and_then(Item::as_array)
+                                .and_then(|a| a.get(0))
+                                .and_then(|v| v.as_inline_table())
+                                .and_then(|t| t.get("hooks"))
+                                .and_then(|v| v.as_array())
+                                .and_then(|a| a.get(0))
+                                .and_then(|v| v.as_inline_table())
+                                .and_then(|t| t.get("command"))
+                                .and_then(|v| v.as_str())
+                                .map(str::to_owned);
+                        }
+                        "mcp_servers.tonarius.url" => mcp = doc["v"].as_str().map(str::to_owned),
+                        _ => bearer = doc["v"].as_str() == Some("TONARIUS_MCP_TOKEN"),
+                    }
+                }
+                Ok(Self { hook, mcp: mcp.filter(|_| bearer) })
+            }
+        }
+    }
+}
+
+fn loopback(url: &str, path: impl FnOnce(&str) -> bool) -> bool {
+    let Some((port, tail)) = url.strip_prefix("http://127.0.0.1:").and_then(|s| s.split_once('/')) else { return false };
+    !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|p| p != 0) && path(tail)
+}
+
+pub(super) fn mcp_list(url: &str, bearer: &str, chat: &str) -> Result<Value> {
+    mcp_call(url, bearer, "tonarius_session_list", json!({"ids":[chat],"scope":"mine"}))
+}
+
+fn mcp_call(url: &str, bearer: &str, tool: &str, arguments: Value) -> Result<Value> {
+    let req = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":arguments}});
+    if !loopback(url, |p| p == "mcp") {
+        return Err("fake MCP requires the loopback hub".into());
+    }
+    let timeout = Duration::from_secs(5);
+    let agent = Agent::new(Timeouts { connect: timeout, read: timeout, total: Some(timeout) })?;
+    let result: Value = match agent.post(url).header("Authorization", &format!("Bearer {bearer}")).json(&req).call() {
+        Ok(r) => r.json().map_err(|_| "invalid Tonarius MCP response")?,
+        Err(Error::Status(code, _, _)) => return Err(format!("Tonarius MCP HTTP {code}").into()),
+        Err(_) => return Err("cannot reach Tonarius MCP".into()),
+    };
+    if result["id"] != 1 || result["result"]["isError"] == true {
+        return Err(format!("Tonarius MCP refused {tool}").into());
+    }
+    let body = result["result"]["content"][0]["text"].as_str().ok_or("missing Tonarius MCP result")?;
+    serde_json::from_str(body).map_err(|_| "invalid Tonarius MCP tool result".into())
+}
+
+pub(super) const MCP_WRONG_CALLER: &str = "Tonarius MCP authenticated a different session";
+
+pub(super) fn mcp_for_chat(url: &str, bearer: &str, chat: &str) -> Result<()> {
+    let result = mcp_list(url, bearer, chat)?;
+    if result["me"] != chat {
+        return Err(MCP_WRONG_CALLER.into());
+    }
+    if !result["sessions"].as_array().is_some_and(|rows| rows.iter().any(|row| row["id"] == chat)) {
+        return Err("Tonarius MCP did not list this session".into());
+    }
+    Ok(())
+}
+
+fn hook(provider: Provider, configured: &str, input: &Value, reject: bool) -> Result<bool> {
+    let mut url = std::env::var("TONARIUS_HOOK_URL")?;
+    let chat = std::env::var("TONARIUS_SESSION_ID")?;
+    if !loopback(&url, |p| {
+        p.strip_prefix("hook/")
+            .and_then(|s| s.split_once('/'))
+            .is_some_and(|(id, key)| id == chat && key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+    }) {
+        return Err("fake hook requires this session's loopback hook URL".into());
+    }
+    // This fake executes only Tonarius's status hook, not commands supplied by the
+    // account or project. The CLI's own permission semantics are not modeled.
+    let curl = crate::pty::codex_hook_curl().ok_or("Tonarius's hook curl is unavailable")?;
+    let expected = match provider {
+        Provider::Claude => crate::claude::launch::hook_command(&curl),
+        Provider::Codex => crate::codex::hooks::command(&curl, cfg!(windows)),
+    };
+    if configured != expected {
+        return Err("fake CLI will only run Tonarius's generated status hook".into());
+    }
+    if reject {
+        // Change just the secret, leaving the intended chat and event intact.
+        let last = url.pop().ok_or("empty fake hook URL")?;
+        url.push(if last == '0' { '1' } else { '0' });
+    }
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new(Path::new(&curl).with_file_name("cmd.exe"));
+        // Translate the generated success convention for this shell.
+        let command = configured.strip_suffix("; exit 0").map_or_else(|| configured.to_owned(), |body| format!("{body} & exit /b 0"));
+        cmd.args(["/d", "/s", "/c"]).raw_arg(format!("\"{command}\"")).creation_flags(0x0800_0000);
+        cmd
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", configured]);
+        cmd
+    };
+    let mut child = cmd.env("TONARIUS_HOOK_URL", url).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let sent =
+        child.stdin.take().ok_or("no hook input").and_then(|mut pipe| json_line(&mut pipe, input).map_err(|_| "cannot send hook input"));
+    let result = child.wait_with_output()?;
+    sent?;
+    hook_decision(provider, result.status.code(), &result.stdout)
+}
+
+/// This is only the CLI decision. A quiet successful status-hook command
+/// does not prove delivery, especially when its curl discards the response.
+pub(super) fn hook_decision(provider: Provider, status: Option<i32>, stdout: &[u8]) -> Result<bool> {
+    if provider == Provider::Codex && status == Some(2) {
+        return Ok(false);
+    }
+    if status != Some(0) {
+        return Err("fake hook command failed before giving a decision".into());
+    }
+    if stdout.is_empty() {
+        return Ok(true);
+    }
+    let response: Value = serde_json::from_slice(stdout).map_err(|_| "invalid fake hook response")?;
+    Ok(response["continue"] != false && response["decision"] != "block" && response["hookSpecificOutput"]["permissionDecision"] != "deny")
+}
+
+#[cfg(unix)]
+fn term_setup() -> io::Result<()> {
+    // SAFETY: the initialized termios belongs to stdin, the slave PTY.
+    unsafe {
+        let mut mode = std::mem::zeroed::<libc::termios>();
+        if libc::tcgetattr(0, &mut mode) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        mode.c_lflag &= !libc::ECHO;
+        mode.c_oflag &= !libc::ONLCR;
+        if libc::tcsetattr(0, libc::TCSANOW, &mode) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn dimensions() -> io::Result<(u16, u16)> {
+    // SAFETY: ioctl fills the winsize passed by pointer.
+    unsafe {
+        let mut size = std::mem::zeroed::<libc::winsize>();
+        if libc::ioctl(0, libc::TIOCGWINSZ, &mut size) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((size.ws_row, size.ws_col))
+    }
+}
+
+#[cfg(windows)]
+fn term_setup() -> Result<()> {
+    use windows::Win32::System::Console::*;
+    // SAFETY: modes and handles are those of this process's ConPTY.
+    unsafe {
+        let input = GetStdHandle(STD_INPUT_HANDLE)?;
+        let mut mode = CONSOLE_MODE::default();
+        GetConsoleMode(input, &mut mode)?;
+        SetConsoleMode(input, mode & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT))?;
+        let output = GetStdHandle(STD_OUTPUT_HANDLE)?;
+        GetConsoleMode(output, &mut mode)?;
+        SetConsoleMode(output, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn console_line() -> Result<Option<String>> {
+    use windows::Win32::System::Console::*;
+    // Codex input arrives as Win32 key events, even for characters with no
+    // virtual key on the host's layout. ConPTY gives Claude key events too.
+    let mut text = Vec::<u16>::new();
+    // SAFETY: this process's console input is its PTY. The tagged union is
+    // read only for records reported as key events.
+    unsafe {
+        let input = GetStdHandle(STD_INPUT_HANDLE)?;
+        loop {
+            let mut record = INPUT_RECORD::default();
+            let mut count = 0;
+            ReadConsoleInputW(input, std::slice::from_mut(&mut record), &mut count)?;
+            if count == 0 {
+                return Ok(None);
+            }
+            if record.EventType != KEY_EVENT as u16 {
+                continue;
+            }
+            let key = record.Event.KeyEvent;
+            if !key.bKeyDown.as_bool() {
+                continue;
+            }
+            match key.uChar.UnicodeChar {
+                0 => {}
+                8 => {
+                    text.pop();
+                }
+                13 => return Ok(Some(String::from_utf16_lossy(&text))),
+                26 => return Ok(None),
+                c => text.push(c),
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn dimensions() -> Result<(u16, u16)> {
+    use windows::Win32::System::Console::*;
+    let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+    // SAFETY: the handle is this PTY's stdout and info is writable.
+    unsafe { GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE)?, &mut info)? };
+    Ok(((info.srWindow.Bottom - info.srWindow.Top + 1) as u16, (info.srWindow.Right - info.srWindow.Left + 1) as u16))
+}

@@ -1,0 +1,266 @@
+# The gate (scripts/gate.ps1), grouped by platform, plus the Windows unit tests,
+# which are cross-built on Linux and run on a Windows runner. Every job runs the
+# same scripts and Docker images as a local check, on the toolchains pinned in
+# the repo (src-tauri/rust-toolchain.toml and docker/).
+name: CI
+
+# Branch pushes give feedback without opening a PR; master and pull requests
+# are the gate. A PR and its branch push may both run, each in its own group.
+# quick/** holds the commits of quick runs (scripts/quick.ps1 -Push), which are
+# no gate and start none.
+on:
+  push:
+    branches: ['**', '!quick/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The gate builds everything from nothing: it reads and writes no cache.
+cache-mode: none
+
+# A newer push to a pull request or to a slice branch makes its running checks
+# moot; everywhere else (master, iteration/**, release/**, any other branch)
+# every commit keeps its own run. ci-wait.ps1 takes a run stopped so as
+# replaced by the newer one. What a slice branch's push carried in its commits
+# is checked beside this by pushed.yml, which nothing stops.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || (startsWith(github.ref, 'refs/heads/slice/') && github.ref) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/slice/') }}
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      installer: ${{ steps.installer.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # commit messages and changelog fragments need origin/master and history
+      # Only the commits this push or PR brings: a PR from its base, a push from its old tip, a new
+      # branch from master. Off master, what master already holds is left out
+      # too: a branch that merged master in, or was force-pushed over its own
+      # merge, has master's commits in its before..after. A slice branch is
+      # taken from master every time: a newer push stops the run of the one
+      # before, whose commits this one then has to cover. An old tip the clone
+      # lacks (a force-push) is fetched; one that is gone fails the run, since
+      # a range from the new tip itself would check nothing and pass. A run by
+      # hand has no old tip and takes what master does not hold. The push that
+      # makes master brings all there is, its first commit included.
+      - name: The commits this run brings
+        id: range
+        shell: sh
+        env:
+          BEFORE: ${{ github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ -n "$BASE" ]; then
+            from=$BASE
+          elif [ -z "$BEFORE" ] || [ "${GITHUB_REF#refs/heads/slice/}" != "$GITHUB_REF" ]; then
+            from=origin/master
+          elif [ "$BEFORE" = 0000000000000000000000000000000000000000 ]; then
+            if [ "$GITHUB_REF" = refs/heads/master ]; then
+              echo "revs=$HEAD" >>"$GITHUB_OUTPUT"
+              exit 0
+            fi
+            from=origin/master
+          else
+            from=$BEFORE
+          fi
+          git cat-file -e "$from^{commit}" 2>/dev/null || git fetch -q origin "$from" 2>/dev/null || true
+          if ! git cat-file -e "$from^{commit}" 2>/dev/null; then
+            echo "the range's start $from is not in this clone (a force-push?), so the pushed commits cannot be told from history; check the range by hand (sh scripts/check-commit-msg.sh --branch BRANCH --range A..B, and sh scripts/check-private.sh --range A..B) rather than let this run check nothing" >&2
+            exit 1
+          fi
+          not=
+          [ "$GITHUB_REF" = refs/heads/master ] || not=^origin/master
+          echo "revs=$from..$HEAD $not" >>"$GITHUB_OUTPUT"
+      # The whole branch against master, not the last push alone, whose
+      # predecessors' runs a newer push may have stopped; on master, what the
+      # push brought. Where that cannot be told, the cases run.
+      - name: Whether the branch changes the installer
+        id: installer
+        shell: sh
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/master ]; then base=$BEFORE
+          else base=$(git merge-base origin/master "$GITHUB_SHA") || base=; fi
+          changed=true
+          if [ -n "$base" ] && git diff --quiet "$base" "$GITHUB_SHA" -- \
+            src-tauri/windows \
+            scripts/build-windows.ps1 \
+            scripts/installer-cases.ps1 \
+            docker/windows-build.Dockerfile \
+            .github/workflows/installer.yml
+          then changed=false; fi
+          echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
+      - run: ./scripts/gate.ps1 -Group scripts
+      # The head branch sets the form rule. For a PR, use its source branch
+      # because github.ref_name names the synthetic merge ref. A fork's goes by
+      # OWNER:BRANCH, as its master is none of this repository's.
+      - name: Commit messages follow the rules
+        shell: sh
+        env:
+          REVS: ${{ steps.range.outputs.revs }}
+          BRANCH: ${{ github.event.pull_request.head.repo.full_name != github.repository && github.event.pull_request.head.label || github.head_ref || github.ref_name }}
+        run: sh scripts/check-commit-msg.sh --branch "$BRANCH" --range $REVS
+      # A pull request's commits are checked in pr.yml, with its title and body.
+      # The names come from a secret, in no log: the check names places alone.
+      # Without it the run fails, except where GitHub gives none (a fork's own CI,
+      # a push by Dependabot): there the general patterns run, and it says so.
+      # A run by hand, which on master brings no commits, looks at every file.
+      # The addresses on the commits are checked beside it, on master too: GitHub
+      # writes the merging account's into a squash. What a merge brought there may
+      # be a contributor's own, of no account; what is on the first-parent line may
+      # not, and the push that makes master has nothing else.
+      - name: Nothing private in the pushed commits and the branch name
+        if: ${{ !cancelled() && steps.range.outcome == 'success' && github.event_name != 'pull_request' }} # lang-check: allow
+        shell: sh
+        env:
+          REVS: ${{ steps.range.outputs.revs }}
+          PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
+          NO_SECRETS: ${{ github.event.repository.fork || github.actor == 'dependabot[bot]' }}
+          FORK: ${{ github.event.repository.fork }}
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          need=--need-list
+          [ "$NO_SECRETS" != true ] || need=
+          merged=
+          if [ "$GITHUB_REF" = refs/heads/master ] && [ -n "${BEFORE##00000000*}" ]; then merged=--merged; fi
+          failed=0
+          [ "$FORK" = true ] || sh scripts/check-address.sh --github "$GITHUB_REPOSITORY" $merged --range $REVS || failed=1
+          sh scripts/check-private.sh $need --name "$GITHUB_REF_NAME" --range $REVS || failed=1
+          [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || sh scripts/check-private.sh $need --tree || failed=1
+          [ "$failed" -eq 0 ] || echo "To see a name found, in a clone with your list: git fetch && sh scripts/check-private.sh --range $REVS" >&2
+          exit "$failed"
+
+  # The setup and the uninstaller run for real, where the branch changes them.
+  # Once for a commit: its push asks for it, not its pull request, but for one
+  # from a fork, whose pushes run nothing here.
+  installer:
+    needs: scripts
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) && needs.scripts.outputs.installer == 'true' }}
+    uses: ./.github/workflows/installer.yml
+
+  # The Linux image (docker/linux-check.Dockerfile) rather than a setup action:
+  # one definition of the toolchain and the system libraries for the local gate
+  # and for CI, so a failure here reproduces with the same command at home.
+  rust-linux:
+    runs-on: ubuntu-24.04
+    # About 20 minutes, half of them compiling the tests, whose dependencies are
+    # optimized. A slow runner takes much longer.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./scripts/gate.ps1 -Group rust
+
+  # Clippy over the Windows-only code and a release-flavor compile check, beside
+  # the build of the Windows tests rather than ahead of it.
+  windows-lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./scripts/gate.ps1 -Group windows,release
+
+  # The unit tests built as Windows executables (scripts/windows-tests.ps1).
+  # Then the third-party notices the installer and the release carry, made as
+  # the release makes them: on a Linux host, as a user that is not root, which
+  # reads what root's containers hand back, as Docker on Windows never shows.
+  windows-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner a private repository gets has half the memory of a public
+      # one's, too little to link the tests with the release's profile: there
+      # they are built with the quick one.
+      - run: ./scripts/windows-tests.ps1 -Build -Quick:($env:PRIVATE -eq 'true')
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+      - run: ./scripts/third-party-notices.ps1 -Out "$env:RUNNER_TEMP/THIRD-PARTY-NOTICES.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-tests
+          path: test-build/windows-tests/
+          if-no-files-found: error
+          retention-days: 3
+
+  # The test executable of the fake CLI smoke (scripts/fake-cli-tests.ps1),
+  # built here, where Docker runs Linux, and run by windows-tests. A job of its
+  # own, beside windows-build: its link would add to the longest path. On Linux
+  # rust-linux runs the smoke itself (src-tauri/tests/fake_cli.rs).
+  fake-cli-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./scripts/fake-cli-tests.ps1 -Platform Windows -Build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fake-cli-windows
+          path: test-build/fake-cli-windows/tonarius.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  # The master ruleset asks for this job and not for windows-lint or
+  # fake-cli-build, and counts a skipped job as passed: so it runs whatever they
+  # ended in, and fails in its last step for one that did not succeed.
+  windows-tests:
+    needs: [windows-build, windows-lint, fake-cli-build]
+    if: ${{ !cancelled() && needs.windows-build.result == 'success' }} # lang-check: allow
+    runs-on: windows-2025
+    # Room for a hung test to be stopped and named (windows-tests.ps1 -HangSeconds).
+    timeout-minutes: 30
+    steps:
+      # For the script alone: the executables run from a folder of their own.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-tests
+          path: ${{ runner.temp }}/windows-tests
+      - run: ./scripts/windows-tests.ps1 -Run -Dir "$env:RUNNER_TEMP/windows-tests"
+      # Its Windows half: the scripts job runs the rest on Linux.
+      - run: ./scripts/environment-cleanup.test.ps1
+      - run: ./scripts/lib.test.ps1
+      # The runner workspace and runner.temp can be on the ReFS work drive.
+      - run: ./scripts/repair-windows-data.test.ps1 -TestBuild "$env:SystemDrive\test-build"
+      # The fake CLI smoke, whether or not the steps before it passed.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && needs.fake-cli-build.result == 'success' }} # lang-check: allow
+        with:
+          name: fake-cli-windows
+          path: ${{ runner.temp }}/fake-cli-windows
+      - name: The fake CLI smoke
+        if: ${{ !cancelled() && needs.fake-cli-build.result == 'success' }} # lang-check: allow
+        run: ./scripts/fake-cli-tests.ps1 -Platform Windows -Run -Dir "$env:RUNNER_TEMP/fake-cli-windows"
+      - name: The Windows lint and release check passed
+        if: ${{ !cancelled() && needs.windows-lint.result != 'success' }} # lang-check: allow
+        run: |
+          Write-Host "windows-lint ended in ${{ needs.windows-lint.result }}: see that job"
+          exit 1
+      - name: The fake CLI smoke was built
+        if: ${{ !cancelled() && needs.fake-cli-build.result != 'success' }} # lang-check: allow
+        run: |
+          Write-Host "fake-cli-build ended in ${{ needs.fake-cli-build.result }}: see that job"
+          exit 1

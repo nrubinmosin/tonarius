@@ -1,0 +1,262 @@
+# A narrow run of the repo's own scripts on GitHub's runners, so that nobody
+# builds on their PC while editing: the tests asked for, a type check, clippy,
+# the window's pictures or the test build's exe. scripts/quick.ps1 starts it and
+# brings back what it made; scripts/quick-lib.ps1 has the words it takes and
+# what each job calls. It is no gate: ci.yml is.
+#
+# Caches (docs/development.md, "Quick runs"): dependencies alone, never the
+# repo's own crates. A run reads what its own ref and master saved, so a push
+# to master fills what is missing there for every branch. ci.yml, release.yml
+# and env-image.yml turn caches off.
+name: Quick
+
+run-name: ${{ inputs.what && format('quick {0} [{1}]', inputs.what, inputs.id) || '' }}
+
+# GitHub documents workflow_dispatch for a workflow of the default branch; one
+# it already has a run of it takes on any branch that carries the file.
+
+on:
+  workflow_dispatch:
+    inputs:
+      what:
+        description: What to run
+        type: choice
+        required: true
+        options: [windows-tests, linux-tests, windows-check, lint, shots, test-build, live-tests]
+      filter:
+        description: Test name fragments, comma-separated (tests)
+      package:
+        description: Crates, comma-separated (tests and check)
+      scenes:
+        description: Scene name fragments, comma-separated (shots)
+      repeat:
+        description: Times to run the built tests, 1 to 20
+        default: '1'
+      id:
+        description: What quick.ps1 finds its run by
+  # Fills master's caches, which every branch reads.
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  # Everything a Linux runner can do: the builds, the type check and the Linux
+  # tests. On master, one for each cache there is to fill.
+  build:
+    name: build (${{ matrix.what }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        what: ${{ fromJSON(github.ref == 'refs/heads/master' && github.event_name == 'push' && '["windows-tests","linux-tests","lint","shots","windows-check","test-build"]' || '["asked"]') }}
+    outputs:
+      what: ${{ steps.words.outputs.what }}
+      filter: ${{ steps.words.outputs.filter }}
+      package: ${{ steps.words.outputs.package }}
+      scenes: ${{ steps.words.outputs.scenes }}
+      repeat: ${{ steps.words.outputs.repeat }}
+      staged: ${{ steps.staged.outputs.staged }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The inputs come through the environment, never as text of a script, and
+      # are checked before anything takes them.
+      - name: What to run
+        id: words
+        env:
+          MATRIX: ${{ matrix.what }}
+          WHAT: ${{ inputs.what }}
+          FILTER: ${{ inputs.filter }}
+          PACKAGE: ${{ inputs.package }}
+          SCENES: ${{ inputs.scenes }}
+          REPEAT: ${{ inputs.repeat }}
+          DEPENDENCIES: ${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml', 'src-tauri/rust-toolchain.toml', 'docker/*.Dockerfile') }}
+        run: |
+          . ./scripts/quick-lib.ps1
+          $warm = $env:MATRIX -ne 'asked'
+          $words = if ($warm) { Get-QuickWords $env:MATRIX }
+          else { Get-QuickWords $env:WHAT $env:FILTER $env:PACKAGE $env:SCENES $env:REPEAT }
+          # The live tests are Windows tests, and build on their dependencies.
+          $kind = $words.what -replace '^live-tests$', 'windows-tests'
+          $key = "quick-$kind-$env:DEPENDENCIES"
+          $packages = if ($words.what -eq 'live-tests') { 'tonarius' } elseif ($words.package) { $words.package -replace ',', '+' } else { 'all' }
+          @(
+            $words.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }
+            "warm=$("$warm".ToLowerInvariant())"
+            "key=$key-$packages"
+            "full-key=$key-all"
+            "kind=$kind"
+          ) | Add-Content $env:GITHUB_OUTPUT
+      # The scripts' named volumes, each a folder a cache can take.
+      - name: Folders for the caches
+        shell: bash
+        env:
+          WHAT: ${{ steps.words.outputs.what }}
+        run: |
+          linux='tonarius-linux-target:target tonarius-linux-cargo-registry:registry'
+          windows='tonarius-xwin-cache:xwin tonarius-cargo-registry:win-registry'
+          case "$WHAT" in
+            linux-tests) volumes="$linux" ;;
+            lint) volumes="$linux $windows" ;;
+            *) volumes="$windows" ;;
+          esac
+          for pair in $volumes; do
+            dir="$RUNNER_TEMP/quick-cache/${pair#*:}"
+            mkdir -p "$dir"
+            docker volume create --driver local --opt type=none --opt o=bind --opt device="$dir" "${pair%:*}"
+          done
+          mkdir -p test-build/target
+      # Filling master's caches, an exact one already there ends the job, and a
+      # missing one is built from nothing, so that old versions do not pile up.
+      - name: The dependencies cached
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/quick-cache
+            test-build/target
+          key: ${{ steps.words.outputs.key }}
+          restore-keys: |
+            ${{ steps.words.outputs.warm != 'true' && steps.words.outputs.full-key || '' }}
+            ${{ steps.words.outputs.warm != 'true' && format('quick-{0}-', steps.words.outputs.kind) || '' }}
+          lookup-only: ${{ steps.words.outputs.warm }}
+      # The repo's own crates, which every run builds, keep line numbers for
+      # backtraces and no more debug information than that: they link sooner.
+      - name: Build
+        id: build
+        if: ${{ steps.words.outputs.warm != 'true' || steps.cache.outputs.cache-hit != 'true' }}
+        env:
+          CARGO_PROFILE_TEST_DEBUG: line-tables-only
+          WHAT: ${{ steps.words.outputs.what }}
+          FILTER: ${{ steps.words.outputs.filter }}
+          PACKAGE: ${{ steps.words.outputs.package }}
+          SCENES: ${{ steps.words.outputs.scenes }}
+          REPEAT: ${{ steps.words.outputs.repeat }}
+        run: |
+          . ./scripts/quick-lib.ps1
+          $step = Get-QuickStep (Get-QuickWords $env:WHAT $env:FILTER $env:PACKAGE $env:SCENES $env:REPEAT) build
+          $log = 'test-build/quick-out/build.log'
+          Invoke-QuickStep $step $log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.words.outputs.warm == 'false' && steps.build.outcome != 'skipped' }} # lang-check: allow
+        with:
+          name: log-build-${{ steps.words.outputs.what }}
+          path: test-build/quick-out/build.log
+          retention-days: 3
+      # A package that did not compile fails the build, and the others'
+      # executables still go on to run.
+      - name: What was built to run
+        id: staged
+        if: ${{ !cancelled() && hashFiles('test-build/windows-tests-quick/*.exe') != '' }} # lang-check: allow
+        run: "'staged=true' | Add-Content $env:GITHUB_OUTPUT"
+      - name: The commit the live tests are a build of
+        if: ${{ steps.words.outputs.warm == 'false' && steps.words.outputs.what == 'live-tests' }}
+        env:
+          SOURCE: ${{ github.sha }}
+        run: Set-Content test-build/windows-tests-quick/source.txt $env:SOURCE
+      - name: The test executables
+        if: ${{ !cancelled() && steps.words.outputs.warm == 'false' && steps.staged.outputs.staged == 'true' }} # lang-check: allow
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-${{ steps.words.outputs.what }}
+          path: test-build/windows-tests-quick/
+          if-no-files-found: error
+          retention-days: 1
+      - name: The screenshot harness
+        if: ${{ steps.words.outputs.warm == 'false' && steps.words.outputs.what == 'shots' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-${{ steps.words.outputs.what }}
+          path: test-build/tonarius-window-shots.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: The test build's exe and the commit it is a build of
+        if: ${{ steps.words.outputs.warm == 'false' && steps.words.outputs.what == 'test-build' }}
+        env:
+          SOURCE: ${{ github.sha }}
+        run: |
+          New-Item -ItemType Directory -Force test-build/quick-out/exe | Out-Null
+          Copy-Item test-build/tonarius-test.exe test-build/quick-out/exe/
+          Set-Content test-build/quick-out/exe/source.txt $env:SOURCE
+      - if: ${{ steps.words.outputs.warm == 'false' && steps.words.outputs.what == 'test-build' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: exe
+          path: test-build/quick-out/exe/
+          if-no-files-found: error
+          retention-days: 1
+      # What a cache keeps is the dependencies: the repo's crates are rebuilt
+      # every time. A run that restored the full set for these dependencies
+      # saves nothing beside it, and a build that failed may have stopped short
+      # of some, which the exact key would then keep.
+      - name: Keep the dependencies alone
+        id: trim
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key != steps.words.outputs.full-key }} # lang-check: allow
+        run: |
+          . ./scripts/quick-lib.ps1
+          $dirs = "$env:RUNNER_TEMP/quick-cache", 'test-build/target'
+          sudo chown -R "$(id -u):$(id -g)" @dirs
+          if ($LASTEXITCODE) { throw "chown exit $LASTEXITCODE" }
+          Remove-OwnCrates (@("$env:RUNNER_TEMP/quick-cache/target", 'test-build/target') | Where-Object { Test-Path $_ })
+          du -sh @dirs
+      - name: Save the dependencies
+        if: ${{ !cancelled() && steps.trim.outcome == 'success' }} # lang-check: allow
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/quick-cache
+            test-build/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  # What needs Windows: running the built tests, and taking the pictures, which
+  # a runner renders in software, with its own fonts.
+  run:
+    # A fixed name: a skipped job's shows its expression as it is written.
+    name: run on Windows
+    needs: build
+    if: ${{ !cancelled() && ((needs.build.outputs.what == 'windows-tests' && needs.build.outputs.staged == 'true') || (needs.build.outputs.what == 'shots' && needs.build.result == 'success')) && !(github.ref == 'refs/heads/master' && github.event_name == 'push') }} # lang-check: allow
+    runs-on: windows-2025
+    timeout-minutes: 45
+    cache-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built-${{ needs.build.outputs.what }}
+          path: ${{ needs.build.outputs.what == 'shots' && 'test-build' || 'test-build/windows-tests-quick' }}
+      - name: Run
+        env:
+          WHAT: ${{ needs.build.outputs.what }}
+          FILTER: ${{ needs.build.outputs.filter }}
+          PACKAGE: ${{ needs.build.outputs.package }}
+          SCENES: ${{ needs.build.outputs.scenes }}
+          REPEAT: ${{ needs.build.outputs.repeat }}
+        run: |
+          . ./scripts/quick-lib.ps1
+          $step = Get-QuickStep (Get-QuickWords $env:WHAT $env:FILTER $env:PACKAGE $env:SCENES $env:REPEAT) run test-build/windows-tests-quick
+          Invoke-QuickStep $step test-build/quick-out/run.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }} # lang-check: allow
+        with:
+          name: log-run
+          path: test-build/quick-out/run.log
+          retention-days: 3
+      # A scene name that matches nothing leaves no picture, which fails here.
+      - name: The pictures
+        if: ${{ !cancelled() && needs.build.outputs.what == 'shots' }} # lang-check: allow
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures
+          path: test-build/shots/gpui/
+          if-no-files-found: error
+          retention-days: 7
