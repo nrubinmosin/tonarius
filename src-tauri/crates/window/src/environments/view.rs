@@ -411,7 +411,7 @@ impl EnvironmentsPanel {
             let line = entry.is.line();
             let name = entry.name.clone();
             let fill = if entry.is.tone == Tone::Trouble { p.error } else { p.attention };
-            let mark = entry.is.marked().then(|| ui::badge(p, Some(fill), "!"));
+            let mark = entry.is.marked().then(|| ui::row_mark(p, fill, chosen));
             let words = ui::list::two_lines(p, chosen, name.clone(), mark, line.clone());
             let id = format!("environment-row-{i}");
             let selector = id.clone();

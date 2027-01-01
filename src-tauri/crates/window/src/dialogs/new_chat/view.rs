@@ -543,7 +543,7 @@ impl NewChat {
                 .gap(u(5.))
                 .font_weight(FontWeight::NORMAL)
                 .when(!on && dot.is_none(), |d| d.text_color(p.text_dim))
-                .children(dot.map(|fill| if on { ui::dot_on_gel(fill, 8.) } else { ui::dot(p, fill, 8.) }))
+                .children(dot.map(|fill| ui::dot_in_row(p, fill, 8., on)))
                 .child(words);
             let pick = {
                 let a = a.clone();

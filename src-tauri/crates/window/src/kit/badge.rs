@@ -4,11 +4,12 @@
 //! flat quiet capsule that only names a kind, a quoted name a box with a
 //! line round it, a dot a flat bead in a soft ring of shade, or a hollow one.
 
-use super::paint::{Gel, H_BADGE, H_PILL, R, dot_fill, selected_text, soft_text, sunk_tag, tint};
+use super::paint::{Gel, H_BADGE, H_PILL, R, dot_fill, line_on_bar, selected_text, soft_text, sunk_tag, tint};
 use crate::glow::{Look, drawn, gel};
 use crate::scale::u;
 use crate::state::Status;
 use crate::theme::{Palette, gb};
+use gpui::prelude::FluentBuilder;
 use gpui::{Div, FontWeight, Hsla, IntoElement, ParentElement, Styled, div, px, rgb};
 
 /// A chat's status as a fill: working, waiting for the person, background;
@@ -175,15 +176,42 @@ pub fn count_dot(p: &Palette, status: Status, n: usize) -> Div {
 /// How wide `count_dot` is.
 pub const COUNT_DOT: f32 = 7.;
 
-/// The same dot in a list's row: on the selection bar, whose blue and gray
-/// its colors are lost on, it is drawn in a line of the bar's text.
+/// A dot for `fill` on the selection bar, whose burgundy and gray its colors
+/// are lost on (an error's red first of all): in a line of the bar's text.
+fn dot_on_bar(p: &Palette, fill: Hsla, size: f32) -> Div {
+    let dot = bead(Look::Dot { color: fill, edge: Some(selected_text(p)) }, size);
+    // For the tests: no selector reads an edge.
+    #[cfg(test)]
+    let dot = dot.child(gpui::InteractiveElement::debug_selector(div().absolute().inset_0(), || "dot-edge".into()));
+    dot
+}
+
+/// A dot for `fill` in a list's row, on its ground or on the selection bar.
+pub fn dot_in_row(p: &Palette, fill: Hsla, size: f32, selected: bool) -> Div {
+    if selected { dot_on_bar(p, fill, size) } else { dot(p, fill, size) }
+}
+
+/// A badge in a list's row; on the selection bar with a line of the bar's text
+/// round it where its color is lost there (`line_on_bar`).
+pub fn row_badge(p: &Palette, fill: Option<Hsla>, label: impl IntoElement, selected: bool) -> Div {
+    // The gel's rim stands 1 out of the badge, and the line 1 out of that.
+    let line = line_on_bar(p, gel_for(p, fill).c2, 2.).filter(|_| selected);
+    badge(p, fill, label).when_some(line, |d, line| d.shadow(vec![line]))
+}
+
+/// The "!" of a list's row, in the status color `fill`.
+pub fn row_mark(p: &Palette, fill: Hsla, selected: bool) -> Div {
+    row_badge(p, Some(fill), "!", selected)
+}
+
+/// A chat's status as a dot in a list's row.
 pub fn row_dot(p: &Palette, status: Status, selected: bool) -> Div {
     #[cfg(test)]
     drawn_status::note("row", status);
     match status {
         _ if !selected => status_dot(p, status),
         Status::Resting | Status::NoCore => ring_dot(status, selected_text(p)),
-        _ => bead(Look::Dot { color: status_fill(p, status), edge: Some(selected_text(p)) }, 8.),
+        _ => dot_on_bar(p, status_fill(p, status), 8.),
     }
 }
 
@@ -248,6 +276,28 @@ mod tests {
                 let ratio = contrast(p.muted(), ground);
                 assert!(ratio >= 3., "its line on {ground:?}, dark={}: {ratio:.2}:1", p.dark);
             }
+        }
+    }
+
+    /// Which badges and meters are lost on the selection bar: every red one,
+    /// and of the others those under 3:1 against its lighter end.
+    #[test]
+    fn what_is_lost_on_the_selection_bar_gets_a_line() {
+        use crate::kit::paint::meter_fill;
+        for p in [Palette::dark(), Palette::light()] {
+            let lined = |color| line_on_bar(&p, color, 2.).is_some();
+            let badge = |fill| lined(gel_for(&p, fill).c2);
+            assert!(badge(Some(p.error)) && lined(meter_fill(&p, p.error)), "red, dark={}", p.dark);
+            assert!(!badge(Some(p.attention)), "yellow, dark={}", p.dark);
+            // Aqua has 2.7:1 on the dark theme's bar and 4.2:1 on the light
+            // one's; the plain gel 1.6:1 and 4:1.
+            assert_eq!((badge(Some(p.info)), badge(None)), (p.dark, p.dark));
+            // The light theme's meters are deeper than its badges.
+            assert!(lined(meter_fill(&p, p.ok)), "a meter's green, dark={}", p.dark);
+            assert_eq!(lined(meter_fill(&p, p.attention)), !p.dark);
+            // As it is while the window is not the active one.
+            let away = Palette { active: false, ..p };
+            assert!(line_on_bar(&away, p.error, 2.).is_some() && line_on_bar(&away, p.attention, 2.).is_none());
         }
     }
 

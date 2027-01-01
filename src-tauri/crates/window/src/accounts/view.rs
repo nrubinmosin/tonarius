@@ -706,13 +706,14 @@ impl AccountsPanel {
 
     fn account_row(&self, id: String, place: &Place, a: &Account, d: &Draw<'_>, cx: &Context<Self>) -> Stateful<Div> {
         let is = standing(a, place.limits.get(&a.path), place.models.status.read(cx).clock_ms());
+        let sel = Sel::Account(place.target(), a.provider, a.name.clone());
+        let chosen = self.chosen.as_ref() == Some(&sel);
         let beside = if is.marked {
-            Some(ui::badge(d.p, Some(d.p.error), "!").into_any_element())
+            Some(ui::row_mark(d.p, d.p.error, chosen).into_any_element())
         } else {
-            is.used
-                .map(|used| div().flex().flex_none().w(u(46.)).child(ui::meter(d.p, Some(used), usage_color(d.p, used))).into_any_element())
+            is.used.map(|used| ui::row_meter(d.p, used, usage_color(d.p, used), chosen).w(u(46.)).into_any_element())
         };
-        self.row(id, Sel::Account(place.target(), a.provider, a.name.clone()), (a.full(), is.line), beside, d, cx)
+        self.row(id, sel, (a.full(), is.line), beside, d, cx)
     }
 
     fn shared_row(&self, id: String, place: &Place, cli: Provider, d: &Draw<'_>, cx: &Context<Self>) -> Stateful<Div> {
@@ -725,8 +726,10 @@ impl AccountsPanel {
             None if place.sync_error.is_some() => "not read".into(),
             None => "reading…".into(),
         };
-        let beside = not_copied(place, cli, cx).map(|_| ui::badge(d.p, Some(d.p.attention), "!").into_any_element());
-        self.row(id, Sel::Shared(place.target(), cli), (format!("Shared settings, {}", cli.label()), line), beside, d, cx)
+        let sel = Sel::Shared(place.target(), cli);
+        let chosen = self.chosen.as_ref() == Some(&sel);
+        let beside = not_copied(place, cli, cx).map(|_| ui::row_mark(d.p, d.p.attention, chosen).into_any_element());
+        self.row(id, sel, (format!("Shared settings, {}", cli.label()), line), beside, d, cx)
     }
 
     /// Why a place's accounts are not listed, for its heading; None while

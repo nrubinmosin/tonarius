@@ -6,7 +6,9 @@ use crate::chat_ids::ChatId;
 use crate::dto::LinkState;
 use crate::identity::Target;
 use crate::kit::paint::source_list_shadow;
-use crate::kit::{Button, Line, MenuItem, Pick, R_CARD, Tipped, badge, dot, face, field, list, menu, row_dot, selected_text, tips_on};
+use crate::kit::{
+    Button, Line, MenuItem, Pick, R_CARD, Tipped, dot_in_row, face, field, list, menu, row_badge, row_dot, selected_text, tips_on,
+};
 use crate::models::Models;
 use crate::state::Place;
 mod groups;
@@ -513,7 +515,12 @@ impl Sidebar {
             .rounded(u(5.))
             .cursor_pointer()
             .text_color(fg)
-            .hover(move |s| if danger { s.bg(red).text_color(rgb(gb::LIGHT0)) } else { s.bg(hover) })
+            // On the selection bar the red alone is lost: a line of its text round it.
+            .hover(move |s| match danger {
+                true if selected => s.bg(red).text_color(rgb(gb::LIGHT0)).border_1().border_color(fg),
+                true => s.bg(red).text_color(rgb(gb::LIGHT0)),
+                false => s.bg(hover),
+            })
             .when(!enabled, |d| d.opacity(0.45))
             .tip(self.tips, p, vec![if enabled { label } else { OFFLINE }.into()])
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -655,13 +662,13 @@ impl Sidebar {
             .child(name)
             .children(live.question_tag(true).map(|tag| {
                 let selector = key(&group.target, format!("sidebar-question-{}", chat.id));
-                badge(p, Some(p.attention), tag).debug_selector(move || selector.clone())
+                row_badge(p, Some(p.attention), tag, active).debug_selector(move || selector.clone())
             }))
             .children(draft.map(|tag| {
                 let width = if live.prompt_hidden { 78. } else { 60. };
-                badge(p, Some(p.attention), div().max_w(u(width)).truncate().child(tag))
+                row_badge(p, Some(p.attention), div().max_w(u(width)).truncate().child(tag), active)
             }))
-            .children(shown_as.map(|n| badge(p, on_screen.then_some(p.info), n.to_string())))
+            .children(shown_as.map(|n| row_badge(p, on_screen.then_some(p.info), n.to_string(), active)))
             .when(actions, |row| {
                 row.child(self.row_action(p, RowAction::Rename, &place, active, cx)).child(self.row_action(
                     p,
@@ -777,7 +784,7 @@ impl Sidebar {
                             // Beside a dot that says the chat works.
                             .when(live.question.is_some() && status != crate::state::Status::Waiting, |row| {
                                 let selector = key(&group.target, format!("strip-question-{}", chat.id));
-                                let mark = dot(p, p.attention, 6.).debug_selector(move || selector.clone());
+                                let mark = dot_in_row(p, p.attention, 6., selected).debug_selector(move || selector.clone());
                                 row.relative().child(div().absolute().top(u(1.)).right(u(1.)).child(mark))
                             })
                             .into_any_element(),

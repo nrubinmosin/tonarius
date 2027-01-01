@@ -226,11 +226,14 @@ The **…** menu always offers **Copy Tonarius ID**, **Copy session ID**,
 **Rename** and **Delete**. Use
 **Move to pane N** and **Swap with pane N** to arrange chats on the board, or
 drag the title bar onto another pane.
-**Minimize** takes the chat off the board. As a pane narrows, the helper
-counts shorten and effort, context, Minimize and then model move into **…**.
-The model, effort, account and context are shown whole while the bar has room
-for them, and shorten with an ellipsis where it has not; a long folder name
-can be cut sooner. The menu offers
+**–** (Minimize) takes the chat off the board. It, **…** and **✕** (Close) stay
+in the header however narrow the pane is. As a pane narrows, the helper
+counts shorten and effort, context and then model move into **…**; where a
+header has more to show than room, the draft indicator, the account and the
+folder follow.
+The name, draft indicator, folder, model, effort, account and context are shown
+whole while the bar has room for them, and shorten with an ellipsis where it has
+not, the name first. The menu offers
 **Open folder** when its chip is hidden. Header **Close** and menu
 **Delete** open the same confirmation as the sidebar's **Delete**.
 Press **Shift+F6** to focus the pane controls, **Tab** to move between them,

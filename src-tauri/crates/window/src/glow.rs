@@ -43,7 +43,7 @@ pub enum Look {
     /// A tonal step under the pointer, in `color`.
     Wash(Hsla),
     /// A source list's row: the selection bar when `selected` (in `top` and
-    /// `bottom`: the gel's blues or the inactive window's grays), and under
+    /// `bottom`: the gel's burgundies or the inactive window's grays), and under
     /// the pointer otherwise `hover`, a tonal step; `ring` inside its edge
     /// while the keyboard is on it (`Face::focus`).
     Bar {
@@ -62,7 +62,7 @@ pub enum Look {
         glow: Hsla,
         ring: (Hsla, Hsla),
     },
-    /// A checkbox or a radio: a sunken well, or the blue gel with a drawn
+    /// A checkbox or a radio: a sunken well, or the burgundy gel with a drawn
     /// mark when `on`; `dash`, a bar across the well while it is off.
     Mark {
         round: bool,
@@ -74,7 +74,7 @@ pub enum Look {
         mark: Hsla,
         dash: Option<Hsla>,
     },
-    /// A toggle: a sunken track and a knob that slides, the blue gel behind
+    /// A toggle: a sunken track and a knob that slides, the burgundy gel behind
     /// it when on.
     #[cfg_attr(not(feature = "shots"), allow(dead_code))]
     Switch {
@@ -953,7 +953,7 @@ mod tests {
         if pool > 0. { over(body, (g.gl + 0.35) * (1. - (1.25 - pool) / 0.72)) } else { body }
     }
 
-    /// The words on the kit's gray, blue and red buttons, on the chosen one of a
+    /// The words on the kit's gray, burgundy and red buttons, on the chosen one of a
     /// row of choices and on a reading's capsule, from their capitals' tops to
     /// their feet (on a gray one, to most of the way down a "g"), at rest and
     /// under the pointer, where the face lifts by 1 and they do not.
@@ -964,7 +964,7 @@ mod tests {
             let faces = [
                 ("gray", Gel::neutral(&p), H, 11, true),
                 ("chosen", Gel::segment(&p), H - 2., 6, true),
-                ("blue", Gel::primary(&p), H, 7, true),
+                ("main", Gel::primary(&p), H, 7, true),
                 ("red", Gel::danger(&p), H, 7, true),
                 ("small red", Gel::danger(&p), H_SMALL, 6, true),
                 ("reading", reading, H_PILL, 6, false),

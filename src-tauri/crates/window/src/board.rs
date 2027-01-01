@@ -689,7 +689,7 @@ impl Board {
                 .into_any_element();
         };
         let width = self.pane_width(state, splits, Some(i), window) - 8.;
-        let bar = self.title_bar(p, state, MenuAt::Pane(i), &id, header::BarLook { width, peek: false }, cx);
+        let bar = self.title_bar(p, state, MenuAt::Pane(i), &id, header::BarLook { width, peek: false }, window, cx);
         let body = if state.peek == Some(Peek::Pane(i)) {
             div()
                 .flex_1()
@@ -829,7 +829,7 @@ impl Board {
                 .child(close.child(face(p, "Back"))),
         };
         let width = self.pane_width(state, state.current().splits(), None, window);
-        let bar = self.title_bar(p, state, at, &id, header::BarLook { width, peek: true }, cx);
+        let bar = self.title_bar(p, state, at, &id, header::BarLook { width, peek: true }, window, cx);
         let body = self.body(p, &id, window, cx);
         let typed_to = id.clone();
         div()

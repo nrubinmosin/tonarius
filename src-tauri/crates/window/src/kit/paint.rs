@@ -11,7 +11,7 @@
 //! colors it is made of.
 
 use crate::scale::u;
-use crate::theme::{Palette, gb};
+use crate::theme::{Palette, contrast, gb};
 use gpui::{
     Background, BoxShadow, Div, Hsla, InteractiveElement, ParentElement, Pixels, Styled, div, hsla, linear_color_stop, linear_gradient,
     point, px, rgb,
@@ -114,22 +114,22 @@ impl Gel {
         }
     }
 
-    /// Tonarius's own: the main action, what is on, selected. Blue is Tonarius's
-    /// alone: no provider uses it.
+    /// Tonarius's own: the main action, what is on, selected. Burgundy, the
+    /// icon's, is Tonarius's alone: no provider uses it. It lightens to a rose
+    /// and not to the red gel's orange, which keeps the two apart.
     pub fn primary(p: &Palette) -> Gel {
-        let blue = c(gb::FADED_BLUE);
-        Gel::new(mix(blue, black(), 0.28), blue, None, c(gb::BRIGHT_BLUE), c(gb::DARK0_H), p.sel_fg, false)
+        Gel::new(mix(p.sel_bg, black(), 0.28), p.sel_bg, None, rose(p), c(gb::DARK0_H), p.sel_fg, false)
     }
 
-    /// The chosen one of a row of choices: the same blue with less light at its
+    /// The chosen one of a row of choices: the same burgundy with less light at its
     /// bottom and top, under the pointer too. A segment is lower than a button,
     /// so both ends reach its words.
     pub fn segment(p: &Palette) -> Gel {
-        let blue = Gel::primary(p);
-        Gel { c3: mix(blue.c2, blue.c3, 0.55), sp: 0.24, gl_lit: 0.4, ..blue }
+        let main = Gel::primary(p);
+        Gel { c3: mix(main.c2, main.c3, 0.55), sp: 0.24, gl_lit: 0.4, ..main }
     }
 
-    /// The same blue on a face too small for a button's gloss: a box, a
+    /// The same burgundy on a face too small for a button's gloss: a box, a
     /// radio or a toggle that is on.
     pub fn mark(p: &Palette) -> Gel {
         Gel { sp: 0.5, gf: 0.28, gh: 0.42, gl: 0.6, gl_lit: 0.8, mark: true, ..Gel::primary(p) }
@@ -171,7 +171,7 @@ impl Gel {
         Gel::new(c(gb::NEUTRAL_ORANGE), o, Some(mix(o, black(), 0.14)), mix(o, white(), 0.28), c(gb::FADED_ORANGE), p.on_status, true)
     }
 
-    /// Codex: a neutral gray gel, whatever the theme; blue is Tonarius's.
+    /// Codex: a neutral gray gel, whatever the theme; burgundy is Tonarius's.
     #[cfg_attr(not(feature = "shots"), allow(dead_code))]
     pub fn codex(p: &Palette) -> Gel {
         Gel::new(c(gb::GRAY), c(gb::LIGHT3), Some(c(gb::LIGHT4)), c(gb::LIGHT2), c(gb::DARK4), p.on_status, true)
@@ -218,13 +218,18 @@ impl Gel {
     }
 }
 
-/// The list selection bar's two blues, top and bottom, or its grays while
+/// The light end of the burgundy of `p`: half the way to Gruvbox's bright
+/// purple, which is a rose.
+fn rose(p: &Palette) -> Hsla {
+    mix(p.sel_bg, c(gb::BRIGHT_PURPLE), 0.5)
+}
+
+/// The list selection bar's two burgundies, top and bottom, or its grays while
 /// the window is not the active one (Snow Leopard's source list). The top is
-/// part of the way to the lighter blue, which its text would not carry.
+/// part of the way to the rose, which its text would not carry.
 pub fn selection(p: &Palette) -> (Hsla, Hsla, Hsla) {
-    let blue = c(gb::FADED_BLUE);
     match (p.active, p.dark) {
-        (true, _) => (mix(blue, c(gb::NEUTRAL_BLUE), 0.4), blue, p.sel_fg),
+        (true, _) => (mix(p.sel_bg, rose(p), 0.4), p.sel_bg, p.sel_fg),
         (false, true) => (c(gb::DARK3), c(gb::DARK2), p.sel_fg),
         (false, false) => (c(gb::LIGHT3), c(gb::LIGHT4), c(gb::DARK0_H)),
     }
@@ -233,6 +238,15 @@ pub fn selection(p: &Palette) -> (Hsla, Hsla, Hsla) {
 /// The text of what is chosen, lit or gray.
 pub fn selected_text(p: &Palette) -> Hsla {
     selection(p).2
+}
+
+/// The line of the bar's text, `spread` wide, round a mark of `color` on the
+/// selection bar: None for one that has 3:1 against the burgundy's lighter end,
+/// which no red has. The gray bar of a window that is not the active one
+/// changes none of it.
+pub fn line_on_bar(p: &Palette, color: Hsla, spread: f32) -> Option<BoxShadow> {
+    let (top, ..) = selection(&Palette { active: true, ..*p });
+    (contrast(color, top) < 3.).then(|| shadow(0., 0., 0., spread, selected_text(p), false))
 }
 
 /// A reading's text on the plain gel: between `text` and `text_dim`, which
@@ -263,7 +277,7 @@ pub fn menu_ground(p: &Palette) -> Hsla {
     if p.dark { c(gb::DARK1) } else { p.surface }
 }
 
-/// A menu's lit line, a destructive one's too: the selection bar's two blues
+/// A menu's lit line, a destructive one's too: the selection bar's two burgundies
 /// and its text, whether or not the window is the active one.
 pub fn menu_highlight(p: &Palette) -> (Hsla, Hsla, Hsla) {
     selection(&Palette { active: true, ..*p })
@@ -451,7 +465,8 @@ pub fn bar_edges(active: bool) -> Vec<BoxShadow> {
     ])
 }
 
-/// The keyboard's focus: a ring in Gruvbox's blue and its glow.
+/// The keyboard's focus: a ring in Gruvbox's blue and its glow. Not in the
+/// burgundy: round a field that would say what is typed is wrong.
 pub fn ring(p: &Palette) -> (Hsla, Hsla) {
     let blue = c(if p.dark { gb::BRIGHT_BLUE } else { gb::FADED_BLUE });
     (blue, blue.opacity(if p.dark { 0.55 } else { 0.42 }))

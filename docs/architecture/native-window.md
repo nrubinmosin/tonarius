@@ -574,13 +574,24 @@ Account pills that no longer fit go into "+N".
 
 The pane header uses the board's measured content width and current split
 share (`board/header.rs`). Helper labels shorten at 760 logical pixels.
-Effort and context move into **…** at 700, Minimize at 520, and model at
-420. Below 380 px, the status becomes a dot under 340,
-the draft indicator moves at 300, and folder and account move at 260 to
-keep the remaining controls reachable. Each of model, effort, account and
+Effort and context move into **…** at 700 and model at 420. The status
+becomes a dot under 340, the draft indicator moves at 300, and folder and
+account move at 260. Those widths are for a bar with the usual parts. One
+that holds more is fitted (`fitting`): **…**, Minimize and Close take their
+room first, at every width down to the narrowest pane (160), then the status
+dot and the least of the title (48, or its editor's), and each other part
+only if its own least fits in what is left, in the order question, waiting
+helpers, working helpers, folder, account, draft, the status's word, model,
+effort, context. The first that does not fit is left out with all after it;
+the menu holds what it can of them. What fits is told with the labels at their
+shortest (`Ease`), and they are longer only where all of it still fits, so no
+part leaves as a bar gets wider. The menu keeps the keyboard on its action, not
+on its place, as parts move in and out of it (`kit/menu.rs`, `FocusRow`). The title, the folder, the draft mark
+and each of model, effort, account and
 context has a share of the bar it is given first (`Detail::cap`, its flex
 basis) and grows to its measured text where the bar has room left, so a
-label is cut only where it has not. The title and pills sit together
+label is cut only where it has not; the title gives way first. The peek's
+header is the same one. The title and pills sit together
 in a gradient capsule above the inset terminal well. The inline rename
 editor borrows the space the metadata uses. The header keeps **Close**.
 **Copy Tonarius ID**, **Copy session ID**, **Rename**, and **Delete** live in
@@ -3187,9 +3198,17 @@ window ground `#f9f5d7` → region `#ebdbb2` → card, pane and terminal
 `#fbf1c7` (a warm bg0, the terminal's background too). A row, a list item
 or a menu line under the pointer steps to bg2 (`Palette::raise`), nothing
 else. Gruvbox's bright accents are the status fills, with its darkest
-ground as text on them; every color is exactly Gruvbox's (a test holds it),
-shadows, glosses and fades being black or white (or a palette color) at an
-opacity. Every part is the kit's (`kit/`, below): Mac OS X Snow Leopard's
+ground as text on them; every color is exactly Gruvbox's but one (a test
+holds both), shadows, glosses and fades being black or white (or a palette color) at an
+opacity. That one is `Palette::sel_bg`, what is chosen and what is main: the
+burgundy of the app's icon, `#6e152e`, and in the dark theme `#a3324f`, which
+steps off its grounds as far as the darker one could not. Blue is for a link,
+the keyboard's ring, marked text and what is being dragged or dropped on. The
+burgundy is told from the error's red by its hue, its darker body and its rose,
+not orange, lower edge (a test measures the distance); on the selection bar
+every dot, the red under a row's delete button, and a badge or meter under 3:1
+there, as every red one is (`kit::paint::line_on_bar`), has a line of the bar's
+text round it. Every part is the kit's (`kit/`, below): Mac OS X Snow Leopard's
 Aqua. Body text is at 7:1 or better, text on a status fill and on the gel
 at 4.5:1 (a test holds them). The theme is system, light or dark, as on the
 page, and system follows the window's appearance. gpui-component's theme is set to
@@ -3236,7 +3255,7 @@ The kit (`kit/`) is the one place a face is painted. `paint.rs` holds the
 tokens: the heights (a control's 22, a small button's 20, a capsule's 19, a
 badge's 16), the radius ladder, the shadows (a card's, a well's, a dialog's,
 a menu's, under a bar), the focus ring (`Ringed`) and the
-`Gel`: the Aqua lozenge's colors for each use (neutral, the blue gel for
+`Gel`: the Aqua lozenge's colors for each use (neutral, the burgundy gel for
 what is main, the same with less light for the chosen one of a row of choices,
 the red one, the status fills, Claude Code's
 orange, Codex's gray). `glow.rs` paints a gel as the recipe has it: a body
@@ -3265,7 +3284,7 @@ background and text color together, with a tick, a heading and a fade
 line. The hover gradient and the theme-specific red for destructive text
 meet 4.5:1 contrast with their text and surface, respectively. `list` is the
 source list of the sidebar, Settings' pages, the Library and the new-chat
-dialog's folders, whose chosen row is Snow Leopard's selection bar (a blue
+dialog's folders, whose chosen row is Snow Leopard's selection bar (a burgundy
 gradient, a lighter line along its top, inset 2 px from the list's edges,
 gray while the window is not the active one: `Palette::active`); `field` and
 `well`, sunken; `capsule`, `badge` and `dot`, and `tag`, a flat quiet capsule

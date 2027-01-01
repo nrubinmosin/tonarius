@@ -1,7 +1,7 @@
 //! The Aqua scrollbar every scrolling area of the window has: a rounded,
 //! inset well for a track, a gel capsule for the thumb, no arrows; thin
 //! while idle, wider while the pointer is over the lane, the gel turning
-//! selection blue while it is dragged (the kit's "Aqua
+//! blue while it is dragged (the kit's "Aqua
 //! scrollbar"). The area scrolls as gpui's own does, by the wheel and by a
 //! handle. The bar takes the pointer in a gutter to the right of the content.
 

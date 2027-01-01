@@ -17,8 +17,8 @@ use crate::theme::Palette;
 use crate::workspace::{CLEAR_QUESTION, CLEAR_QUESTION_TIP, Live};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Div, Font, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, canvas, deferred, div, font, px,
+    AnyElement, AppContext, Bounds, Context, Div, Font, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, TextRun, Window, canvas, deferred, div, font, px,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -26,9 +26,20 @@ use std::rc::Rc;
 
 const BAR_H: f32 = 30.;
 const MENU_MARGIN: f32 = 4.;
-pub(crate) const FOLDER_MAX: f32 = 180.;
-/// A helpers' pill's share of the bar (`Detail::cap`).
+/// The shares of the bar (`Detail::cap`) of the title, the folder, the draft
+/// mark and a helpers' pill, and the least of them but the last, which is
+/// never cut below its share.
+const TITLE_CAP: f32 = 240.;
+const FOLDER_CAP: f32 = 180.;
+const DRAFT_CAP: f32 = 82.;
 const HELPERS_CAP: f32 = 128.;
+const TITLE_LEAST: f32 = 48.;
+const PILL_LEAST: f32 = 30.;
+const FOLDER_LEAST: f32 = 32.;
+const WORKTREE_LEAST: f32 = 46.;
+/// A status where its word does not fit, and the editor of a name.
+const DOT: f32 = 8.;
+const EDITOR_LEAST: f32 = 40.;
 
 #[derive(Deserialize)]
 struct Repository {
@@ -75,32 +86,52 @@ pub(super) struct BarLook {
     pub peek: bool,
 }
 
+/// How much room the bar's labels take, the least first.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+enum Ease {
+    /// Every pill is short of room: its ends and the gaps give some up before
+    /// its text does, and a question is a number.
+    Narrow,
+    /// Helpers are numbers.
+    Compact,
+    Whole,
+}
+
+impl Ease {
+    fn gap(self) -> f32 {
+        if self == Ease::Narrow { 3. } else { 5. }
+    }
+
+    fn trim(self, pill: Div) -> Div {
+        pill.when(self == Ease::Narrow, |d| d.px(u(6.)))
+    }
+
+    /// How wide a pill with all of `label` in `weight` is.
+    fn pill_width(self, label: &str, weight: FontWeight, window: &Window) -> Pixels {
+        words_width(label, scale::text(), weight, window) + u(if self == Ease::Narrow { 12. } else { 2. * PILL_PAD })
+    }
+}
+
 impl BarLook {
-    fn compact(self) -> bool {
-        self.width <= 760.
+    /// The most the labels take on a bar this wide; less where its parts would
+    /// not all fit so.
+    fn ease(self) -> Ease {
+        match self.width {
+            w if w <= 420. => Ease::Narrow,
+            w if w <= 760. => Ease::Compact,
+            _ => Ease::Whole,
+        }
     }
 
     fn tight(self) -> bool {
         self.width < 340.
     }
 
-    /// Where every pill is short of room: its ends and the gaps give some up
-    /// before its text does.
-    fn narrow(self) -> bool {
-        self.width <= 420.
-    }
-
-    fn trim(self, pill: Div) -> Div {
-        pill.when(self.narrow(), |d| d.px(u(6.)))
-    }
-
-    /// How wide a pill with all of `label` is, a pixel over: laid out again at
-    /// its own width, the text must not be cut.
-    fn pill_width(self, label: &str, cx: &App) -> Pixels {
-        let ts = cx.text_system();
-        let font = ts.resolve_font(&Font { weight: FontWeight::BOLD, ..font(FAMILY) });
-        let words: Pixels = label.chars().map(|c| ts.layout_width(font, scale::text(), c)).sum();
-        words + u(if self.narrow() { 12. } else { 2. * PILL_PAD }) + px(1.)
+    /// A button's width and the bar's padding. Both grow slower than the bar
+    /// does, so that a wider one always has more room for the rest.
+    fn buttons(self) -> (f32, f32) {
+        let grown = ((self.width - 190.) / 16.).clamp(0., 1.);
+        (18. + (H - 18.) * grown, 4. + grown)
     }
 
     fn shows(self, key: &str, renaming: bool) -> bool {
@@ -109,8 +140,8 @@ impl BarLook {
         }
         match key {
             "effort" | "ctx" => self.width > 700.,
-            "unseat" => self.width > 520.,
             "model" => self.width > 420.,
+            "word" => !self.tight(),
             "draft" => self.width >= 300.,
             "folder" | "account" => self.width >= 260.,
             _ => true,
@@ -130,8 +161,36 @@ struct Detail<'a> {
     cap: f32,
 }
 
+/// The parts of the bar that fit `room`, of `parts`, each with the least it
+/// takes, the most important first: once one does not, it and all after it
+/// are left out, so that none pushes the bar's buttons off.
+fn fitting(mut room: Pixels, parts: &[(&'static str, Pixels)]) -> Vec<&'static str> {
+    let fits = parts.iter().take_while(|(_, least)| {
+        room -= *least;
+        room >= px(0.)
+    });
+    fits.map(|(key, _)| *key).collect()
+}
+
+/// A helpers' pill's label on the bar, and how wide the pill is with all of it.
+type HelperLabel = Option<(String, Pixels)>;
+
+fn one_line(label: &str) -> String {
+    label.replace(['\n', '\r', '\t'], " ")
+}
+
 fn text(label: &str) -> Div {
-    div().min_w_0().truncate().child(label.replace(['\n', '\r', '\t'], " "))
+    div().min_w_0().truncate().child(one_line(label))
+}
+
+/// How wide `label` is in `weight`, shaped whole as it is drawn, since a
+/// title is in any script; a pixel over, as laid out again at its own width
+/// the text must not be cut.
+fn words_width(label: &str, size: Pixels, weight: FontWeight, window: &Window) -> Pixels {
+    let label = one_line(label);
+    let font = Font { weight, ..font(FAMILY) };
+    let run = TextRun { len: label.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+    window.text_system().layout_line(&label, size, &[run], None).width + px(1.)
 }
 
 /// This is the size and position of the bar as last laid out, so an open
@@ -261,31 +320,34 @@ impl Board {
     fn helpers(
         &self,
         p: &Palette,
-        bar: (&str, BarLook),
+        bar: (&str, Ease),
         source: (&super::Place, &crate::Models),
         counts: HelperCounts,
+        labels: [HelperLabel; 2],
         tab_stops: bool,
-        cx: &App,
     ) -> Vec<AnyElement> {
-        let (key, look) = bar;
+        let (key, ease) = bar;
         let (place, owner) = source;
-        let (working, waiting) = counts.labels(look.compact());
+        let [working, waiting] = labels;
         let (working_tip, waiting_tip) = counts.labels(false);
-        let whole = [Some(&working), waiting.as_ref()].map(|label| label.map_or(px(0.), |label| look.pill_width(label, cx)));
-        let (working, waiting) = helper_pills(p, text(&working), waiting.as_deref().map(text));
-        [("helpers", (counts.working > 0).then_some((working, working_tip))), ("helpers-waiting", waiting.zip(waiting_tip))]
+        let word = |label: &HelperLabel| label.as_ref().map(|(label, _)| text(label));
+        let (working_face, waiting_face) = helper_pills(p, word(&working).unwrap_or_else(div), word(&waiting));
+        let working = working.map(|(_, whole)| ("helpers", working_face, working_tip, whole));
+        let waiting = waiting.zip(waiting_face).zip(waiting_tip).map(|(((_, whole), face), tip)| ("helpers-waiting", face, tip, whole));
+        working
             .into_iter()
-            .zip(whole)
-            .filter_map(|((suffix, pill), whole)| pill.map(|(face, tip)| (suffix, face, tip, whole)))
+            .chain(waiting)
             .map(|(suffix, face, tip, whole)| {
                 let selector = format!("{key}-{suffix}");
                 let anchor = if suffix == "helpers" { key.to_owned() } else { format!("{key}-waiting") };
                 let opener = crate::dialogs::pane_opener(&anchor, place);
                 let place = place.clone();
                 let owner = owner.clone();
-                apart(look.trim(face), &self.carry)
+                apart(ease.trim(face), &self.carry)
                     .flex_grow(1.)
                     .flex_basis(whole.min(u(HELPERS_CAP)))
+                    // Its words would else hold it at their whole width.
+                    .min_w(whole.min(u(HELPERS_CAP)))
                     .max_w(whole)
                     .id(SharedString::from(selector.clone()))
                     .selector(move || selector.clone())
@@ -301,6 +363,7 @@ impl Board {
             .collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn title_bar(
         &self,
         p: &Palette,
@@ -308,6 +371,7 @@ impl Board {
         at: MenuAt,
         place: &super::Place,
         look: BarLook,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(owner) = self.owner(place, cx) else {
@@ -333,24 +397,31 @@ impl Board {
             .filter(|targets| targets.0.len() > 1)
             .and_then(|targets| targets.0.iter().find(|(_, m)| m.workspace == owner.workspace))
             .map(|(target, _)| target);
+        let bar_width = look.width;
         // Allow for the label before deciding which details fit on the bar.
         let look = BarLook { width: look.width - if target.is_some() { 112. } else { 0. }, ..look };
-        // The name being typed takes the room of the helpers' words.
-        let pills_look = BarLook { width: if renaming { look.width.min(760.) } else { look.width }, ..look };
         let title = target.map_or_else(|| chat.name.clone(), |t| format!("{t} · {}", chat.name));
-        let name = match editor {
+        let (name, name_least) = match editor {
             Some(r) => {
-                div().debug_selector(|| format!("{key}-rename")).flex_1().min_w(u(40.)).child(field(p, &r.input, true)).into_any_element()
+                let input = field(p, &r.input, true);
+                let editor = div().debug_selector(|| format!("{key}-rename")).flex_1().min_w(u(EDITOR_LEAST)).child(input);
+                (editor.into_any_element(), u(EDITOR_LEAST))
             }
-            None => text(&title)
-                .flex_shrink(2.)
-                .min_w(u(20.))
-                .max_w(u(240.))
-                .font_weight(FontWeight::BOLD)
-                .debug_selector(|| format!("{key}-name"))
-                .id(SharedString::from(format!("{key}-name")))
-                .tip(self.tips, p, vec![title.into()])
-                .into_any_element(),
+            None => {
+                let whole = words_width(&title, scale::text(), FontWeight::BOLD, window);
+                let least = whole.min(u(TITLE_LEAST));
+                let name = text(&title)
+                    .flex_grow(1.)
+                    .flex_shrink(2.)
+                    .flex_basis(whole.min(u(TITLE_CAP)))
+                    .min_w(least)
+                    .max_w(whole)
+                    .font_weight(FontWeight::BOLD)
+                    .debug_selector(|| format!("{key}-name"))
+                    .id(SharedString::from(format!("{key}-name")))
+                    .tip(self.tips, p, vec![title.into()]);
+                (name.into_any_element(), least)
+            }
         };
 
         let folder = FolderKey::for_chat(&ws.state, id);
@@ -401,66 +472,132 @@ impl Board {
                 cap: 80.,
             },
         ];
-        let detail_pills = details.iter().filter(|d| !d.label.is_empty() && look.shows(d.key, renaming)).map(|d| {
+        let draft = live.draft_tag().map(|tag| tag.replace(" · ", ", "));
+        let word = status.word().to_uppercase();
+        let question_at = |ease| live.question_tag(ease == Ease::Narrow).filter(|_| look.shows("question", renaming));
+        let helpers_at = |ease: Ease| {
+            let (working, waiting) = counts.labels(ease < Ease::Whole);
+            let measured = |label: String| {
+                let whole = ease.pill_width(&label, FontWeight::BOLD, window);
+                (label, whole)
+            };
+            [(counts.working > 0).then_some(working).map(measured), waiting.map(measured)]
+        };
+        // The buttons come first and keep their room: of the rest, only what
+        // fits beside them at its least is on the bar, the most important
+        // first. `BarLook::shows` leaves the same parts out by width alone.
+        let in_pane = matches!(at, MenuAt::Pane(_));
+        let (button_w, pad) = look.buttons();
+        let buttons = if in_pane { 3. } else { 1. };
+        let room_at = |ease: Ease| u(bar_width - 2. * pad - buttons * (button_w + ease.gap()) - DOT - ease.gap()) - name_least;
+        let detail = |key: &str| details.iter().any(|d| d.key == key && !d.label.is_empty()).then_some(u(PILL_LEAST));
+        let folder_least = folder_label.map(|(.., worktree)| u(if worktree { WORKTREE_LEAST } else { FOLDER_LEAST }));
+        let parts_at = |ease: Ease| -> Vec<(&'static str, Pixels)> {
+            let pill = |label: &str| ease.pill_width(label, FontWeight::BOLD, window);
+            let [working, waiting] = helpers_at(ease).map(|label| label.map(|(_, whole)| whole.min(u(HELPERS_CAP))));
+            [
+                ("question", question_at(ease).as_deref().map(pill)),
+                ("helpers-waiting", waiting),
+                ("helpers", working),
+                ("folder", folder_least),
+                ("account", detail("account")),
+                ("draft", draft.as_ref().map(|_| u(PILL_LEAST))),
+                // In place of the dot, whose room and gap are taken above.
+                ("word", look.shows("word", false).then(|| pill(&word) - u(DOT + ease.gap()))),
+                ("model", detail("model")),
+                ("effort", detail("effort")),
+                ("ctx", detail("ctx")),
+            ]
+            .into_iter()
+            .filter(|(key, _)| matches!(*key, "helpers" | "helpers-waiting" | "word") || look.shows(key, renaming))
+            .filter_map(|(key, least)| least.map(|least| (key, least + u(ease.gap()))))
+            .collect()
+        };
+        // What is on the bar is told by the labels at their shortest, and
+        // they are longer only where all of it still fits: so no part leaves
+        // as the bar gets wider.
+        let fits = fitting(room_at(Ease::Narrow), &parts_at(Ease::Narrow));
+        let shown = |key: &str| fits.contains(&key);
+        // A name being typed takes the room of the helpers' words.
+        let most = if renaming && look.ease() == Ease::Whole { Ease::Compact } else { look.ease() };
+        let ease = [Ease::Whole, Ease::Compact]
+            .into_iter()
+            .filter(|ease| *ease <= most)
+            .find(|ease| {
+                let taken = parts_at(*ease).into_iter().filter(|(key, _)| shown(key)).fold(px(0.), |sum, (_, least)| sum + least);
+                taken <= room_at(*ease)
+            })
+            .unwrap_or(Ease::Narrow);
+        let gap = ease.gap();
+        let question = question_at(ease);
+        let helper_labels = helpers_at(ease);
+        let [working, waiting] = helper_labels;
+        let helper_labels = [working.filter(|_| shown("helpers")), waiting.filter(|_| shown("helpers-waiting"))];
+
+        let detail_pills = details.iter().filter(|d| shown(d.key)).map(|d| {
             let selector = format!("{key}-{}", d.key);
-            let whole = look.pill_width(d.label, cx);
-            look.trim(if d.key == "ctx" { capsule_soft(p, text(d.label)) } else { capsule_gel(d.gel, false, text(d.label)) })
+            let whole = ease.pill_width(d.label, if d.key == "ctx" { FontWeight::NORMAL } else { FontWeight::BOLD }, window);
+            ease.trim(if d.key == "ctx" { capsule_soft(p, text(d.label)) } else { capsule_gel(d.gel, false, text(d.label)) })
                 .flex_grow(1.)
                 .flex_shrink(1.)
                 .flex_basis(whole.min(u(d.cap)))
-                .min_w(u(30.))
+                .min_w(u(PILL_LEAST))
                 .max_w(whole)
                 .id(SharedString::from(selector.clone()))
                 .debug_selector(|| selector.clone())
                 .tip(self.tips, p, d.tip.clone())
         });
-        let folder_pill =
-            folder_label.zip(folder.as_ref()).filter(|_| look.shows("folder", renaming)).map(|((label, path, worktree), folder_key)| {
-                let selector = format!("{key}-folder");
-                let icon = div()
-                    .relative()
-                    .flex_none()
-                    .w(u(11.))
-                    .h(u(7.))
-                    .mt(u(2.))
-                    .rounded(u(1.))
-                    .bg(neutral.text)
-                    .child(div().absolute().top(u(-2.)).left_0().w(u(5.)).h(u(3.)).rounded(u(1.)).bg(neutral.text));
-                let content = div()
-                    .flex()
-                    .min_w_0()
-                    .gap(u(4.))
-                    .items_center()
-                    .child(icon)
-                    .child(text(label).when(paths.is_guest(), |d| d.text_ellipsis_start()))
-                    .children(worktree.then(|| div().flex_none().text_size(u(13.)).child("⎇")));
-                let key = folder_key.clone();
-                let shown = path.map(str::to_owned);
-                // A new target retires the old tooltip without resetting the button's focus.
-                let tip_id = SharedString::from(format!("folder-tip:{label}\n{}", path.unwrap_or_default()));
-                let tips = std::iter::once(label.into()).chain(path.map(|path| paths.full_display(path).into_owned().into())).collect();
-                let tip = div().id(tip_id).absolute().inset_0().tip(self.tips, p, tips);
-                apart(look.trim(capsule_gel(neutral, true, content)), &self.carry)
-                    .flex_shrink(1.)
-                    .min_w(u(if worktree { 46. } else { 32. }))
-                    .max_w(u(FOLDER_MAX))
-                    .id(SharedString::from(selector.clone()))
-                    .selector(move || selector.clone())
-                    .child(tip)
-                    .when(!paths.is_guest(), |d| {
-                        d.cursor_pointer()
-                            .map(|control| key_target(control, p, H_PILL / 2.).tab_stop(tab_stops))
-                            .on_click(cx.listener(move |b, _, _, cx| b.open_launch_folder(key.clone(), shown.clone(), cx)))
-                    })
-            });
+        let folder_pill = folder_label.zip(folder.as_ref()).filter(|_| shown("folder")).map(|((label, path, worktree), folder_key)| {
+            let selector = format!("{key}-folder");
+            const ICON_W: f32 = 11.;
+            const GAP: f32 = 4.;
+            const WORKTREE: &str = "⎇";
+            let worktree_size = u(13.);
+            let whole = ease.pill_width(label, FontWeight::BOLD, window)
+                + u(ICON_W + GAP)
+                + if worktree { u(GAP) + words_width(WORKTREE, worktree_size, FontWeight::BOLD, window) } else { px(0.) };
+            let icon = div()
+                .relative()
+                .flex_none()
+                .w(u(ICON_W))
+                .h(u(7.))
+                .mt(u(2.))
+                .rounded(u(1.))
+                .bg(neutral.text)
+                .child(div().absolute().top(u(-2.)).left_0().w(u(5.)).h(u(3.)).rounded(u(1.)).bg(neutral.text));
+            let content = div()
+                .flex()
+                .min_w_0()
+                .gap(u(GAP))
+                .items_center()
+                .child(icon)
+                .child(text(label).when(paths.is_guest(), |d| d.text_ellipsis_start()))
+                .children(worktree.then(|| div().flex_none().text_size(worktree_size).child(WORKTREE)));
+            let key = folder_key.clone();
+            let shown = path.map(str::to_owned);
+            // A new target retires the old tooltip without resetting the button's focus.
+            let tip_id = SharedString::from(format!("folder-tip:{label}\n{}", path.unwrap_or_default()));
+            let tips = std::iter::once(label.into()).chain(path.map(|path| paths.full_display(path).into_owned().into())).collect();
+            let tip = div().id(tip_id).absolute().inset_0().tip(self.tips, p, tips);
+            apart(ease.trim(capsule_gel(neutral, true, content)), &self.carry)
+                .flex_grow(1.)
+                .flex_shrink(1.)
+                .flex_basis(whole.min(u(FOLDER_CAP)))
+                .min_w(u(if worktree { WORKTREE_LEAST } else { FOLDER_LEAST }))
+                .max_w(whole)
+                .id(SharedString::from(selector.clone()))
+                .selector(move || selector.clone())
+                .child(tip)
+                .when(!paths.is_guest(), |d| {
+                    d.cursor_pointer()
+                        .map(|control| key_target(control, p, H_PILL / 2.).tab_stop(tab_stops))
+                        .on_click(cx.listener(move |b, _, _, cx| b.open_launch_folder(key.clone(), shown.clone(), cx)))
+                })
+        });
         let control = |suffix: &str| {
             let key = format!("{key}-{suffix}");
             apart(div(), &self.carry).flex_none().id(SharedString::from(key.clone())).selector(move || key.clone()).cursor_pointer()
         };
-        let draft = live.draft_tag().map(|tag| tag.replace(" · ", ", "));
-        let show_minimize = matches!(at, MenuAt::Pane(_)) && look.shows("unseat", renaming);
-        let show_close = matches!(at, MenuAt::Pane(_));
-        let (button_w, gap, pad) = if look.width < 190. { (18., 3., 4.) } else { (H, if look.narrow() { 3. } else { 5. }, 5.) };
         let from = match at {
             MenuAt::Pane(i) if !look.peek => Some(i),
             _ => None,
@@ -495,32 +632,37 @@ impl Board {
                 )
                 .when(self.carry.read(cx).carried() == Some(place), |bar| bar.opacity(carry::TAKEN))
             })
-            .child(if look.tight() {
+            .child(if !shown("word") {
                 status_dot(p, status)
                     .id(SharedString::from(format!("{key}-status")))
                     .tip(self.tips, p, vec![status.word().into()])
                     .into_any_element()
             } else {
-                look.trim(status_chip(p, status)).into_any_element()
+                ease.trim(status_chip(p, status)).debug_selector(|| format!("{key}-word")).into_any_element()
             })
-            .children(live.question_tag(look.narrow()).filter(|_| look.shows("question", renaming)).map(|label| {
+            .children(question.as_ref().filter(|_| shown("question")).map(|label| {
                 let selector = format!("{key}-question");
-                look.trim(capsule_gel(Gel::attention(p), false, text(&label)))
+                ease.trim(capsule_gel(Gel::attention(p), false, text(label)))
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .tip(self.tips, p, live.question_tip().into_iter().collect())
             }))
-            .children(draft.as_ref().filter(|_| look.shows("draft", renaming)).map(|label| {
+            .children(draft.as_ref().filter(|_| shown("draft")).map(|label| {
                 let gel = Gel::attention(p);
-                look.trim(capsule_gel(gel, false, text(label)))
+                let whole = ease.pill_width(label, FontWeight::BOLD, window);
+                let selector = format!("{key}-draft");
+                ease.trim(capsule_gel(gel, false, text(label)))
+                    .flex_grow(1.)
                     .flex_shrink(1.)
-                    .min_w(u(30.))
-                    .max_w(u(82.))
-                    .id(SharedString::from(format!("{key}-draft")))
+                    .flex_basis(whole.min(u(DRAFT_CAP)))
+                    .min_w(u(PILL_LEAST))
+                    .max_w(whole)
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector.clone())
                     .tip(self.tips, p, live.draft_tip())
             }))
             .child(name)
-            .children(self.helpers(p, (&key, pills_look), (place, &owner), counts, tab_stops, cx))
+            .children(self.helpers(p, (&key, ease), (place, &owner), counts, helper_labels, tab_stops))
             .children(folder_pill)
             .children(detail_pills)
             .child(
@@ -544,7 +686,8 @@ impl Board {
                     }))
                     .child(Button::new("", "…").w(u(button_w)).face(p)),
             );
-        if let (MenuAt::Pane(i), true) = (at, show_minimize) {
+        if let MenuAt::Pane(i) = at {
+            let id = place.clone();
             bar = bar.child(
                 flat_key_target(control("unseat"), p, R)
                     .tab_stop(tab_stops)
@@ -554,9 +697,6 @@ impl Board {
                     }))
                     .child(Button::new("", "–").flat().w(u(button_w)).face(p)),
             );
-        }
-        if show_close {
-            let id = place.clone();
             bar = bar.child(
                 flat_key_target(control("delete"), p, R)
                     .tab_stop(tab_stops)
@@ -569,11 +709,14 @@ impl Board {
             return bar.into_any_element();
         }
 
-        let inset = u(pad + (button_w + 2. + gap) * (usize::from(show_minimize) + usize::from(show_close)) as f32);
         let menu_bar = self.menu_bar.get();
+        // Under its own button, but on a pane at the window's left, where its
+        // lines need the room under the other two.
+        let under = u(if in_pane { pad + (button_w + 2. + gap) * 2. } else { pad });
+        let inset = menu_bar.map_or(under, |(bar, _)| under.min((bar.right() - u(MENU_MARGIN + 160.)).max(px(0.))));
         let width = menu_bar.map_or(u(160.), |(bar, _)| (bar.right() - inset - u(MENU_MARGIN)).min(u(260.)));
         let mut lines = Vec::new();
-        for d in details.iter().filter(|d| !d.label.is_empty() && !look.shows(d.key, renaming)) {
+        for d in details.iter().filter(|d| !d.label.is_empty() && !shown(d.key)) {
             let label = match d.key {
                 "ctx" => &context,
                 "model" => &model.full,
@@ -587,7 +730,7 @@ impl Board {
             }
             lines.push(Line::Item(MenuItem::information(format!("menu-{}", d.key), title).truncate(self.tips, tips)));
         }
-        if let Some(((label, path, worktree), key)) = folder_label.zip(folder.as_ref()).filter(|_| !look.shows("folder", renaming)) {
+        if let Some(((label, path, worktree), key)) = folder_label.zip(folder.as_ref()).filter(|_| !shown("folder")) {
             let tips = std::iter::once(label.into()).chain(path.map(|path| paths.full_display(path).into_owned().into())).collect();
             let icon = if worktree { " ⎇" } else { "" };
             if paths.is_guest() {
@@ -599,13 +742,8 @@ impl Board {
                 lines.push(self.action("folder", row, tips, cx, move |b, _, cx| b.open_launch_folder(key.clone(), shown.clone(), cx)));
             }
         }
-        if let Some(draft) = draft.filter(|_| !look.shows("draft", renaming)) {
+        if let Some(draft) = draft.filter(|_| !shown("draft")) {
             lines.push(Line::Item(MenuItem::information("menu-draft", draft).truncate(self.tips, live.draft_tip())));
-        }
-        if let (MenuAt::Pane(i), false) = (at, show_minimize) {
-            lines.push(
-                self.action("unseat", "Minimize".into(), vec![], cx, move |b, _, cx| b.workspace().update(cx, |w, cx| w.unseat(i, cx))),
-            );
         }
         if !lines.is_empty() {
             lines.push(Line::Rule);
@@ -781,22 +919,31 @@ mod tests {
         assert_eq!(menu_height(&lines, u(200.)), u(71.));
     }
 
+    /// The first part with no room goes, and with it all that matter less,
+    /// though one of them would fit.
+    #[test]
+    fn the_least_important_parts_leave_a_full_bar_first() {
+        let parts = [("question", px(40.)), ("folder", px(50.)), ("word", px(80.)), ("ctx", px(10.))];
+        assert_eq!(fitting(px(180.), &parts), ["question", "folder", "word", "ctx"]);
+        assert_eq!(fitting(px(179.), &parts), ["question", "folder", "word"]);
+        assert_eq!(fitting(px(100.), &parts), ["question", "folder"]);
+        assert_eq!(fitting(px(89.), &parts), ["question"]);
+        assert!(fitting(px(-5.), &parts).is_empty());
+    }
+
     #[test]
     fn pane_details_shed_in_order_at_the_widths_of_the_pane() {
         let look = |width| BarLook { width, peek: false };
-        for (width, compact, hidden) in [
-            (920., false, vec![]),
-            (760., true, vec![]),
-            (700., true, vec!["effort", "ctx"]),
-            (520., true, vec!["effort", "ctx", "unseat"]),
-            (380., true, vec!["effort", "ctx", "unseat", "model"]),
-            (160., true, vec!["effort", "ctx", "unseat", "model", "folder", "account"]),
+        for (width, ease, hidden) in [
+            (920., Ease::Whole, vec![]),
+            (760., Ease::Compact, vec![]),
+            (700., Ease::Compact, vec!["effort", "ctx"]),
+            (420., Ease::Narrow, vec!["effort", "ctx", "model"]),
+            (160., Ease::Narrow, vec!["effort", "ctx", "model", "folder", "account"]),
         ] {
-            assert_eq!(look(width).compact(), compact);
-            let actual: Vec<_> = ["effort", "ctx", "unseat", "model", "folder", "account"]
-                .into_iter()
-                .filter(|key| !look(width).shows(key, false))
-                .collect();
+            assert_eq!(look(width).ease(), ease);
+            let actual: Vec<_> =
+                ["effort", "ctx", "model", "folder", "account"].into_iter().filter(|key| !look(width).shows(key, false)).collect();
             assert_eq!(actual, hidden);
         }
     }

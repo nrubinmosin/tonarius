@@ -1,6 +1,6 @@
 //! The kit (ADR-0036): every part the window is drawn with, in one place.
 //! Gruvbox's colors (theme.rs) on Snow Leopard's Aqua: gel lozenges with
-//! a gloss over their upper half and a caustic glow at the bottom, the blue
+//! a gloss over their upper half and a caustic glow at the bottom, the burgundy
 //! gel for what is chosen or main, the red gel for what destroys, words in
 //! the accent for a link, sunken wells to type in, rounded cards and regions lifted by tone and a soft
 //! shadow rather than a line, capsules and beads for a status, quiet tags for a kind, source lists
@@ -26,15 +26,15 @@ mod window_controls;
 pub(crate) use badge::drawn_status;
 #[cfg_attr(not(feature = "shots"), allow(unused_imports))]
 pub use badge::{
-    COUNT_DOT, PILL_PAD, badge, capsule, capsule_gel, capsule_raised, capsule_soft, count_dot, dot, dot_on_gel, helper_pills, hollow_dot,
-    quoted, row_dot, status_chip, status_dot, status_fill, tag,
+    COUNT_DOT, PILL_PAD, badge, capsule, capsule_gel, capsule_raised, capsule_soft, count_dot, dot, dot_in_row, dot_on_gel, helper_pills,
+    hollow_dot, quoted, row_badge, row_dot, row_mark, status_chip, status_dot, status_fill, tag,
 };
 pub use button::{Button, OnClick, Segment, Segmented, button, close_box, face, link, primary, segmented, toggle};
 #[cfg_attr(not(feature = "shots"), allow(unused_imports))]
 pub use choice::{Tick, check, check_part, radio, stepper, switch};
 pub use frame::{
     Confirm, Tone, account_meter, alert, card, field, frame, frame_title, frame_with_controls, inset, marked, meter, next_setting_row,
-    note, path_text, section, setting_row, sheet, well,
+    note, path_text, row_meter, section, setting_row, sheet, well,
 };
 pub(crate) use frame::{alert_content, frame_with_close_focus};
 pub use menu::{DropItem, Dropdown, Line, MenuItem, Pick, caret, menu};

@@ -20,6 +20,8 @@ use gpui::{
     AnyElement, App, ClickEvent, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
     RenderOnce, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, anchored, deferred, div,
 };
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 pub(crate) const PANE_MENU_ROW_H: f32 = 18.;
 
@@ -83,7 +85,7 @@ impl MenuItem {
 
     /// A read-only value in a menu, drawn as ordinary text.
     pub fn information(id: impl Into<String>, label: impl Into<SharedString>) -> MenuItem {
-        let mut item = Self::new(id, label, std::rc::Rc::new(|_, _| {})).enabled(false);
+        let mut item = Self::new(id, label, Rc::new(|_, _| {})).enabled(false);
         item.informational = true;
         item
     }
@@ -185,13 +187,20 @@ fn menu_list(
     let any_tick = lines.iter().any(|l| matches!(l, Line::Item(i) if i.ticked));
     let selector = id.to_owned();
     let mut first = keyboard.map(|(_, first)| first);
+    let stops: Rc<[String]> = lines
+        .iter()
+        .filter_map(|l| match l {
+            Line::Item(item) if item.enabled && item.keyboard => Some(item.id.clone()),
+            _ => None,
+        })
+        .collect();
     let row_height = u(if keyboard.is_some() { PANE_MENU_ROW_H } else { H });
     let rows = lines.into_iter().enumerate().map(|(index, row)| {
         let focus = match &row {
             Line::Item(item) if item.enabled && item.keyboard => first.take().cloned(),
             _ => None,
         };
-        line(p, any_tick, row, tips, row_height, keyboard.map(|(scroll, _)| (scroll.clone(), index, focus)))
+        line(p, any_tick, row, tips, row_height, keyboard.map(|(scroll, _)| (scroll.clone(), index, focus.map(|f| (f, stops.clone())))))
     });
     let area = scroll(id_of("menu-scroll"), p, div().flex().flex_col().min_h_0().p(u(4.)).children(rows)).gutter_on_overflow();
     let area = match keyboard {
@@ -215,27 +224,50 @@ fn menu_list(
         .child(area)
 }
 
+/// The handle a menu's opener gives the keyboard to, and the ids of the lines
+/// it stops at.
+type Entry = (FocusHandle, Rc<[String]>);
+
+/// The line the keyboard was on as last drawn, and its handle.
+type LastFocus = RefCell<Option<(SharedString, FocusHandle)>>;
+
+/// A line the keyboard stops at, with a handle of its own by its id, so that it
+/// stays on that action as lines come and go. The first line takes it from
+/// the menu's entry, and from a line that left while the keyboard was on it.
 #[derive(IntoElement)]
 struct FocusRow {
     id: SharedString,
     row: Stateful<Div>,
     scroll: ScrollHandle,
     index: usize,
-    first: Option<FocusHandle>,
+    first: Option<Entry>,
 }
 
 impl RenderOnce for FocusRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let key = SharedString::from(format!("menu-row-focus-{}", self.id));
-        let state = window.use_keyed_state(key, cx, |_, cx| (cx.focus_handle().tab_stop(true), std::cell::Cell::new(false)));
+        let state = window.use_keyed_state(key, cx, |_, cx| (cx.focus_handle().tab_stop(true), Rc::new(Cell::new(false))));
         let (focus, was_focused) = state.read(cx);
-        let focus = self.first.as_ref().unwrap_or(focus);
+        let (focus, was_focused) = (focus.clone(), was_focused.clone());
+        let last = window.use_keyed_state("menu-last-focus", cx, |_, _| LastFocus::default());
+        if let Some((entry, stops)) = &self.first {
+            let left = |(id, handle): &(SharedString, FocusHandle)| {
+                let id: &str = id;
+                handle.is_focused(window) && !stops.iter().any(|stop| stop == id)
+            };
+            if entry.is_focused(window) || last.read(cx).borrow().as_ref().is_some_and(left) {
+                window.focus(&focus, cx);
+            }
+        }
         let focused = focus.is_focused(window);
+        if focused {
+            last.read(cx).replace(Some((self.id.clone(), focus.clone())));
+        }
         let previously_focused = was_focused.replace(focused);
         if focused && !previously_focused {
             self.scroll.scroll_to_item(self.index);
         }
-        self.row.track_focus(focus)
+        self.row.track_focus(&focus)
     }
 }
 
@@ -245,7 +277,7 @@ fn line(
     l: Line,
     tips: Option<bool>,
     row_height: Pixels,
-    scroll: Option<(ScrollHandle, usize, Option<FocusHandle>)>,
+    scroll: Option<(ScrollHandle, usize, Option<Entry>)>,
 ) -> AnyElement {
     match l {
         Line::Rule => fade(p).into_any_element(),
@@ -457,7 +489,57 @@ fn grouped(id: &str, items: Vec<DropItem>) -> Vec<Line> {
 mod tests {
     use super::*;
     use gpui::{Context, Modifiers, Render, TestAppContext, Window, point};
-    use std::{cell::Cell, rc::Rc};
+
+    /// The keyboard stays on its action while lines come before it, and goes to
+    /// the first line once its own is gone.
+    #[gpui::test]
+    fn the_keyboard_stays_on_its_action_as_lines_come_and_go(cx: &mut TestAppContext) {
+        struct Changing {
+            ids: Vec<&'static str>,
+            picked: Rc<Cell<Option<&'static str>>>,
+            scroll: ScrollHandle,
+            entry: FocusHandle,
+        }
+
+        impl Render for Changing {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let item = |id: &&'static str| {
+                    let (id, picked) = (*id, self.picked.clone());
+                    Line::Item(MenuItem::new(id, id, Rc::new(move |_, _| picked.set(Some(id)))).keyboard())
+                };
+                let lines = self.ids.iter().map(item).collect();
+                menu_with_scroll("changing", &Palette::light(), u(180.), lines, Some((&self.scroll, &self.entry)))
+            }
+        }
+
+        let picked = Rc::new(Cell::new(None));
+        let (view, cx) = cx.add_window_view(|_, cx| Changing {
+            ids: vec!["copy", "rename"],
+            picked: picked.clone(),
+            scroll: ScrollHandle::new(),
+            entry: cx.focus_handle().tab_stop(true),
+        });
+        let entry = view.read_with(cx, |v, _| v.entry.clone());
+        cx.update(|window, cx| window.focus(&entry, cx));
+        cx.run_until_parked();
+        for (ids, on) in [
+            (vec!["copy", "rename"], "copy"),
+            (vec!["folder", "copy", "rename"], "copy"),
+            (vec!["copy", "rename"], "copy"),
+            (vec!["folder", "rename"], "folder"),
+            (vec!["rename"], "rename"),
+        ] {
+            view.update(cx, |v, cx| {
+                v.ids = ids.clone();
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let keystroke = gpui::Keystroke::parse("enter").unwrap();
+            cx.simulate_event(KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            assert_eq!(picked.take(), Some(on), "of {ids:?}");
+        }
+    }
 
     #[gpui::test]
     fn a_long_menu_scrolls_to_its_last_action_with_the_aqua_track(cx: &mut TestAppContext) {

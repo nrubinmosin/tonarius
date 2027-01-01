@@ -1,5 +1,5 @@
 //! A box to tick, a radio, a toggle and a stepper, every one drawn (never a
-//! font's glyph): a sunken well when off, the blue gel with a mark that
+//! font's glyph): a sunken well when off, the burgundy gel with a mark that
 //! springs in when on, the label beside.
 
 use super::button::{OnClick, id_of};
@@ -80,7 +80,7 @@ fn mark(id: &str, p: &Palette, label: SharedString, tick: Tick, enabled: bool, r
         })
 }
 
-/// A toggle: a sunken track and a knob that slides over, the blue gel
+/// A toggle: a sunken track and a knob that slides over, the burgundy gel
 /// behind it when on.
 #[cfg_attr(not(feature = "shots"), allow(dead_code))]
 pub fn switch(id: &str, p: &Palette, on: bool, enabled: bool, on_click: OnClick) -> Stateful<Div> {

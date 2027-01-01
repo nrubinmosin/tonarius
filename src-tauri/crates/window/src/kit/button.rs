@@ -1,4 +1,4 @@
-//! Buttons: an Aqua lozenge with its label; the blue gel for the main one
+//! Buttons: an Aqua lozenge with its label; the burgundy gel for the main one
 //! or one that is on, the red gel for what destroys, a flat one that only
 //! lights under the pointer; a choice of a few as segments in a well, the
 //! chosen one a gel that pops; a link in a line of text. Each lifts and
@@ -171,7 +171,7 @@ fn off_text(p: &Palette) -> Hsla {
 }
 
 /// A button's gel for its kind. One that takes no click has none of its
-/// kind's color: a faint blue still looks like one to press.
+/// kind's color: a faint burgundy still looks like one to press.
 fn gel_of(p: &Palette, kind: Kind, enabled: bool) -> Gel {
     match kind {
         _ if !enabled => Gel::neutral(p),
