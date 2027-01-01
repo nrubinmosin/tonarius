@@ -34,8 +34,8 @@ Rules for anyone (person or agent) changing Tonarius.
   way the task does not name, or cannot be undone. The plan says what it found
   and what it would do: which files, what changes, what it leaves alone and why.
 - Publishing always waits for the operator's yes: a merge into master, a
-  release, a tag, an image. So does anything that cannot be undone. An agreed
-  plan that names the step is that yes.
+  release, a tag, an image. So does anything that cannot be undone. A task or
+  an agreed plan that names that very step is the yes for it.
 - A finding met along the way that calls for more than the task or the agreed
   plan goes back to the operator, not straight into the code.
 - What a script or a tool can do, the agent does; the operator is asked for
