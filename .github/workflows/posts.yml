@@ -1,7 +1,8 @@
 # Looks for private names in what is written on GitHub itself: issues, comments,
-# reviews, discussions and releases (CONTRIBUTING.md, "Nothing private"). It
-# comes after the fact, since GitHub has no way to refuse a post: a red run tells
-# the owner, and the text is already public.
+# reviews, discussions, milestones and releases (CONTRIBUTING.md, "Nothing
+# private"). It comes after the fact, since GitHub has no way to refuse a post: a
+# red run tells the owner, and the text is already public. A comment on a commit
+# starts no workflow: commit-comments.yml reads those.
 #
 # Only what the owner's account wrote is checked, which is what agents post with:
 # scripts/check-private-event.sh says why, and passes over the rest. Text it
@@ -25,6 +26,8 @@ on:
     types: [created, edited]
   discussion_comment:
     types: [created, edited]
+  milestone:
+    types: [created, edited]
   release:
     types: [published, edited]
 
@@ -35,7 +38,7 @@ jobs:
   # Not private-names: a review starts this too, and a required check is known by
   # its name alone.
   posted-text:
-    if: github.event.sender.login == github.repository_owner
+    if: ${{ github.event.sender.login == github.repository_owner }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

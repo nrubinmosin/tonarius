@@ -3,10 +3,10 @@
 # what is read, with names made up for it.
 # Run: sh scripts/check-private-event.test.sh
 # Needs git, and jq as the script does: without jq it is passed over on a
-# person's machine, and fails in CI.
+# person's machine, which the gate shows as SKIPPED, and fails in CI.
 
 if ! command -v jq >/dev/null; then
-    echo 'check-private-event: not tested, as there is no jq here' >&2
+    echo 'SKIPPED: there is no jq here' >&2
     [ -z "$CI" ] || exit 1
     exit 0
 fi
@@ -21,6 +21,9 @@ GITHUB_EVENT_PATH=$tmp/event.json
 GITHUB_REPOSITORY=olive/r
 export CI PRIVATE_NAMES GITHUB_EVENT_PATH GITHUB_REPOSITORY
 at=@
+: >"$tmp/gitconfig"
+GIT_CONFIG_GLOBAL=$tmp/gitconfig
+export GIT_CONFIG_GLOBAL
 
 cd "$tmp" || exit 2
 git init -q -b master repo && cd repo || exit 2
@@ -66,9 +69,15 @@ event 0 'a clean release' '' "$(release 'github-actions[bot]' v1 x)"
 # Where the post is, and how the owner sees the name.
 comment="\"issue\":{$owner,\"title\":\"x\"},\"comment\":{$owner,\"body\":\"quillfern\",\"html_url\":\"https://github.com/olive/r/issues/5#issuecomment-9\",\"url\":\"https://api.github.com/repos/olive/r/issues/comments/9\"}"
 event 1 "a comment's address" 'Where it is: https://github.com/olive/r/issues/5#issuecomment-9' "$comment"
-event 1 "a comment's command" "gh api repos/olive/r/issues/comments/9 --jq '.title, .name, .tag_name, .body' | sh scripts/check-private.sh --text -" "$comment"
+event 1 "a comment's command" "gh api repos/olive/r/issues/comments/9 --jq '.title, .name, .tag_name, .body, .description' | sh scripts/check-private.sh --text -" "$comment"
 event 1 "a review's command" 'gh api repos/olive/r/pulls/5/reviews/9 --jq' "\"pull_request\":{$owner},\"review\":{$owner,\"id\":9,\"body\":\"quillfern\",\"pull_request_url\":\"https://api.github.com/repos/olive/r/pulls/5\"}"
 event 1 "a discussion's command" '--text FILE' "\"discussion\":{$owner,\"title\":\"quillfern\",\"body\":\"x\"}"
+milestone() { # $1 = title, $2 = description
+    printf '"action":"created","milestone":{"creator":{"login":"olive"},"title":"%s","description":%s,"html_url":"https://github.com/olive/r/milestone/3","url":"https://api.github.com/repos/olive/r/milestones/3"}' "$1" "$2"
+}
+event 1 "a milestone's title" 'title:1: a private name' "$(milestone quillfern null)"
+event 1 "a milestone's description" 'gh api repos/olive/r/milestones/3 --jq' "$(milestone x '"for quillfern"')"
+event 0 'a clean milestone' '' "$(milestone x null)"
 event 0 'a deleted account' 'not checked' '"issue":{"user":null,"title":"quillfern","body":"x"}'
 event 2 'an event of another kind' 'cannot be read' '"x":1'
 
@@ -84,7 +93,17 @@ event 0 "a stranger's pull request" 'only the general patterns' "$(pull "$strang
 event 1 "an address in a stranger's pull request" 'an email address' "$(pull "$stranger" "jane${at}corp.io" x "$clean")"
 # The address a commit carries, and whose GitHub says the commit is: $WHOSE.
 mkdir "$tmp/bin"
-printf '#!/bin/sh\necho "$WHOSE"\n' >"$tmp/bin/gh"
+cat >"$tmp/bin/gh" <<'SH'
+#!/bin/sh
+case $*$PAGES in
+    "api repos/olive/r --jq .fork"*) echo "$IS_FORK" ;;
+    *"/comments?per_page=100&page="*"$PAGES")
+        page=$PAGES/${2##*=}
+        if [ -e "$page" ]; then cat "$page"; else echo '[]'; fi
+        ! grep -q '^<' "$page" 2>/dev/null ;;
+    *) echo "$WHOSE" ;;
+esac
+SH
 chmod +x "$tmp/bin/gh"
 before=$PATH
 PATH=$tmp/bin:$PATH
@@ -98,6 +117,47 @@ case $out in *corp.example* | *'Where it is'*) printf 'FAIL: the address, or a f
 event 0 "an address in a pull request from a fork" '' "$(pull "$stranger" x x "$addressed" sam/r)"
 WHOSE=sam
 event 0 "another account's address on a commit" "not the maintainer's account" "$(pull "$owner" x slice/x "$addressed")"
+# Comments on commits, which no event brings: every page of them.
+PAGES=$tmp/pages
+IS_FORK=false
+export PAGES IS_FORK
+comments() { # $1 = exit code, $2 = what is tried, $3 = text it must say, then the pages
+    code=$1 what=$2 says=$3
+    shift 3
+    rm -rf "$PAGES" && mkdir "$PAGES"
+    page=0
+    for text; do page=$((page + 1)); printf '%s\n' "$text" >"$PAGES/$page"; done
+    out=$(GITHUB_EVENT_PATH= sh "$here/check-private-event.sh" --commit-comments 2>&1)
+    got=$?
+    [ "$got" = "$code" ] || { printf 'FAIL: %s: expected exit %s, got %s\n%s\n' "$what" "$code" "$got" "$out" >&2; fail=1; }
+    case $out in *"$says"*) ;; *) printf 'FAIL: %s: it does not say: %s\n%s\n' "$what" "$says" "$out" >&2; fail=1 ;; esac
+    case $out in *uillfern*) printf 'FAIL: %s: the log gives the name\n%s\n' "$what" "$out" >&2; fail=1 ;; esac
+}
+said() { # $1 = who, $2 = the comment's number, $3 = its text
+    printf '{"user":%s,"body":"%s","html_url":"https://github.com/olive/r/commit/abc#commitcomment-%s","url":"https://api.github.com/repos/olive/r/comments/%s"}' "$1" "$3" "$2" "$2"
+}
+olive='{"login":"olive"}'
+comments 0 'no comments' 'owner: 0, all checked.' '[]'
+comments 0 "a stranger's comment and a deleted account's" 'owner: 1, all checked.' "[$(said '{"login":"sam"}' 1 quillfern),$(said null 2 quillfern),$(said "$olive" 3 'a\n\nfine')]"
+comments 1 "the owner's comment on a commit" '#commitcomment-4' "[$(said "$olive" 4 'a\nquillfern'),$(said "$olive" 5 fine)]"
+comments 1 'one on a later page' 'gh api repos/olive/r/comments/7 --jq' "[$(said "$olive" 6 fine)]" "[$(said "$olive" 7 quillfern)]"
+comments 1 'a page with none of the owner' 'owner: 1, all checked.' "[$(said null 2 x)]" "[$(said "$olive" 7 quillfern)]"
+comments 2 'a page GitHub does not give' 'did not finish: page 2 cannot be read. Comments on commits by the repository'"'"'s owner checked before that: 1.' \
+    "[$(said "$olive" 6 quillfern)]" '<html>' "[$(said "$olive" 7 fine)]"
+comments 2 'an answer of another kind' 'did not finish: page 1 is no list' '{"message":"Not Found"}'
+comments 2 'an empty answer' 'did not finish: page 1 is no list' ''
+IS_FORK=
+comments 2 'no word on whether it is a fork' 'did not finish' "[$(said "$olive" 6 fine)]"
+# A fork has no secret, and its scan goes by the general patterns.
+secret=$PRIVATE_NAMES
+PRIVATE_NAMES=
+IS_FORK=false
+comments 2 'no secret' 'needs it' "[$(said "$olive" 6 fine)]"
+IS_FORK=true
+comments 0 'no secret in a fork' 'owner: 1, all checked.' "[$(said "$olive" 6 fine)]"
+comments 1 'an address in a fork' 'an email address' "[$(said "$olive" 6 "jane${at}corp.io")]"
+PRIVATE_NAMES=$secret
+unset PAGES
 PATH=$before
 # Without the secret the owner's text fails, and a fork goes by the patterns.
 for none in '' missing; do

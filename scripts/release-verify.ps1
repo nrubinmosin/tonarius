@@ -5,8 +5,9 @@
 #
 # Every run: the version files agree, and CI (ci.yml) has passed on this very
 # commit, as a push; a run still going is waited for, up to -WaitMinutes, so
-# the tag can be pushed straight after the commit. A run from a v* tag,
-# also needs the tag to name that version, to be annotated, to point at a
+# the tag can be pushed straight after the commit. A run from a v* tag, which
+# is the one that signs, also needs the security checks (security.yml) to have
+# passed on it within a day (security-gate.ps1), the tag to name that version, to be annotated, to point at a
 # commit on the default branch, and CHANGELOG.md to have the version's intro,
 # which the release's text is, within its limits.
 #
@@ -27,6 +28,7 @@ param(
 )
 . "$PSScriptRoot/lib.ps1"
 . "$PSScriptRoot/release-lib.ps1"
+. "$PSScriptRoot/security-gate.ps1"
 
 # A GET on the REST API, parsed; throws on any failure, a 404 included.
 function Get-Api([string]$Path) {
@@ -105,6 +107,12 @@ while ($true) {
     }
     Write-Host "CI on $Sha is $verdict; checking again in 30 s"
     Start-Sleep -Seconds 30
+}
+
+if ($plan.Signed) {
+    Assert-SecurityPassed -Repo $Repo -Sha $Sha -Ref $Ref
+} else {
+    Write-Host 'The security checks are not asked about: nothing is signed with a key that counts'
 }
 
 $outputs = [ordered]@{

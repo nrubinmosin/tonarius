@@ -6,6 +6,8 @@ body:
     attributes:
       value: |
         Security problems go through [private reporting](https://github.com/nrubinmosin/tonarius/security/advisories/new) (SECURITY.md), never here.
+        What is posted here stays public for good. Give no lines of the log, no screenshot of your own work and no name of an account, project, chat, environment, computer or person, and no path.
+        What cannot be told without real names goes through [private reporting](https://github.com/nrubinmosin/tonarius/security/advisories/new) too.
         Search [open and closed issues](https://github.com/nrubinmosin/tonarius/issues?q=is%3Aissue) first; a comment on an existing one beats a new one.
 
   - type: input
@@ -52,7 +54,7 @@ body:
     id: what
     attributes:
       label: What happened
-      description: The symptom, as you saw it.
+      description: The symptom, as you saw it, with invented names in place of real ones.
     validations:
       required: true
 
@@ -81,9 +83,34 @@ body:
       label: Session details
       description: Permission mode (Claude Code) or approval and sandbox (Codex); a worktree box, Tonarius's tools, a helper or a lead — whatever applies.
 
-  - type: textarea
-    id: log
+  - type: input
+    id: when
     attributes:
-      label: Log
-      description: Relevant lines from `tonarius.log`, next to the exe. Tonarius writes no prompts or answers into it, but it has names you gave to chats, account names and paths. Read the lines first and take out what you would rather not share.
-      render: text
+      label: When it happened
+      description: Date and time, with your time zone. It finds the place in your own log if more is asked.
+      placeholder: "2027-03-14, about 16:20 UTC+1"
+
+  - type: dropdown
+    id: part
+    attributes:
+      label: Part of Tonarius
+      options:
+        - Chats, panes and boards
+        - Starting or resuming a session
+        - Helpers and Tonarius tools
+        - Accounts and usage limits
+        - Library
+        - Docker environments
+        - Settings
+        - Installing or updating
+        - Something else
+    validations:
+      required: true
+
+  - type: textarea
+    id: error
+    attributes:
+      label: The error, in general words
+      description: How the message reads, with invented names in place of real ones. No lines of the log.
+      placeholder: |
+        A notice said the account "work" could not start a chat in the folder "demo": access was denied.

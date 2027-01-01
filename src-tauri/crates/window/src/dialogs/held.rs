@@ -36,6 +36,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Said with every request, where Docker commands are allowed: a build raises
+/// none of its own (threat model R22).
+pub(super) const BUILDS: &str = "Docker builds are not asked about: they reach the network and can pass some container limits.";
+
 /// How long the proxy holds one that nobody reads.
 const HOLDS: Duration = Duration::from_secs(10 * 60);
 
@@ -724,6 +728,7 @@ impl Render for View {
                 .min_h_0()
                 .child(scroll)
                 .child(ui::fade(&p))
+                .child(div().flex_none().px(u(14.)).pt(u(8.)).child(div().selector(|| "held-builds".into()).child(BUILDS)))
                 .child(div().flex_none().px(u(14.)).pt(u(8.)).child(status))
                 .children(more)
                 .child(buttons),

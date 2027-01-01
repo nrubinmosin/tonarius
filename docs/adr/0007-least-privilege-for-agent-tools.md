@@ -21,7 +21,7 @@ own privilege**; escalation happens only through an explicit user setting.
   mode; Codex sandbox, approval and network, compared exactly
   (`agents/privilege.rs` `settle_mode`), unless Settings → Helpers →
   `helpersAboveCaller` is on (off by default).
-- No helper is rooted in, inside or above Tonarius's data dir (`reaches_tonarius`).
+- No helper is rooted in, inside or above Tonarius's data dir (`refuse_tonarius`).
 - `tonarius_answer` with `allow`, raw `keys`, or on a list the CLI holds its screen
   on works only on the caller's own descendants, at the privilege the caller
   would need to run that tool unasked (`answer_reach`).

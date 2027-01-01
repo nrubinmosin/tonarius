@@ -510,7 +510,7 @@ impl Places {
 
     /// What depends on whose this PC is and on where Tonarius keeps things.
     fn by_this_pc(&self, path: &Path) -> Option<Reason> {
-        if let Some(why) = self.kept.kept_back(path) {
+        if let Some(why) = self.kept.kept_from_reading(path) {
             return Some(Reason::Kept(why));
         }
         // A profile can lie outside the folder of the profiles, and a part of it

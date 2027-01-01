@@ -372,9 +372,9 @@ the folder's writer could not put there as a file. The account and folder are
 typed first: the window's as `AccountPath` and `AbsPath` (B2);
 `tonarius_account_get`'s account is one Tonarius lists, picked by its name, and a
 `folder` it names is an `AbsPath` checked at the MCP edge (a blank one is none
-named); that folder, or the caller's own where none is named, is refused in or
-above Tonarius's data folder as a spawn's is, before any account or settings file
-is read, though a link in the folder is still resolved as it is looked at
+named); that folder, or the caller's own where none is named, is refused where a
+spawn's is (Tonarius's data folder, the accounts, the Library), before any CLI
+settings file is read, though a link in the folder is still resolved as it is looked at
 (`mcp/dispatch.rs` `folder_arg`, `agents/admission.rs` `refuse_tonarius`).
 
 On Windows a folder either tool is named whose text names a network share, in
@@ -392,9 +392,11 @@ otherwise (`boundary.rs` `derived_ok`: no device or verbatim form,
 part, then `foreign_share`); so are a helper's saved cwd as it is taken back
 after a restart (`background/persist.rs` `home_of`, which then takes the
 helper's folder) and a Codex rollout's cwd (`codex/session/rollouts.rs`
-`in_folder`); a caller's shell folder in Tonarius's own folder is none too, before
-its `.git` is read; a spawn refuses Tonarius's folder before it reads the folder's
-`.git`, and the project that file leads to after; a spawn started afresh after
+`in_folder`); a caller's shell folder in a folder of Tonarius's own (data, accounts, Library) is
+none too, before its `.git` is read, and where it lies in the caller's own worktree
+the call is refused; a link that leads it to a share is not followed (`checkout.rs` `followed`); a spawn refuses those folders before it reads the folder's
+`.git`, and the repository that file leads to after. Of an account only the `.git` of a folder at a
+Codex worktree's exact place is read first; a spawn started afresh after
 a restart holds a kept folder other than the caller's own to `agent_folder`
 again, its caller told why (`agents/spawn/settle.rs` `named_folder_holds`).
 

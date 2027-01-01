@@ -5396,6 +5396,25 @@ fn a_docker_yes_whose_link_goes_is_not_called_refused(cx: &mut TestAppContext) {
     assert!(text.contains("may have been taken") && text.contains("what the command says"), "{text}");
 }
 
+/// What a build can do past the proxy is in view as a request is reviewed,
+/// unscrolled, in a small window too.
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn a_docker_request_says_what_builds_can_do(cx: &mut TestAppContext) {
+    assert_eq!(super::held::BUILDS, "Docker builds are not asked about: they reach the network and can pass some container limits.");
+    let mut d = open(cx);
+    d.cx.simulate_resize(gpui::size(gpui::px(683.), gpui::px(400.)));
+    for scene in ["docker-held", "docker-network-join"] {
+        d.drive("dialog", scene);
+        d.wait(500);
+        let line = d.cx.debug_bounds("held-builds").unwrap_or_else(|| panic!("{scene}: not drawn"));
+        let buttons = d.cx.debug_bounds("held-allow").unwrap();
+        assert!(line.size.height > gpui::px(0.) && line.bottom() <= buttons.top(), "{scene}: {line:?} over {buttons:?}");
+        assert!(line.top() >= gpui::px(0.) && buttons.bottom() <= gpui::px(400.), "{scene}: {line:?}, {buttons:?}");
+        d.press("escape");
+    }
+}
+
 /// Whether a kept yes was saved can be unknown, and no title says it was not.
 #[gpui::test]
 #[cfg(debug_assertions)]

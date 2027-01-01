@@ -246,6 +246,27 @@ Check 'the addresses on the commits are checked with the private names, but not 
     }
     if (-not (Get-Workflow 'pr.yml').Contains('sh scripts/check-private-event.sh')) { throw 'pr.yml does not run check-private-event.sh' }
 }
+Check 'each post has its check: by its event, or once a day where it has none' {
+    $text = Get-Workflow 'posts.yml'
+    # GitHub takes no workflow that names an event it does not know, and
+    # commit_comment is none of its list (events-that-trigger-workflows).
+    if ($text -cmatch '(?m)^  commit_comment:') { throw 'commit_comment starts no workflow' }
+    foreach ($event in 'issues', 'issue_comment', 'milestone', 'release') {
+        if ($text -cnotmatch "(?m)^  ${event}:") { throw "$event does not start it" }
+    }
+    foreach ($by in 'olive', 'sam') {
+        $runs = Test-JobIf $text 'posted-text' @{ 'github.event.sender.login' = $by; 'github.repository_owner' = 'olive' }
+        if ($runs -ne ($by -eq 'olive')) { throw "posted-text, for what $by did" }
+    }
+    # GitHub switches a workflow with a schedule off in an idle repository, and
+    # its other events with it.
+    if ($text -cmatch '(?m)^  schedule:') { throw 'posts.yml has a schedule, and can be switched off for it' }
+    $text = Get-Workflow 'commit-comments.yml'
+    $starts = [regex]::Matches([regex]::Match($text, '(?ms)^on:\n(.*?)^\S').Groups[1].Value, '(?m)^  (\w+):').ForEach({ $_.Groups[1].Value })
+    if ("$starts" -cne 'schedule workflow_dispatch') { throw "the comments on commits are read by: $starts" }
+    $step = @(Get-Steps $text 'commit-comments' | Where-Object { $_ -cmatch '--commit-comments' })
+    if ($step.Count -ne 1 -or $step[0] -cnotmatch 'PRIVATE_NAMES: \$\{\{ secrets\.PRIVATE_NAMES \}\}') { throw 'the comments on commits are not checked with the list' }
+}
 Check 'master fills a cache for every kind of quick run, and makes nothing to hand on' {
     $quick = Get-Workflow 'quick.yml'
     $filled = [regex]::Match($quick, "'(\[`"[^\]]*\])'").Groups[1].Value | ConvertFrom-Json

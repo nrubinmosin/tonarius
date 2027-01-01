@@ -18,7 +18,7 @@
 # so is no failure, and no verdict either, so it exits 3 naming the newer run,
 # which is the one to wait for. What a push there carried in its commits is
 # checked by pushed.yml, which nothing cancels: the wait reads its runs of the
-# whole branch, waits for them, and fails for one that did not pass.
+# whole branch, waits for them, and exits 4 for one that did not pass.
 # -WaitAll waits for the whole run instead. A rerun of the run is followed.
 # A commit can have more than one run (one for the push, one for the pull
 # request): each of them has to succeed. One that failed makes the exit 1, one
@@ -29,11 +29,12 @@
 # Exit codes:
 #   0  every run of the commit that was not stopped succeeded; prints its id, url and every job's conclusion
 #   1  the run did not succeed (or, without -WaitAll, a job of it failed);
-#      prints each failed job with its failing steps and the tail of its log;
-#      or a check of a slice branch's pushed commits did not pass
+#      prints each failed job with its failing steps and the tail of its log
 #   2  -TimeoutMinutes passed first; says what it last saw
 #   3  gh is missing or not logged in, or the repository, branch or commit could
 #      not be worked out, or gh kept failing, or a newer push replaced the run
+#   4  the run succeeded, but a check of a slice branch's pushed commits, this
+#      one's or an earlier push's, did not: the slice is not green
 [CmdletBinding()]
 param(
     # The commit to wait for, a full sha or a prefix of at least 7 characters;

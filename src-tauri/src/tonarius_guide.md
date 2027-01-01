@@ -116,7 +116,9 @@ on one of the user's accounts. Each section below answers the topics `tonarius_g
   mode (effort too), is as the account and the project set it.
 - `readOnly: true` stands for Codex's `sandbox`, so `approval` alone is left to name. For Claude
   Code it takes the edit tools away and settles no mode: name `permissionMode` all the same.
-- `folder` is an absolute path, or `"mine"`: the worktree or folder you work in. Keep it outside, and never above, Tonarius's data folder. For edits
+- `folder` is an absolute path, or `"mine"`: the worktree or folder you work in. Keep it outside, and never above, Tonarius's
+  data folder and accounts folder, and outside its Library folder (a worktree Codex made in an
+  account is fine); a worktree of a repository in one of them is refused too. For edits
   beside other work in the same folder, make a worktree (`git worktree add`), pass it as
   `folder` and remove it once its work is merged or kept: Tonarius makes and removes none.
   Worktrees of one repository share its refs and config.

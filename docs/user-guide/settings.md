@@ -353,6 +353,13 @@ request ends while you read it, the dialog says that too: nothing was allowed
 then. The
 [keyboard](agents-and-tools.md#by-the-keyboard) works as it does for a helper's
 request.
+
+A Docker build does not raise such a request. Any program of the environment
+can run one. Its steps reach the network, and services on Docker's default
+bridge, and a Dockerfile that names a builder of its own (`# syntax=`) can get
+past some limits Tonarius sets for containers. The dialog says so under the
+request ([accepted risk R22](../security/threat-model/accepted-risks.md#r22)).
+
 **Allow once** sends that request if the command is waiting. If the
 command ended, approval lets the same user retry the identical request
 once within ten minutes. Python and Testcontainers clients may receive
@@ -383,8 +390,9 @@ and add the listed folders.
 For a file the dialog shows its containing folder before you approve.
 Read-write binds require a one-time approval each time.
 
-Drive roots, your Windows profile, Tonarius's data directory, and known CLI
-account folders, including the test build's accounts, are always refused.
+Drive roots, your Windows profile, Tonarius's data directory, known CLI
+account folders, including the test build's accounts, and the Library's folder
+are always refused, wherever you keep the last two.
 A mount also fails if it would expose any of those locations or if Tonarius
 cannot verify the source. Docker's error then says that Tonarius refused the path
 without asking you, but not which of these reasons it was, since a program in

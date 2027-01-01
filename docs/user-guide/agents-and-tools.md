@@ -270,7 +270,10 @@ can type into it and answer its model's questions with `scope: "all"`
 - A spawn names its `account`, `folder`, `model` and mode: `permissionMode` for
   Claude Code, `approval` and `sandbox` for Codex. The defaults are asked for in
   words. `"mine"` is the caller's own, for the account and the folder (the
-  worktree the caller works in, if it is in one). `"account"` is what the
+  worktree the caller works in, if it is in one, also where the caller's folder is another
+  worktree of the same repository; if
+  [no helper works there](#where-helpers-do-not-work), or Git does not confirm the worktree,
+  the spawn is refused). `"account"` is what the
   account's and the project's settings say, for the model, the effort and the
   mode. Leave one out, and nothing starts: the refusal lists all that is missing
   and what to write.
@@ -307,15 +310,16 @@ can type into it and answer its model's questions with `scope: "all"`
   folder. For isolation create a worktree yourself with `git worktree add`, pass
   it as `folder`, and remove it when you are done.
 - A `folder` that does not exist is refused at the spawn, and so is one that is not an
-  absolute path with no `.` or `..` part, or that is in or above Tonarius's own folder.
+  absolute path with no `.` or `..` part, or one of
+  [Tonarius's own folders](#where-helpers-do-not-work).
   On Windows a folder on a network share (`\\server\share`) is refused too, as Tonarius
   would connect to the host an agent named: map the share to a drive letter and pass
   that. The folders you pick in the window are not affected. A blank `folder` is none
-  named, and refused. `"mine"` is refused too for a caller that works in Tonarius's folder.
+  named, and refused. `"mine"` is refused too for a caller that works in such a folder.
 - The spawn's `sameFolder` counts other live sessions in reach that share the
   directory, files and git state. Get diagnostics for the model that answered.
-- A helper runs in the mode its spawn names, never in or above Tonarius's data
-  folder. What a mode or a sandbox lets through is the CLI's own, and Tonarius
+- A helper runs in the mode its spawn names, never in one of
+  [Tonarius's own folders](#where-helpers-do-not-work). What a mode or a sandbox lets through is the CLI's own, and Tonarius
   ranks none of them, with one exception: a helper runs **unrestricted** only
   if the session starting it does, or you allow it
   ([Unrestricted helpers](#unrestricted-helpers)).
@@ -369,6 +373,44 @@ can type into it and answer its model's questions with `scope: "all"`
   [the library](library.md#what-a-session-is-told-of-its-role), and the
   library's **For** column can give instructions and skills to leads or
   helpers alone.
+
+### Where helpers do not work
+
+Some folders are closed to helpers, in every mode and on both CLIs:
+
+- **Tonarius's data folder** and the **accounts folder** ([Accounts](accounts.md)
+  shows where that is), everything in them, and every folder that holds one of them.
+  With the accounts in `D:\work\cli-accounts`, no helper works in `D:\work`, and one
+  may work in `D:\work\drafts`. The accounts are in `Documents\tonarius-accounts` unless
+  you chose a folder, so no helper works in **Documents** itself or in your user folder,
+  but in any project there.
+- **The folder of an account that chats or helpers are still on**, and everything in it,
+  after you chose another accounts folder.
+- **The Library's folder** and everything in it. A project that holds the Library is
+  open. In a Docker environment helpers may work in the
+  [Library's copy there](library.md#edits-from-docker-environments).
+
+A link to such a folder, or another spelling of it, is refused as well, and so is a
+worktree of a project in one, wherever the worktree is. The worktrees Codex makes are in
+its account's folder: helpers may work in one as long as its project is open to them.
+One of a project on a network drive takes no helpers, as Tonarius does not look at the
+project there to see whose the worktree is. After an account was renamed, run
+`git worktree repair` in its worktrees first.
+
+A folder whose Git file (`.git`, or `commondir` in the repository's record of a worktree)
+cannot be read as Git reads it is refused too, as nobody can tell where work there goes:
+one of more than 1 MiB, or on Windows one that is not UTF-8 or names a path like `D:x`. A
+worktree made in WSL or a container is open on Windows, unless the path it names is that
+of a closed folder on any drive.
+
+If you choose another accounts or Library folder while
+helpers run, it counts from the next time a helper's CLI starts, for most at their next
+turn: a turn that runs goes on, and the next one fails with the reason. A helper kept
+running to listen for its own helpers takes messages meanwhile, for up to three hours.
+Where either folder is on a share that does not answer, each start of a helper waits for it.
+
+Chats you start yourself are not held to any of this, but a
+chat in such a folder can start helpers only in other folders.
 
 ## Talking to sessions
 

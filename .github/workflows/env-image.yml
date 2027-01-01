@@ -26,9 +26,10 @@ jobs:
   verify:
     if: github.repository == 'nrubinmosin/tonarius'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 85 # up to 80 of them waiting for the security checks
     permissions:
       contents: read
+      actions: read # the runs of security.yml on the commit
     outputs:
       min-tonarius: ${{ steps.meta.outputs.min-tonarius }}
       commit: ${{ steps.meta.outputs.commit }}
@@ -55,6 +56,14 @@ jobs:
           "min-tonarius=$min" >> $env:GITHUB_OUTPUT
           "commit=$commit" >> $env:GITHUB_OUTPUT
       - run: ./scripts/env-image-verify.test.ps1
+      - name: The security checks passed on this commit within a day
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+        run: |
+          . ./scripts/security-gate.ps1
+          Assert-SecurityPassed -Repo $env:GITHUB_REPOSITORY -Sha $env:COMMIT -Ref $env:GITHUB_REF
 
   dry-run:
     needs: verify
@@ -158,9 +167,10 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     environment: env-release
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 90 # up to 80 of them waiting for the security checks
     permissions:
       contents: read
+      actions: read # the runs of security.yml on the commit
       packages: read
       attestations: read
     steps:
@@ -171,12 +181,22 @@ jobs:
           sparse-checkout: |
             /scripts/env-image-verify.ps1
             /scripts/env-image-manifest.ps1
+            /scripts/security-gate.ps1
           ref: ${{ needs.verify.outputs.commit }}
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $env:GH_TOKEN | docker login ghcr.io --username $env:GITHUB_ACTOR --password-stdin
           if ($LASTEXITCODE) { throw 'GHCR login failed' }
+      # Asked once more, as the approval can come days after verify did.
+      # The signing step asks again after its own checks, and waits no more.
+      - name: The security checks passed on this commit within a day
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          . ./scripts/security-gate.ps1
+          Assert-SecurityPassed -Repo $env:GITHUB_REPOSITORY -Sha $env:COMMIT -Ref $env:GITHUB_REF
       - env:
           GH_TOKEN: ${{ github.token }}
           DIGEST: ${{ needs.build.outputs.digest }}

@@ -53,7 +53,8 @@ $message = Get-Item -LiteralPath $MessageFile
 if ($message.PSIsContainer -or [string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $message.FullName -Raw))) {
     throw 'supply a nonempty commit message file'
 }
-$shell = (Get-Command sh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+# A block, as `ForEach-Object Source` does nothing under -WhatIf.
+$shell = Get-Command sh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object { $_.Source }
 if (-not $shell -and $IsWindows) {
     $gitRoot = Join-Path (Invoke-SliceGit $root @('--exec-path')) '../../..' -Resolve
     $shell = Join-Path $gitRoot 'bin/sh.exe'

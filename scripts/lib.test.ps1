@@ -40,6 +40,34 @@ try {
         }
     }
 
+    Check 'sh is found under strict mode: on PATH, else the one of the git there, else it says what is missing' {
+        $was = $env:PATH
+        $try = {
+            param([string]$Path)
+            Set-StrictMode -Version Latest
+            $env:PATH = $Path
+            try { Get-Sh } catch { "$_" } finally { $env:PATH = $was }
+        }
+        $there = New-Item -ItemType Directory 'has-sh'
+        $sh = Join-Path $there.FullName ($IsWindows ? 'sh.exe' : 'sh')
+        Set-Content -LiteralPath $sh -Value ''
+        if (-not $IsWindows) { chmod +x $sh }
+        Assert-Equal (& $try $there.FullName) $sh
+        $none = (New-Item -ItemType Directory 'no-sh').FullName
+        if (-not $IsWindows) {
+            Assert-Equal (& $try $none) 'the shell script tests need sh, and there is none on PATH'
+            return
+        }
+        Assert-Equal (& $try $none) 'the shell script tests need sh, which Git for Windows has: neither sh nor git is on PATH'
+        # The git's own folder without its Unix tools, as its installer leaves PATH.
+        $root = [IO.Path]::GetFullPath((Join-Path (git --exec-path) '../../..'))
+        $found = & $try (Join-Path $root 'cmd')
+        Assert-Equal $found (Join-Path $root 'bin\sh.exe')
+        Assert-Equal (& $found -c 'echo it runs') 'it runs'
+        Set-Content -LiteralPath (Join-Path $none 'git.cmd') -Value "@echo $none\a\b\c"
+        Assert-Equal (& $try $none) "the shell script tests need sh: none is on PATH, and the git there has none at $none\bin\sh.exe (Git for Windows does)"
+    }
+
     Check 'a test executable passes its lines and exit code on' {
         $ended = @{}
         $lines = @(Invoke-Watched $pwsh @('-NoProfile', '-Command', "'out'; [Console]::Error.WriteLine('err'); exit 7") 60 $ended)
@@ -81,6 +109,11 @@ Get-GitHubBuild 'live-tests' `$true '$quick'
                 $said = "$(& $pwsh -NoProfile @how 2>&1)"
                 Assert-Equal $LASTEXITCODE 1
                 if ($said -notlike 'live-tests True*quick.ps1 exit 2*' -or $said -like '*goes on*') { throw "$how said $said" }
+                $env:QUICK_CODE = 4
+                $said = "$(& $pwsh -NoProfile @how 2>&1)"
+                Assert-Equal $LASTEXITCODE 1
+                # A few words: a narrow console wraps the message.
+                if ($said -notlike '*GitHub built HEAD*' -or $said -like '*goes on*') { throw "$how said $said" }
                 $env:QUICK_CODE = 0
                 $said = "$(& $pwsh -NoProfile @how 2>&1)"
                 Assert-Equal $LASTEXITCODE 0

@@ -73,7 +73,10 @@ Tonarius is passed at every start ([What Tonarius passes at every start](#what-t
   and Library copies follow, and so does the choice of the account whose
   settings the others copy.
   Stop chats and helpers on that account first. Names cannot end in a dot
-  or a space.
+  or a space. A worktree Codex made is in its account's folder and moves with it, and Git
+  goes on naming the old place: helpers are refused there until you run
+  `git worktree repair` in the worktree. The same goes for an accounts folder you move
+  by hand.
 - When Library rules or the switch for helpers name the account, Tonarius shows them
   before it renames. They go by the name alone, for every place. **Give them to
   the new name** hands them to every account of the new name, also in places

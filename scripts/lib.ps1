@@ -99,6 +99,59 @@ function Remove-StaleBuildImages([string]$Keep, [timespan]$Unused = '7.00:00:00'
 # Whether this is one of GitHub's runners rather than a person's PC.
 function Test-GitHubRunner { $env:GITHUB_ACTIONS -ceq 'true' }
 
+# How many of the script tests' files gate.ps1 runs at once: on a runner, which
+# has nothing else to do, a processor each. On a PC someone is working, and a
+# process start, which these tests are full of, costs Windows a whole processor:
+# at most a quarter of them.
+function Get-TestsAtOnce([int]$Processors = [Environment]::ProcessorCount) {
+    if (Test-GitHubRunner) { return $Processors }
+    [Math]::Max(1, [Math]::Floor($Processors / 4))
+}
+
+# The last $Count processors of an affinity mask, as a mask: the first ones take
+# more of Windows' own work, and are the fast ones where they differ.
+function Select-LastProcessors([long]$Mask, [int]$Count) {
+    $of = [long]0
+    for ($bit = 63; $bit -ge 0 -and $Count -gt 0; $bit--) {
+        $one = [long]1 -shl $bit
+        if ($Mask -band $one) { $of = $of -bor $one; $Count-- }
+    }
+    $of
+}
+
+# How many processor groups Windows has: each is at most 64 processors.
+# https://learn.microsoft.com/windows/win32/procthread/processor-groups
+function Get-ProcessorGroups {
+    Add-Type -Namespace Tonarius -Name Processors -MemberDefinition '[DllImport("kernel32.dll")] public static extern ushort GetActiveProcessorGroupCount();'
+    [Tonarius.Processors]::GetActiveProcessorGroupCount()
+}
+
+# Runs $Body so that a PC stays usable beside it: with this process below normal
+# priority and on Get-TestsAtOnce of the processors. On Windows what it starts
+# takes both over, and so does all that those start: a file that runs its cases
+# side by side takes no more than its share, and there is no moment between a
+# start and a change to it. With more than one processor group the processors
+# are left alone: a mask is of one group, and giving it back would keep the
+# caller to that one. Elsewhere a process cannot take its own priority
+# back, so there $Body starts its processes through Get-NiceArgs.
+function Invoke-Sparing([scriptblock]$Body) {
+    if (-not $IsWindows -or (Test-GitHubRunner)) { return & $Body }
+    $self = [Diagnostics.Process]::GetCurrentProcess()
+    $was = $self.PriorityClass
+    $on = if ((Get-ProcessorGroups) -eq 1) { $self.ProcessorAffinity }
+    try {
+        if ("$was" -ne 'Idle') { $self.PriorityClass = 'BelowNormal' }
+        if ($null -ne $on) { $self.ProcessorAffinity = [IntPtr](Select-LastProcessors $on.ToInt64() (Get-TestsAtOnce)) }
+        & $Body
+    } finally {
+        $self.PriorityClass = $was
+        if ($null -ne $on) { $self.ProcessorAffinity = $on }
+    }
+}
+
+# The words before a command that Invoke-Sparing runs, for the priority off Windows.
+function Get-NiceArgs { if (-not $IsWindows -and -not (Test-GitHubRunner)) { 'nice', '-n', '10' } }
+
 # The cargo profile the builds for tests use, which is also the name of the
 # folder it builds into. On a PC, where a build holds everyone's build lock, the
 # `quick` one (Cargo.toml). GitHub's runners build as the release does, and so
@@ -312,12 +365,20 @@ $Script
     }
 }
 
-# The sh that shell scripts run with: the one on PATH, else Git's own.
+# The sh that shell scripts run with: the one on PATH, else Git's own. Callers
+# may be in strict mode, where nothing found has no .Source to read.
 function Get-Sh {
-    $sh = (Get-Command sh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    $sh = Get-Command sh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object { $_.Source }
+    if ($sh) { return $sh }
+    if (-not $IsWindows) { throw 'the shell script tests need sh, and there is none on PATH' }
     # Git for Windows puts git on PATH without its Unix tools.
-    if (-not $sh -and $IsWindows) { $sh = Join-Path (Join-Path (git --exec-path) '../../..' -Resolve) 'bin/sh.exe' }
-    if (-not $sh -or -not (Test-Path -LiteralPath $sh -PathType Leaf)) { throw 'the shell script tests need sh (included with Git for Windows)' }
+    if (-not (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) {
+        throw 'the shell script tests need sh, which Git for Windows has: neither sh nor git is on PATH'
+    }
+    $sh = [IO.Path]::GetFullPath((Join-Path (git --exec-path) '../../../bin/sh.exe'))
+    if (-not (Test-Path -LiteralPath $sh -PathType Leaf)) {
+        throw "the shell script tests need sh: none is on PATH, and the git there has none at $sh (Git for Windows does)"
+    }
     $sh
 }
 
@@ -648,6 +709,7 @@ function Get-GitHubBuild([string]$What, [bool]$Push, [string]$Quick = "$PSScript
     $code = $LASTEXITCODE
     if (-not $code) { return }
     Set-HostExitCode 1
+    if ($code -eq 4) { throw 'GitHub built HEAD, but a check of pushed commits did not pass, as said above; -NoBuild takes the build, if its download did not fail (quick.ps1 exit 4)' }
     throw "no build of HEAD from GitHub (quick.ps1 exit $code)"
 }
 

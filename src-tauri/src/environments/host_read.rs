@@ -425,6 +425,7 @@ pub(super) enum ProtectedFolder {
     TonariusData,
     Accounts,
     TestAccounts,
+    Library,
 }
 
 impl ProtectedFolder {
@@ -434,6 +435,7 @@ impl ProtectedFolder {
             Self::TonariusData => "Tonarius protects its data folder because it holds private settings and session data.",
             Self::Accounts => "Tonarius protects CLI account folders because they can contain sign-in credentials.",
             Self::TestAccounts => "Tonarius protects the test build's account folders because they can contain sign-in credentials.",
+            Self::Library => "Tonarius protects the Library folder because sessions in every project follow what it holds.",
         }
     }
 }
@@ -449,19 +451,54 @@ impl Policy {
             .collect()
     }
 
-    /// Tonarius's own folders as they are now. They are looked for with the walk
-    /// for files, which finds one in OneDrive too: each has to be found before
-    /// anything can be told to lie outside them. What is bound is still
-    /// walked to as strictly as ever (`source`).
+    /// Tonarius's own folders as they are now, the Library's among them
+    /// (`keep_library`). They are looked for with the walk for files, which finds
+    /// one in OneDrive too: each has to be found before anything can be told to
+    /// lie outside them. What is bound is still walked to as strictly as ever
+    /// (`source`).
     pub fn current() -> Result<Self, String> {
-        let sessions = crate::pty::manager()
-            .known_account_paths()
-            .into_iter()
-            .chain(crate::background::known_account_paths())
-            .chain(crate::agents::known_account_paths());
+        let sessions = crate::agents::account_paths_of_sessions;
+        // Other tests' sessions are on accounts at no real path.
+        #[cfg(test)]
+        let sessions = || if tests::ALONE.get() { Vec::new() } else { sessions() };
+        let sessions: Vec<PathBuf> = sessions();
         let home = dirs::home_dir().ok_or("The Windows user profile is unavailable.")?;
         let roots = [crate::accounts::accounts_root()?, crate::accounts::default_accounts_root()?];
-        Self::around(home, crate::paths::data_dir(), roots, sessions)
+        let library = crate::library::root_by(&crate::settings::known()?);
+        let mut policy = Self::around(home, crate::paths::data_dir(), roots, sessions.into_iter())?;
+        policy.keep_library(&library);
+        Ok(policy)
+    }
+
+    /// The Library's folder, wherever the person keeps it, the last of the list.
+    /// A letter `subst` made is written out first. One the walk cannot follow (on a
+    /// share, its drive away) is no reason to refuse every bind, as nothing is
+    /// bound from there: it counts as it is written, and where the system says it
+    /// leads. A letter mapped to a share of this computer's own is a share too, and
+    /// which of its folders that is is not known here.
+    fn keep_library(&mut self, root: &Path) {
+        let written_out = volume::unaliased(root);
+        let local = written_out.as_deref().unwrap_or(root);
+        let mut places = vec![root.to_path_buf()];
+        match protection_path(local) {
+            Ok(real) => places.push(real),
+            Err(_) => {
+                places.push(local.to_path_buf());
+                // No share is asked: nothing on one can be bound.
+                if volume::local_drive(local) {
+                    let real = crate::library::resolved(local);
+                    places.extend(real.to_str().and_then(|real| real.strip_prefix(r"\\?\")).map(PathBuf::from));
+                }
+            }
+        }
+        self.protected.extend(places.into_iter().map(|path| (path, ProtectedFolder::Library)));
+        // A drive that had to wake for this took none of the time a bind has.
+        self.deadline = Self::deadline();
+    }
+
+    /// Leaves the rest of the check its share of `check::LIMIT`.
+    fn deadline() -> Instant {
+        Instant::now() + Duration::from_secs(4)
     }
 
     fn around(home: PathBuf, data: PathBuf, roots: [PathBuf; 2], sessions: impl Iterator<Item = PathBuf>) -> Result<Self, String> {
@@ -508,8 +545,7 @@ impl Policy {
     }
 
     pub fn new(protected: Vec<(PathBuf, ProtectedFolder)>) -> Self {
-        // Leaves the rest of the check its share of `check::LIMIT`.
-        Self { protected, deadline: Instant::now() + Duration::from_secs(4), entries_left: 150_000 }
+        Self { protected, deadline: Self::deadline(), entries_left: 150_000 }
     }
 
     pub fn grant_folder(&self, source: &str) -> Result<String, String> {
@@ -557,11 +593,18 @@ impl Policy {
         self.protected_by(path, include_ancestors, |_| true).map_or(Ok(()), |folder| Err(folder.reason().into()))
     }
 
-    /// Why the file or folder at `path` is one of Tonarius's data or of the CLI
-    /// accounts, which not even one allowed file comes from. The profile as a
+    /// Why no file of an environment's goes into the folder at `path`: it is one
+    /// of Tonarius's data, of the CLI accounts or of the Library. The profile as a
     /// whole is closed to binds alone (`host_file/places.rs`).
     pub fn kept_back(&self, path: &Path) -> Option<&'static str> {
         self.protected_by(path, false, |folder| folder != ProtectedFolder::Profile).map(ProtectedFolder::reason)
+    }
+
+    /// Why not even one allowed file comes from `path`. One of the Library may:
+    /// the person says yes to that very file, and it holds no sign-in.
+    pub fn kept_from_reading(&self, path: &Path) -> Option<&'static str> {
+        let counts = |folder| !matches!(folder, ProtectedFolder::Profile | ProtectedFolder::Library);
+        self.protected_by(path, false, counts).map(ProtectedFolder::reason)
     }
 
     fn protected_by(&self, path: &Path, include_ancestors: bool, counts: impl Fn(ProtectedFolder) -> bool) -> Option<ProtectedFolder> {
@@ -858,7 +901,13 @@ mod tests {
 
     #[test]
     fn the_window_knows_each_refusal_of_a_folder_by_its_words() {
-        for folder in [ProtectedFolder::Profile, ProtectedFolder::TonariusData, ProtectedFolder::Accounts, ProtectedFolder::TestAccounts] {
+        for folder in [
+            ProtectedFolder::Profile,
+            ProtectedFolder::TonariusData,
+            ProtectedFolder::Accounts,
+            ProtectedFolder::TestAccounts,
+            ProtectedFolder::Library,
+        ] {
             assert!(tonarius_window::panels::refusal(folder.reason()), "{}", folder.reason());
         }
         assert!(tonarius_window::panels::refusal(DRIVE_ROOT));
@@ -890,13 +939,173 @@ mod tests {
         let (home, data) = (PathBuf::from(r"E:\fixture\profile"), PathBuf::from(r"E:\fixture\profile\tonarius"));
         let policy = Policy::new(vec![(home.clone(), ProtectedFolder::Profile), (data.clone(), ProtectedFolder::TonariusData)]);
         let picture = home.join("picture.png");
-        assert_eq!(policy.kept_back(&picture), None);
+        assert_eq!((policy.kept_back(&picture), policy.kept_from_reading(&picture)), (None, None));
         assert_eq!(policy.grant_folder(picture.to_str().unwrap()).unwrap_err(), ProtectedFolder::Profile.reason());
-        assert_eq!(policy.kept_back(&data.join("settings.json")), Some(ProtectedFolder::TonariusData.reason()));
+        for kept in [Policy::kept_back, Policy::kept_from_reading] {
+            assert_eq!(kept(&policy, &data.join("settings.json")), Some(ProtectedFolder::TonariusData.reason()));
+        }
         assert!(policy.kept_back(Path::new(r"E:\fixture\test-build\accounts\a")).is_some());
         let same = Policy::new(vec![(home.clone(), ProtectedFolder::Profile), (home, ProtectedFolder::Accounts)]);
         assert_eq!(same.kept_back(&picture), Some(ProtectedFolder::Accounts.reason()));
         assert_eq!(same.grant_folder(picture.to_str().unwrap()).unwrap_err(), ProtectedFolder::Profile.reason());
+    }
+
+    /// The accounts and the Library kept outside the data folder are closed to a
+    /// bind in them, of them, above them and through a link, granted folders
+    /// included; what lies beside them is open.
+    #[test]
+    fn host_read_the_accounts_and_the_library_kept_elsewhere_are_closed_to_binds() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = protection_path(temp.path()).unwrap();
+        let (accounts, library) = (base.join(r"work\cli-accounts"), base.join(r"work\Library of mine"));
+        let (temp, other) = (base.join(r"work\drafts"), base.join(r"work\Library of mine 2"));
+        for folder in [accounts.join(r"anthropic\orchid"), library.join(r"skills\review"), temp.clone(), other.clone()] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(library.join(r"skills\review\SKILL.md"), "x").unwrap();
+        let around = |library: &Path| {
+            let roots = [accounts.clone(), accounts.clone()];
+            let mut policy = Policy::around(base.join("profile"), base.join("tonarius"), roots, std::iter::empty()).unwrap();
+            policy.keep_library(library);
+            policy
+        };
+        let mut policy = around(&library);
+        let granted = folder_ids(&[base.join("work").to_str().unwrap().to_owned()]);
+        assert_eq!(granted.len(), 1);
+        let mut refused = |path: &Path, folder: ProtectedFolder| {
+            for read_only in [true, false] {
+                let why = policy.resolve(&bind(path, read_only), &granted).unwrap_err();
+                assert_eq!(why, folder.reason(), "{}", path.display());
+            }
+        };
+        refused(&accounts, ProtectedFolder::Accounts);
+        refused(&accounts.join(r"anthropic\orchid"), ProtectedFolder::Accounts);
+        for path in [library.clone(), library.join("skills"), library.join(r"skills\review\SKILL.md")] {
+            refused(&path, ProtectedFolder::Library);
+            refused(Path::new(&path.to_str().unwrap().to_uppercase()), ProtectedFolder::Library);
+        }
+        if let Some(short) = crate::checkout::short_alias(&library) {
+            refused(&short, ProtectedFolder::Library);
+        }
+        let alias = temp.join("alias");
+        junction(&alias, &library.join("skills"));
+        refused(&alias, ProtectedFolder::Library);
+        // A folder with a link into it.
+        refused(&temp, ProtectedFolder::Library);
+        fs::remove_dir(&alias).unwrap();
+        assert!(policy.resolve(&bind(&base.join("work"), true), &granted).is_err(), "above both");
+        assert_eq!(policy.grant_folder(library.to_str().unwrap()).unwrap_err(), ProtectedFolder::Library.reason());
+        for open in [&temp, &other] {
+            assert!(policy.resolve(&bind(open, true), &granted).unwrap().granted, "{}", open.display());
+        }
+
+        // Above the Library alone, as a project that has it: its other folders stay open.
+        let project = base.join("project");
+        fs::create_dir_all(project.join("library")).unwrap();
+        fs::create_dir_all(project.join("src")).unwrap();
+        let mut policy = around(&project.join("library"));
+        assert_eq!(policy.resolve(&bind(&project, true), &[]).unwrap_err(), ProtectedFolder::Library.reason());
+        assert!(policy.resolve(&bind(&project.join("src"), true), &[]).is_ok());
+        assert!(policy.resolve(&bind(&library, true), &[]).is_ok(), "no longer the Library");
+
+        // Named by a link, and one that is away.
+        junction(&alias, &library);
+        let mut policy = around(&alias);
+        assert_eq!(policy.resolve(&bind(&library, true), &[]).unwrap_err(), ProtectedFolder::Library.reason());
+        fs::remove_dir(&alias).unwrap();
+        for away in [Path::new(r"\\box.invalid\share\library"), &base.join("gone")] {
+            let mut policy = around(away);
+            assert!(policy.resolve(&bind(&temp, true), &[]).is_ok(), "{}: other binds go on", away.display());
+        }
+        let away = base.join("gone");
+        let policy = around(&away);
+        assert_eq!(policy.grant_folder(away.join("skills").to_str().unwrap()).unwrap_err(), ProtectedFolder::Library.reason());
+    }
+
+    thread_local! {
+        /// Whether this thread's `Policy::current` leaves out the accounts of the
+        /// sessions other tests made.
+        pub(super) static ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The list as a check makes it, from the settings as they are.
+    #[test]
+    fn host_read_the_settings_say_where_the_accounts_and_the_library_are() {
+        ALONE.set(true);
+        let own = crate::settings::OwnSettings::new("host-read-current", None);
+        let base = protection_path(&own.dir).unwrap();
+        for folder in [r"cli-accounts\anthropic\orchid", r"texts\skills", r"more texts\skills"] {
+            fs::create_dir_all(base.join(folder)).unwrap();
+        }
+        let refused = |folder: &str| {
+            let mut policy = Policy::current().unwrap();
+            policy.resolve(&bind(&base.join(folder), true), &[]).err()
+        };
+        let reason = |folder: ProtectedFolder| Some(folder.reason().to_owned());
+        for (library, other) in [("texts", "more texts"), ("more texts", "texts")] {
+            let (accounts, library_root) = (base.join("cli-accounts"), base.join(library));
+            own.write(&serde_json::json!({ "accountsRoot": accounts, "library": { "source": library_root } }).to_string());
+            assert_eq!(refused(r"cli-accounts\anthropic\orchid"), reason(ProtectedFolder::Accounts));
+            assert_eq!(refused(&format!(r"{library}\skills")), reason(ProtectedFolder::Library));
+            // A temp folder is in the profile, which is closed as a whole.
+            assert_ne!(refused(&format!(r"{other}\skills")), reason(ProtectedFolder::Library));
+        }
+        ALONE.set(false);
+    }
+
+    #[test]
+    fn host_read_a_library_named_by_a_subst_letter_is_closed_by_its_real_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = protection_path(temp.path()).unwrap();
+        for folder in [r"work\library\skills", r"work\cli-accounts\anthropic\orchid", r"work\drafts"] {
+            fs::create_dir_all(base.join(folder)).unwrap();
+        }
+        let letter = volume::Subst::of(&base.join("work"));
+        // There, not there yet, and below a junction.
+        junction(&base.join(r"work\alias"), &base.join(r"work\library"));
+        for (named, real) in [("library", "library"), ("new", "new"), (r"alias\skills", r"library\skills")] {
+            let mut policy = Policy::new(Vec::new());
+            policy.keep_library(&letter.root.join(named));
+            let real = base.join("work").join(real);
+            for path in [real.join("x"), letter.root.join(named).join("x")] {
+                assert_eq!(policy.kept_back(&path), Some(ProtectedFolder::Library.reason()), "{named}: {}", path.display());
+            }
+            assert!(policy.resolve(&bind(&base.join(r"work\drafts"), true), &[]).is_ok(), "{named}: a neighbor");
+        }
+        fs::remove_dir(base.join(r"work\alias")).unwrap();
+        // Accounts named so are not followed, and nothing at all is bound.
+        let accounts = letter.root.join("cli-accounts");
+        let around = Policy::around(base.join("profile"), base.join("tonarius"), [accounts.clone(), accounts], std::iter::empty());
+        assert_eq!(around.err().as_deref(), Some(UNVERIFIED));
+    }
+
+    /// The Library's drive may sleep, and a bind is not "too large" for that.
+    #[test]
+    fn host_read_the_time_a_bind_has_starts_after_the_library_was_looked_at() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = protection_path(temp.path()).unwrap();
+        fs::create_dir(base.join("work")).unwrap();
+        let mut policy = Policy::new(Vec::new());
+        policy.deadline = Instant::now();
+        let work = bind(&base.join("work"), true);
+        assert_eq!(policy.resolve(&work, &[]).unwrap_err(), TOO_LARGE);
+        policy.keep_library(&base.join("library"));
+        assert!(policy.resolve(&work, &[]).is_ok());
+    }
+
+    /// One file of the Library goes by the person's yes to it, and none goes in.
+    #[test]
+    fn host_read_one_file_of_the_library_may_be_read_and_none_written() {
+        let library = PathBuf::from(r"E:\fixture\library");
+        let skill = library.join(r"skills\review\SKILL.md");
+        let policy = Policy::new(vec![(library.clone(), ProtectedFolder::Library)]);
+        assert_eq!(policy.kept_from_reading(&skill), None);
+        assert_eq!(policy.kept_back(&library), Some(ProtectedFolder::Library.reason()));
+        // In the data folder or the accounts it is closed as they are.
+        for folder in [ProtectedFolder::TonariusData, ProtectedFolder::Accounts] {
+            let policy = Policy::new(vec![(library.clone(), ProtectedFolder::Library), (PathBuf::from(r"E:\fixture"), folder)]);
+            assert_eq!(policy.kept_from_reading(&skill), Some(folder.reason()));
+        }
     }
 
     /// The default accounts folder is in Documents, which OneDrive can keep.

@@ -34,7 +34,7 @@ unrestricted from every other.
 | `agents/stretch.rs` | how much one read of a conversation takes and where it stops ([below](#reading-a-conversation-of-any-length)) |
 | `agents/lost.rs` | what never reached a helper |
 | `agents/keep.rs` | the room that copies of what sessions said may take on disk |
-| `agents/admission.rs` | Tonarius's own admission of text and folders (`reaches_tonarius`, `command_reach`, `plain_text`) |
+| `agents/admission.rs` | Tonarius's own admission of text and folders (`refuse_tonarius`, `command_reach`, `plain_text`) |
 | `agents/delivery.rs` | `tonarius_session_send`, typing into a chat's terminal (`TypingInto`, `type_text`, the draft put aside) |
 | `agents/held.rs` | text held for a person's draft (`hold`, `deliver_held`; past 16 MB held for one chat a send is refused, saying why) and text a core went in the middle of typing (`reconcile_held`) |
 | `agents/handover.rs` | a helper the person opens as a chat, handed over for good (`take_over`) |
@@ -164,7 +164,7 @@ their usual CLI settings.
 | `tonarius_session_stop`, `tonarius_session_delete` | descendants only, never one the person is opening as a chat (`promoting`) |
 | `tonarius_session_answer` to a model's question | its descendants; from a person's chat with `scope: "all"` the person's other chats too, an answer typed in as a message opened as `tonarius_session_send`'s (`answer_message`), never another's helper (`write_reach`) |
 | `tonarius_session_answer` with `allow`, or on a CLI's own list | descendants only, whatever mode either runs in |
-| `tonarius_session_spawn` | a background helper on the account, in the folder, on the model and in the mode it names ([What a call names](#what-a-call-names)), never in, below or above the data dir (links resolved, a worktree's project folder checked too: `agents/admission.rs`); what a Codex one asks comes to its caller |
+| `tonarius_session_spawn` | a background helper on the account, in the folder, on the model and in the mode it names ([What a call names](#what-a-call-names)), never in or above the data folder and the accounts folder, nor in the Library's folder (links resolved, a worktree judged by its repository too: [Spawning](#spawning)); what a Codex one asks comes to its caller |
 | `tonarius_notification_send`, `tonarius_power_set` | a person's chat only (`persons_chat_only`): a helper's word reaches the person through the chat above it. `tonarius_power_set` works on This PC only: an environment's tool list and guide leave it out (`mcp/tools.rs` `offered`), and a call by name is refused with the reason |
 | `tonarius_file_copy` | a person's chat in an environment only: one file for Downloads on This PC or from This PC into the chat's pasted files, on the person's yes to each ([ADR-0051](../adr/0051-files-between-an-environment-and-this-pc.md), [how](docker-environments.md#a-file-copy-to-or-from-this-pc)). Waits as any request that [outlives its call](#requests-that-outlive-their-call) |
 | `tonarius_settings_get`, `tonarius_setting_set` | a person's chat on This PC only, while **Let chats read and change Tonarius's settings** is on (`mcp/settings.rs`, `mcp/settings/set.rs`, [ADR-0050](../adr/0050-a-chat-gives-nothing-without-a-click.md)). A call's changes are made all or none, by one write, each against the value the chat read; with one among them that gives anybody more than now, the whole list waits for the operator's yes, whoever calls (`agents/operator.rs` `ask_for_settings`), which is good for the list as it was shown and no other. An open page of the window reads again (`settings://changed`) |
@@ -270,7 +270,17 @@ parent's own parent; with none it is an orphan (`Known::orphan`, saved in
 `Ties`), listed under "Helpers with no chat" (`LooseHelpers`), and joins
 `auto`. A helper started without a folder works where its caller does, in the
 worktree its CLI made for the caller included (`agents::caller_worktree`: a
-read of where the caller works, nothing made). A helper that passes to another
+read of where the caller works, nothing made). That is a worktree where a CLI puts
+them, with links on the way to it and to the caller's folder resolved, that Git's
+registration shows to be of the same repository as the folder, which may itself be a
+worktree: Claude Code puts its own at the main checkout. The helper works at its
+root, wherever in it the caller's shell is, a submodule or a folder Git ignores
+included. Where no helper works
+in it, or Git's registration does not hold, the call is refused with the reason; the
+folder does not stand in for it. Nor does it where the shell is off this computer's
+disks (a mapped network drive, or its share by name), in the place of such a worktree by the path as it is
+written (`may_be_own`). A shell in another project's worktree, or anywhere
+else, leaves the caller its folder. A helper that passes to another
 parent (`pass_up`) is told as it next starts.
 
 **Handed over.** A helper the person opens as a chat (`background_promote`,
@@ -368,9 +378,61 @@ account may run is its CLI's to say. None named, no `--model` goes.
 An effort a spawn names goes to either CLI as given, checked only for being
 one word ([providers.md](providers.md#defaults)).
 
+No helper works in a folder that Tonarius keeps for itself (`agents/admission.rs`
+`refuse_tonarius`). Which one it is decides how far that goes:
+
+| Folder | Refused for a helper | Why |
+|---|---|---|
+| The data folder | the folder, what is in it, and what holds it | settings, logs, the CLIs Tonarius runs |
+| The accounts folder (`accountsRoot`, or the default in Documents) | the folder, what is in it, and what holds it | the accounts' sign-ins |
+| An account outside the accounts folder that a session known here is on (`account_paths_of_sessions`) | the account's folder and what is in it | sessions go on in the former accounts folder after Settings names another |
+| The Library's folder (`librarySource`, or `library` in the data folder) | the folder and what is in it | its texts reach every session; a person may keep it in a project, so what holds it is open |
+
+Both paths are compared with links, short names and, on Windows, case resolved as far as
+the path exists, and the rest as it is written (`place`): a folder whose drive is
+away still counts by its written path. Each check looks at them afresh, so a share that
+does not answer holds up each start for as long as the system waits for it. The folders are read from the settings at
+each check, and settings that were never read refuse. The refusal says which of
+them it is and repeats only the path it was given, never the repository's a
+worktree leads to.
+
+A linked worktree is judged by its repository too, wherever the worktree lies, as
+work in it writes there: every one the folder lies in, by the files Git goes by
+(`checkout.rs` `checkouts`). The worktree's `.git` names a folder, `worktrees/<id>` in the
+repository; its `commondir` names the repository, and its `gitdir` the worktree
+back. The repository is a project's `.git`, a bare one, a submodule's or a separate Git
+folder alike. To refuse, it is enough that the named folder or the repository lies in
+a closed folder, whether the rest holds or not. A `.git` or `commondir` that
+says something but cannot be read as Git reads it (over 1 MiB; on Windows not UTF-8, or `D:x`)
+refuses too (`Proof::Unread`); a `.git`
+that Git would not take refuses nothing. On Windows a path with a root and no drive, as a
+worktree made in WSL or a container has it, is compared by its text alone, on any drive and with
+`/mnt/d/` and `/d/` read as `D:\` (`why_on_any_drive`), and refuses on a match. Links on the way are followed one at a time
+(`followed`), and nothing off this computer's disks is looked at: a repository on a
+share or an absent drive is judged by its path as it is written. Codex puts its
+worktrees in the account, at `<account>/worktrees/<4 hex>/<repo>`. A folder in one is
+judged by that repository instead of by the accounts folder (or by the data folder,
+where that holds the accounts, as in an environment), when it has exactly that
+place and the whole registration holds, from both sides (a renamed account leaves Git's
+record on the old place, and the refusal names `git worktree repair`); `worktrees` itself, a folder that only looks like
+one and everything else of the account stay closed. So does a worktree whose
+repository is itself in an account, one made inside a Codex worktree included.
+
+It is asked, in this one way, at the spawn, a spawn started afresh after a restart
+included; by `tonarius_account_get`; of the folder a caller's shell is in
+(`caller_worktree`); and at the start of every helper turn (`background/run.rs`
+`spawn_turn`: before anything of the turn is built, and again before the process),
+so a folder chosen in Settings meanwhile counts from the helper's next process. A turn already running goes on, and
+a lead kept listening (`events.rs` `keeps_listening`) takes its messages into the process it
+has, with no check, for `LISTEN_MS` at most. A turn refused at its start ends as
+one that could not start, and its senders get their text back. In an environment
+the accounts are in the data folder, and the Library is a working copy that
+helpers may edit ([library](library.md#environment-working-copies)), so only the
+data folder counts there. What a person starts in the window is not held to this.
+
 Every helper runs in the core (`spawn/background.rs`, [background
 helpers](background-helpers.md)); the window takes no part. `spawn` settles the
-account, folder and role (`settle_role`; `reaches_tonarius`), records the
+account, folder and role (`settle_role`; `refuse_tonarius`), records the
 spawn on disk (`SpawnUnderWay`), registers the helper with its parent
 (`spawn_is` notes its task), starts its first turn and returns its `id` and
 `sameFolder` (a count of other live sessions in reach working in the same

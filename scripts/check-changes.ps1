@@ -97,8 +97,17 @@ $Root = (Resolve-Path -LiteralPath $Root).ProviderPath
 $fragments = @(Get-ChangeFragments $Root)
 Assert-UnreleasedEmpty (Read-Changelog $Root)
 
+# A fork's pull request may come from a master or a release branch of its own,
+# which is none of this repository's. GitHub names no head repository where the
+# fork is gone.
+$foreign = $false
 if (-not $Branch -and $env:GITHUB_ACTIONS -ceq 'true') {
     $Branch = if ($env:GITHUB_HEAD_REF) { $env:GITHUB_HEAD_REF } else { $env:GITHUB_REF_NAME }
+    if ($env:GITHUB_HEAD_REF) {
+        $pull = (Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json).pull_request
+        if (-not $pull) { throw 'The event of this pull request cannot be read, so its head repository is not known.' }
+        $foreign = $pull.head.repo.full_name -ne $env:GITHUB_REPOSITORY
+    }
 }
 if (-not $Branch) {
     $Branch = Invoke-Checked 'git branch' { git -C $Root branch --show-current }
@@ -106,7 +115,7 @@ if (-not $Branch) {
 $number = '(?:0|[1-9][0-9]*)'
 $prerelease = "(?:$number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 $releaseBranch = "\Arelease(?:/v|-)$number\.$number\.$number(?:-$prerelease(?:\.$prerelease)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z"
-if ($Branch -ceq 'master' -or $Branch -cmatch $releaseBranch) { return }
+if (-not $foreign -and ($Branch -ceq 'master' -or $Branch -cmatch $releaseBranch)) { return }
 
 $base = Get-BranchMergeBase $Branch $env:GITHUB_BASE_REF
 $slug = ($Branch -csplit '/', 2)[-1]

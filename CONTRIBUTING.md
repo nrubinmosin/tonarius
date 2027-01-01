@@ -42,6 +42,11 @@ issue, a pull request, a comment or a release note:
 - email addresses, and paths with a user's name in them;
 - transcripts, logs and screenshots of a Tonarius in use.
 
+Say what behavior is needed and why, not where the need arose: the project you
+were working on, the chat or the agent's report it came up in are your own. Put
+no report and no log into an issue or a pull request; tell the steps that show
+the fault, with invented names.
+
 Write examples, demo scenes, fixtures and mockups with invented names:
 `you@example.com`, `C:\Users\me`, `/home/agent`. Record a CLI on a throwaway
 account in a throwaway folder, or clean the recording before you commit it. A
@@ -61,20 +66,32 @@ names) and, where there is one, a list of real names. It runs:
 | the pre-commit and commit-msg hooks | the staged lines and new paths; the message and the author's and committer's names |
 | the pre-push hook | the commits the remote does not have, the branch's or tag's name, a tag's message and its tagger's name |
 | before an agent's `gh` command | the text and files it would send |
-| CI | the pushed commits; a pull request's title, body, branch name and commits; what the maintainer's account wrote in issues, comments, reviews, discussions and releases |
+| CI | the pushed commits; a pull request's title, body, branch name and commits; what the maintainer's account wrote in issues, comments, reviews, discussions, milestones and releases, and on commits |
 | `gate.ps1 -Group scripts` | every tracked file |
 
 A line of a file that has to keep an address or a path the general patterns
 find says `private-check: allow` on that line. Nothing excuses a listed name.
 
+Of a path with no user's folder in it (`D:\work\x`) the check cannot tell whether
+it is real: the tree's invented ones begin with some 160 different folders, the
+ordinary words real ones have among them. Your own count only as expressions in
+your list.
+
 The list is never in the tree, and you need none: the hooks then say so and run
 the general patterns. To keep names of your own out, put them in
 `info/private-names` in the git folder (`git rev-parse --git-common-dir`), which
 all worktrees share: one extended regular expression (`grep -E`) a line, matched
-without regard to case, `#` for a comment. A refusal on your machine names the
-line of the file that matched; CI's log is public and names only the place. An
-expression that does not parse stops the check, and so does a list with none in
-it or one that is not UTF-8 text.
+without regard to the case of ASCII letters, `#` for a comment. A refusal on your
+machine names the line of the file that matched; CI's log is public and names
+only the place. An expression that does not parse stops the check, and so does a
+list with none in it or one that is not UTF-8 text.
+
+With `git config tonarius.private-names required` the hooks refuse where there is no
+list at all, for a clone that is never to go without one (the maintainer's).
+`sh scripts/private-names.sh --names FOLDER` says which folders' names in
+`FOLDER` your list lacks, with an expression for each. Those find a name as a word
+of its own, not grown into a longer one (`AmberTides`); the script's head has the
+rest.
 
 ## Your address on a commit
 

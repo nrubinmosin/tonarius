@@ -50,9 +50,9 @@ unknown. Caller, subtree, and folder checks still apply.
 | `tonarius_session_answer` to a question a model asked | own descendants (from any ancestor); from a person's chat with `scope: "all"` the user's other chats too, with or without Tonarius's tools; an answer typed in as a message (a question with no dialog) opened `[From session <id> via Tonarius]` (`agents/answer.rs`, `answer_message`); never another's helper, a sibling or a helper with no chat above it, its model's question or a permission alike, the dev caller aside (ADR-0028); a helper never past its subtree | `in_scope` (`agents/registry.rs`), `authorize_send`, `write_reach` | yes (`another_chats_helper_is_written_into_only_from_above_it`) |
 | `tonarius_session_answer` with `allow`, or on a CLI's own list | own descendants (`agents/answer.rs` `answer_reach`); `allow: true` on a permission only from a caller that runs unrestricted, else on the operator's yes to that ask (`may_allow`, `operator_allows`), which Tonarius asks for by itself where no session above may allow (`agents/escalate.rs`). A spawn permission requires the current `askId`, which includes a per-core epoch. A permission in a chat's terminal is never pressed for (`presses_for`) | `answer_reach`, `may_allow` | yes (`an_on_request_leads_spawn_waits_for_its_parents_decision`, `a_held_sessions_allow_is_the_operators_to_settle`) |
 | `tonarius_message_list`, `tonarius_report_get`, `tonarius_session_wait` | own descendants; from a person's chat with `scope: "all"` any session but itself, a helper never past its subtree; a `wait` holds to its `scope` on every look and before it hands anything over, so one any ancestor has out on a helper the person takes over ends with nothing of it (`wait.rs`, `in_scope`) | `in_scope` (`agents/registry.rs`), `authorize_view` (`agents/registry.rs`), `beneath` | yes |
-| `tonarius_session_spawn` | a new background helper in any account not on the denylist `agent_blocked_accounts` (empty by default, `agents/spawn/account.rs` `allowed_account_dirs`; no spawn while the settings that hold it were never read, B3). [M-S1](#m-s1-what-a-spawn-may-name) | `agent_folder` (`folder_arg`, `named_folder_holds`), `derived_ok`, `reaches_tonarius`, `background_spec`, spawn cap, `constraints_for` | yes, including protocol tests for both providers' approval replies |
+| `tonarius_session_spawn` | a new background helper in any account not on the denylist `agent_blocked_accounts` (empty by default, `agents/spawn/account.rs` `allowed_account_dirs`; no spawn while the settings that hold it were never read, B3). [M-S1](#m-s1-what-a-spawn-may-name) | `agent_folder` (`folder_arg`, `named_folder_holds`), `derived_ok`, `refuse_tonarius`, `background_spec`, spawn cap, `constraints_for` | yes, including protocol tests for both providers' approval replies |
 | `tonarius_power_set` | the whole PC (shutdown, restart on Windows, hibernate, sleep; or cancel the user's), from a person's chat on This PC only; `quietSec` the saved quiet window unless given, held to 30 s to 6 h; `drain: true` refuses agents' spawns and sends and lets an answer only address a pending ask, stop and delete staying open | `persons_chat_only` (`mcp/dispatch.rs`), then `power/commands.rs` | the gate (`a_helper_reaches_only_its_own_subtree_in_every_tool`), drain admission and the action check (`power/admission.rs`, `power/commands.rs`); what a person's chat may arm, R4 |
-| `tonarius_session_list`, `tonarius_session_get`, `tonarius_run_list`, `tonarius_account_list`, `tonarius_account_get` | from a person's chat, every session's metadata (state, turn count, parent where different and, with `scope: "all"`, a chat's board in list; get adds folders, settings and transcript paths when requested with `include`); from a helper, its own subtree's only (`ids_in_reach`); another's `ask` and `task`, and others' past spawns with their prompts and last replies (`tonarius_run_list`), only with `scope: "all"` (`agents/list.rs`, `mcp/dispatch.rs` `runs_in_scope`: a run's lineage goes by each link's owner now while it is known, and stops at a run the log records as taken over by the person); `tonarius_account_get`'s `folder`, where one is named, an absolute plain path whose text, on Windows, names no network share (Tonarius would connect to the SMB host the caller named and could leak the user's NTLM credentials to it; B5), and the folder it reads, named or the caller's own, outside Tonarius's data folder | `scope_all`, `own_or_self`, `ids_in_reach`, `agent_folder` (`mcp/dispatch.rs` `folder_arg`) and `refuse_tonarius` | yes |
+| `tonarius_session_list`, `tonarius_session_get`, `tonarius_run_list`, `tonarius_account_list`, `tonarius_account_get` | from a person's chat, every session's metadata (state, turn count, parent where different and, with `scope: "all"`, a chat's board in list; get adds folders, settings and transcript paths when requested with `include`); from a helper, its own subtree's only (`ids_in_reach`); another's `ask` and `task`, and others' past spawns with their prompts and last replies (`tonarius_run_list`), only with `scope: "all"` (`agents/list.rs`, `mcp/dispatch.rs` `runs_in_scope`: a run's lineage goes by each link's owner now while it is known, and stops at a run the log records as taken over by the person); `tonarius_account_get`'s `folder`, where one is named, an absolute plain path whose text, on Windows, names no network share (Tonarius would connect to the SMB host the caller named and could leak the user's NTLM credentials to it; B5), and the folder it reads, named or the caller's own, none that a spawn is refused in | `scope_all`, `own_or_self`, `ids_in_reach`, `agent_folder` (`mcp/dispatch.rs` `folder_arg`) and `refuse_tonarius` | yes |
 | `tonarius_settings_get` | Tonarius's settings on This PC, read only, from a person's chat there, while `agentSettings` is on | `NATIVE` (`mcp/tools.rs`), `persons_chat_only` (`mcp/dispatch.rs`), then the switch (`mcp/settings.rs` `allowed`) | yes |
 | `tonarius_setting_set` | the keep-awake, copy-on-select and auto-compaction settings; the helper limit, accounts helpers and leads may use, and a skill's accounts and roles, where somebody gains only on the operator's yes; from a person's chat on This PC, while `agentSettings` is on | as `tonarius_settings_get`, then `ask_for_settings` for what gives, then `make` under the settings' lock (`mcp/settings/set.rs`) | yes (`mcp/settings/set/tests.rs`) |
 | `tonarius_file_copy` | one file of the environment, read as the sessions' own user, to the person's Downloads on This PC, or a copy of one file of This PC into the chat's pasted files, on their yes to each; from a person's chat in an environment only, one open a chat and four a core | `available` (`mcp/tools.rs`), `persons_chat_only` (`mcp/dispatch.rs`), then the window's own checks and dialog (B2-S18, B2-S19) | yes (`the_file_tool_serves_a_chat_in_an_environment_alone`) |
@@ -95,7 +95,10 @@ inside Tonarius, not an OS boundary, and the CLIs' modes are theirs. What it doe
 | Limit | Consequence |
 | --- | --- |
 | The CLIs' modes are theirs | Tonarius passes the mode a session asks for, records it, and compares none: it does not weigh allow rules, skills, hooks, extra writable roots or a config's network, and the pane's chip shows the mode picked, not the one the CLI ends up in (a Claude Code chat started in Auto whose CLI falls back to Manual still shows Auto). [L-S1](#l-s1-modes-as-the-cli-honors-them) |
-| Helpers may be rooted in any folder except Tonarius's data dir | a helper is refused only in, inside or above the data dir (`reaches_tonarius`); what that folder lets its mode reach (another project, an account folder) is the mode's, the CLI's |
+| Helpers may be rooted in any folder except Tonarius's own | a helper is refused only in, inside or above the data dir and the accounts folder, and in or inside the Library's folder (`refuse_tonarius`), a worktree of a repository there included, and not in a worktree Codex made in an account, which its repository decides; what another folder lets its mode reach (another project, an account folder by its path) is the mode's, the CLI's. A project that holds the Library is open, and the Library in it with it |
+| The folder check is of a moment | a lead kept listening takes messages into the process it has, for three hours at most, so a folder closed in Settings meanwhile counts from its next process. A folder is resolved and judged, and then its CLI started by path: a junction or link swapped between the last check and the process start leads the CLI elsewhere, the data folder included. Whoever can swap one in that moment already writes as the user beside the folder |
+| The folder check goes by paths and by Git's registration | the accounts or the Library on a share of this computer's own are not recognized in the local folder that is shared. A worktree's repository on a share or an absent drive is not looked at and counts by its path as it is written. A link in the folder itself that leads to a share is followed as the folder is resolved (`library::resolved`), so Tonarius connects to that host: the settings reads and the CLI that come after would as well ([B5](b5-account-and-project-folders.md), residual). In a Windows folder set to tell case apart, `Library` and `library` count as one, which refuses too much and never too little |
+| The folder check is no wall against Git files written by hand | it finds work that lands in the accounts or the Library by Git's ordinary layouts: a repository, a linked worktree, a submodule, a bare or separate Git folder. Not looked for: a folder that is itself a Git folder, `core.worktree`, a hook or a link inside a Git folder, and the like. Whoever can write those can as a rule write to the accounts or the Library by their path. Not so an agent its CLI holds to its own folder (Codex's `workspace-write`, Claude Code's sandbox): it can leave such files there, and the Git of a session with wider rights that works in that folder later follows them |
 | Same-user processes can open the core's endpoint and read environments | anything running as the user unconfined, an agent with a shell included (Claude Code's Bash where it runs unasked), can open the core's endpoint as the window does, or read another process's environment and act as that session. The layer is no OS isolation (R3). A process the OS marks confined (a restricted or AppContainer token, a lower integrity, another user namespace, `no_new_privs`) is refused at the endpoint (`peer/`, F3) |
 | A weaker session can still ask a stronger one in plain words | plain text from a person's chat to the person's other chats stays open with `scope: "all"` (R1), marked as the caller's, and into a helper from the sessions above it (ADR-0028); a helper's reaches only its own subtree; the stronger session's own mode, and its person, decide what it does with it |
 | A Codex helper's configuration can change between the read and thread open | Codex can reload files and policy when it opens the thread. A connector added after the read can escape suppression. Plugins are disabled whole, including their skills and hooks. Codex's runtime plugin inventory and policy are its own |
@@ -136,13 +139,55 @@ whose text names no network share (Windows; `boundary.rs` `agent_folder`: Tonari
 would connect to the SMB host the caller named and could leak the user's NTLM
 credentials to it, B5), or with `"mine"` the caller's own folder or the
 worktree its shell is in, that shell folder taken only as a plain absolute
-path on no share the caller's folder is not on and outside Tonarius's folder,
-before anything there is looked at (`agents/spawn/folder.rs`
-`caller_worktree`, `derived_ok`); either way except Tonarius's data dir, what is
-in it and what holds it, links resolved, a worktree's project folder checked
-as well as the worktree, checked before the folder's `.git` is read and again
-on the project it leads to (`agents/admission.rs` `reaches_tonarius`,
-`refuse_tonarius`, `agents/spawn/mod.rs`); a spawn started afresh after a restart
+path on no share the caller's folder is not on, before anything there is looked
+at; a link in it to a share is not followed. A worktree of the caller's that no helper
+works in, or that Git's registration does not confirm, is refused, not passed over for
+the folder; whose it is goes by that registration and the resolved places of both, not by
+the path's text, except where the worktree is off this computer's disks: one in the
+place of the caller's own or of Codex's by its text, or in any such place where the
+caller's folder is off them too, is refused (`agents/spawn/folder.rs`
+`caller_worktree`, `may_be_own`, `derived_ok`); either way
+except Tonarius's data dir and the accounts folder, what is in them and what holds them, an account elsewhere
+that a session is still on and the Library's folder, and what is in those, links resolved, as the settings have them at that moment,
+checked before the folder's `.git` is read and again on the repository of every linked
+worktree the folder lies in, whatever its path and Git's layout, where what the
+worktree's files name is enough to refuse, and so is a `.git` or `commondir` that
+cannot be read as Git reads it (`checkout.rs` `checkouts`, `agents/admission.rs`
+`refuse_tonarius`, `refuse_project`, `agents/spawn/mod.rs`), and again as each
+process of the helper's starts.
+
+One place in the accounts is judged by its repository instead: a worktree Codex made,
+`<account>/worktrees/<4 hex>/<repo>` and nothing else of that shape or around it, once
+Git's whole registration holds, from both sides (`Proof::Holds`). Another
+folder takes its own `.git` and the repository's record of it, so an agent that rewrites
+the `.git` of the worktree it is in opens no folder but that one; a repository it makes
+in there lies in the accounts, and is closed.
+
+Tests:
+`a_linked_worktree_is_judged_by_its_repository_wherever_it_lies`,
+`a_worktree_is_judged_by_its_repository_in_every_layout_of_git`,
+`a_repository_that_is_away_is_judged_by_its_written_path`,
+`a_link_is_followed_up_to_a_share_and_no_further`,
+`a_git_file_is_read_as_git_reads_it`,
+`a_folder_whose_git_file_cannot_be_read_is_closed`,
+`a_worktree_made_in_wsl_or_a_container_is_closed_only_for_a_kept_folder` (Windows),
+`an_account_a_session_is_on_stays_closed_when_settings_name_another_folder`,
+`a_renamed_accounts_worktree_is_refused_with_what_mends_it`,
+`a_spawn_is_not_started_afresh_in_a_folder_closed_since`,
+`a_worktree_codex_made_in_an_account_is_judged_by_its_project`,
+`a_registration_made_from_inside_a_worktree_opens_no_other_folder`,
+`accounts_in_the_data_folder_leave_codex_worktrees_open_and_nothing_else`,
+`a_callers_own_worktree_is_where_mine_runs_or_the_call_is_refused`,
+`a_turn_does_not_start_in_a_worktree_of_a_project_in_the_accounts`,
+`a_turn_asks_about_its_folder_again_just_before_the_process`,
+`the_kept_folders_are_known_through_a_subst_letter`,
+`no_helper_works_in_the_accounts_or_the_library_kept_elsewhere`,
+`the_kept_folders_are_known_through_links`,
+`the_kept_folders_are_known_in_any_case_and_by_their_short_names`,
+`a_root_that_is_away_still_keeps_its_folders`,
+`the_kept_folders_are_the_ones_the_settings_name_now`,
+`a_spawn_into_the_accounts_or_the_library_is_refused`,
+`a_turn_does_not_start_where_the_accounts_or_the_library_are_by_now`. A spawn started afresh after a restart
 holds a kept folder other than the caller's own to `agent_folder` again
 (`agents/spawn/settle.rs` `named_folder_holds`).
 

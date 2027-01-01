@@ -50,14 +50,18 @@ $steps = @(
         # Windows, so one after another they take minutes. All of them run
         # whatever fails, each one's output comes whole as it ends, and the
         # summary gives each its time. One that has not ended by the limit is
-        # stopped and fails, with what it had written.
+        # stopped and fails, with what it had written. One that says "SKIPPED:"
+        # and why, for want of a tool, has not run, and the summary says so. On a
+        # PC they leave most of it to whoever works there (Invoke-Sparing).
         Name  = 'script tests'
         Group = 'scripts'
+        Spare = $true
         Run   = {
             $shell = Get-Sh
-            # The longest first: they start in this order, a processor each.
+            # The longest first: they start in this order, so many at once.
             $tests = @(
                 @{ Name = 'check-private tests'; File = 'scripts/check-private.test.sh' }
+                @{ Name = 'private-names tests'; File = 'scripts/private-names.test.sh' }
                 @{ Name = 'check-address tests'; File = 'scripts/check-address.test.sh' }
                 @{ Name = 'gh-private tests'; File = '.agents/hooks/gh-private.test.sh' }
                 @{ Name = 'check-commit-msg tests'; File = 'scripts/check-commit-msg.test.sh' }
@@ -67,6 +71,7 @@ $steps = @(
                 # The release scripts' logic (release-lib.ps1) is PowerShell,
                 # run on the host like the scripts themselves.
                 @{ Name = 'release-lib tests'; File = 'scripts/release-lib.test.ps1' }
+                @{ Name = 'security gate tests'; File = 'scripts/security-gate.test.ps1' }
                 # These run check-text.ps1 over the tracked files too.
                 @{ Name = 'check-text tests and tracked files'; File = 'scripts/check-text.test.ps1' }
                 # These check the repository's own threat model too.
@@ -113,9 +118,12 @@ $steps = @(
             # The slowest takes about a minute on a runner. A PC building
             # besides gets twice the time; CI ends the whole job after ten.
             $limit = [timespan]::FromMinutes($(if (Test-GitHubRunner) { 5 } else { 10 }))
-            Write-Host "side by side: $($tests.Name -join ', ')"
+            $atOnce = Get-TestsAtOnce
+            $nice = @(Get-NiceArgs)
+            Write-Host "side by side, $atOnce at once: $($tests.Name -join ', ')"
             $broken = [Collections.Generic.List[string]]::new()
-            $tests | ForEach-Object -ThrottleLimit ([Environment]::ProcessorCount) -Parallel {
+            $skips = [Collections.Generic.List[string]]::new()
+            $tests | ForEach-Object -ThrottleLimit $atOnce -Parallel {
                 $test = $_
                 $timer = [Diagnostics.Stopwatch]::StartNew()
                 $lines = [Collections.Generic.List[string]]::new()
@@ -138,7 +146,9 @@ $steps = @(
                         $start.FileName = 'pwsh'
                         $ahead = '-NoProfile', '-File'
                     }
-                    foreach ($argument in @($ahead) + $file + @($test.Args | Where-Object { $_ })) { $start.ArgumentList.Add($argument) }
+                    $command = @($using:nice) + $start.FileName + @($ahead) + $file + @($test.Args | Where-Object { $_ })
+                    $start.FileName, $arguments = $command
+                    foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
                     $start.WorkingDirectory = $using:RepoRoot
                     $start.RedirectStandardOutput = $start.RedirectStandardError = $true
                     $process = [Diagnostics.Process]::Start($start)
@@ -172,6 +182,7 @@ $steps = @(
                     if ($process.HasExited -and $process.ExitCode -in 124, 137 -and $timer.Elapsed -ge $using:limit) { $hung = $true }
                     $result = if ($hung) { "FAILED: still running after $($using:limit.TotalSeconds) s, stopped" }
                     elseif ($process.ExitCode) { "FAILED: exit $($process.ExitCode)" }
+                    elseif ($skipped = $lines -cmatch '^SKIPPED: ') { $skipped[0] }
                     else { 'ok' }
                 } catch {
                     $result = "FAILED: $_"
@@ -180,12 +191,15 @@ $steps = @(
             } | ForEach-Object {
                 Write-Host "-- $($_.Name)" -ForegroundColor Cyan
                 $_.Output | ForEach-Object { Write-Host $_ }
-                if ($_.Result -ne 'ok') {
+                if ($_.Result -clike 'SKIPPED: *') {
+                    $skips.Add($_.Name)
+                } elseif ($_.Result -ne 'ok') {
                     Write-Host "-- $($_.Name): $($_.Result)" -ForegroundColor Red
                     $broken.Add($_.Name)
                 }
                 $script:results += [pscustomobject]@{ Step = "  $($_.Name)"; Result = $_.Result; Time = '{0:mm\:ss}' -f $_.Time }
             }
+            if ($skips) { Write-Host "-- not run: $($skips -join ', ')" -ForegroundColor Yellow }
             if ($broken) { throw "failed: $($broken -join ', ')" }
         }
     }
@@ -311,7 +325,7 @@ $runSteps = {
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $result = 'ok'
         try {
-            & $step.Run $step
+            if ($step.Spare) { Invoke-Sparing $step.Run } else { & $step.Run $step }
         } catch {
             $result = "FAILED: $_"
             $script:failed += $step.Name

@@ -17,8 +17,11 @@ zero=0
 home=/home
 users=Users
 
-# Nothing of the caller's: neither its list, nor CI's quiet.
+# Nothing of the caller's: neither its list and settings, nor CI's quiet.
 unset PRIVATE_NAMES PRIVATE_NAMES_FILE CI GITHUB_ACTIONS GIT_DIR GIT_INDEX_FILE
+: >"$all/gitconfig"
+GIT_CONFIG_GLOBAL=$all/gitconfig
+export GIT_CONFIG_GLOBAL
 
 cat >"$all/list" <<'LIST'
 # Projects
@@ -94,7 +97,42 @@ expect 2 'a list that is needed and not there' 'needs it' --need-list --name x
 export PRIVATE_NAMES=
 expect 2 'an empty secret where a list is needed' 'needs it' --need-list --name x
 unset PRIVATE_NAMES
+# A clone that is to have a list goes nowhere without one.
+git config tonarius.private-names required
+expect 2 'a clone that is to have a list and has none' 'this clone is to have one' --name x
+git config tonarius.private-names optional
+expect 0 'a clone that need not have one' 'no list of private names' --name x
+git config tonarius.private-names require
+expect 2 'a setting that is misspelled' 'neither "required" nor "optional"' --name x
+git config tonarius.private-names required
 cp "$all/list" .git/info/private-names
+text 0 'nothing here, where a list has to be'
+git config --unset tonarius.private-names
+rm .git/info/private-names
+# In whichever file git reads it from.
+git config -f "$tmp/more" tonarius.private-names required
+git config include.path "$tmp/more"
+expect 2 'the setting in an included file' 'this clone is to have one' --name x
+git config --unset include.path
+git config extensions.worktreeConfig true
+git config --worktree tonarius.private-names required
+expect 2 'the setting of a worktree' 'this clone is to have one' --name x
+git config --worktree --unset tonarius.private-names
+out=$(GIT_CONFIG_GLOBAL=$tmp/more sh scripts/check-private.sh --name x 2>&1)
+[ $? -eq 2 ] || failed "the setting in the user's own file" "$out"
+expect 0 'the setting in none' 'no list of private names' --name x
+# Which list it is, for private-names.sh.
+where() { # $1 = what is tried, $2 = the file
+    out=$(sh scripts/check-private.sh --where 2>&1) && [ "${out##*/repo/}" = "$2" ] || failed "$1" "$out"
+}
+where 'where a list would be' .git/info/private-names
+cp "$all/list" .git/info/private-names
+where 'where the list is' .git/info/private-names
+export PRIVATE_NAMES_FILE=elsewhere
+where 'a list elsewhere' elsewhere
+export PRIVATE_NAMES=$(printf quillfern | base64)
+where 'a list in no file' ''
+unset PRIVATE_NAMES PRIVATE_NAMES_FILE
 text 1 'a Quillfern' 'text line 1: list line 2 (Quillfern)'
 text 0 'nothing here'
 lacks 'a list is there' 'no list'
@@ -211,6 +249,10 @@ getty@tty1.service
 deploy@build.internal
 support@github.com
 LINES
+printf 'a Quillfern\n\namber\nE:\\\\x\\\\tobias\n' >"$tmp/given"
+expect 0 'the lines the list finds nothing in' '2
+3' --unlisted "$tmp/given"
+lacks 'the lines the list finds nothing in' 4
 expect 1 'lines that are finds' '' --text - <"$tmp/finds"
 n=0
 while IFS= read -r line; do
@@ -449,6 +491,19 @@ git remote add fork "$tmp/fork.git"
 runs pass 'the first push to another remote' git push -q fork HEAD:refs/heads/slice/clean
 git commit -q --allow-empty --no-verify -m 'Meet quillfern again'
 runs refuse 'a new find, to another remote' git push -q fork HEAD:refs/heads/slice/clean
+
+# Where a list has to be and none is, every hook refuses.
+mv .git/info/private-names "$tmp/kept"
+echo fine >fine.txt && git add fine.txt
+runs pass 'a commit without a list' git commit -m 'Add a fine file'
+git config tonarius.private-names required
+echo finer >fine.txt && git add fine.txt
+runs refuse 'pre-commit without the list that has to be' git commit -m 'Add a file'
+git reset -q --hard
+runs refuse 'pre-push without it' git push -q fork HEAD:refs/heads/slice/bare
+case $out in *'this clone is to have one'*) ;; *) failed 'pre-push without it: another refusal' "$out" ;; esac
+git config --unset tonarius.private-names
+mv "$tmp/kept" .git/info/private-names
 
 # Whoever reads the hook's words may stop: the refusal stands.
 git init -q --bare "$tmp/cut.git"

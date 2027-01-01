@@ -739,7 +739,7 @@ that sends as slowly as it can keeps a thread, its own place and Downloads again
 rename for 67 minutes at most. What the chat hears of a failure on This PC are Tonarius's words, without a path or
 Windows' text.
 
-**Who judges.** Whether Downloads lies in Tonarius's data or an account folder is asked
+**Who judges.** Whether Downloads lies in Tonarius's data, an account folder or the Library is asked
 of This PC's core, over the window's own connection
 (`Operation::JudgeDownloads`, refused to a guest by `allowed_on`). No answer, no
 copy.
@@ -824,7 +824,8 @@ What `environments/host_file/places.rs` and `reader.rs` hold to:
   ends with `.env` in whatever case, credential files
   and key files by name, and a file with a private key's header in its first
   64 KiB. Also more than one hard link, network paths, devices, streams, links but
-  to a local drive, and over 32 MiB.
+  to a local drive, and over 32 MiB. A file of a Library kept outside Tonarius's data is
+  not among them: it holds no sign-in, and the yes is to that file by its real path.
 - What a guest may hear is `Answer`, a type with no value of this PC in it.
   "Protected" is said only of what the names in the written path show, which is
   the same for every user name and for a path with nothing at it. All else before
@@ -847,8 +848,8 @@ What `environments/host_file/places.rs` and `reader.rs` hold to:
   removable drive or a letter with no drive needs no rule, as no file comes from
   there. One that leads through a `subst` letter or a volume's own name, or cannot
   be followed for another reason, has every file refused.
-- The bind checks (B8, B11) protect the same folders, the whole profile among
-  them. What OneDrive keeps they refuse only where Windows shows it to Tonarius
+- The bind checks (B8, B11) protect the same folders, the whole profile and the
+  Library among them. What OneDrive keeps they refuse only where Windows shows it to Tonarius
   as reparse points. There, an accounts folder in a directory backed by OneDrive
   is found and refused, and a bind outside the protected folders passes. On
   Windows 11 (build 26100) Tonarius is not shown them: a folder in OneDrive

@@ -29,6 +29,8 @@ on:
         description: Crates, comma-separated (tests and check)
       scenes:
         description: Scene name fragments, comma-separated (shots)
+      size:
+        description: Window sizes, such as 683x400, comma-separated (shots)
       repeat:
         description: Times to run the built tests, 1 to 20
         default: '1'
@@ -61,6 +63,7 @@ jobs:
       filter: ${{ steps.words.outputs.filter }}
       package: ${{ steps.words.outputs.package }}
       scenes: ${{ steps.words.outputs.scenes }}
+      size: ${{ steps.words.outputs.size }}
       repeat: ${{ steps.words.outputs.repeat }}
       staged: ${{ steps.staged.outputs.staged }}
     steps:
@@ -77,13 +80,15 @@ jobs:
           FILTER: ${{ inputs.filter }}
           PACKAGE: ${{ inputs.package }}
           SCENES: ${{ inputs.scenes }}
+          SIZE: ${{ inputs.size }}
           REPEAT: ${{ inputs.repeat }}
           DEPENDENCIES: ${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml', 'src-tauri/rust-toolchain.toml', 'docker/*.Dockerfile') }}
         run: |
           . ./scripts/quick-lib.ps1
           $warm = $env:MATRIX -ne 'asked'
           $words = if ($warm) { Get-QuickWords $env:MATRIX }
-          else { Get-QuickWords $env:WHAT $env:FILTER $env:PACKAGE $env:SCENES $env:REPEAT }
+          else { Get-QuickWords $env:WHAT $env:FILTER $env:PACKAGE $env:SCENES $env:REPEAT $env:SIZE }
+          Assert-QuickFilter $words
           # The live tests are Windows tests, and build on their dependencies.
           $kind = $words.what -replace '^live-tests$', 'windows-tests'
           $key = "quick-$kind-$env:DEPENDENCIES"
@@ -139,10 +144,11 @@ jobs:
           FILTER: ${{ steps.words.outputs.filter }}
           PACKAGE: ${{ steps.words.outputs.package }}
           SCENES: ${{ steps.words.outputs.scenes }}
+          SIZE: ${{ steps.words.outputs.size }}
           REPEAT: ${{ steps.words.outputs.repeat }}
         run: |
           . ./scripts/quick-lib.ps1
-          $step = Get-QuickStep (Get-QuickWords $env:WHAT $env:FILTER $env:PACKAGE $env:SCENES $env:REPEAT) build
+          $step = Get-QuickStep (Get-QuickWords $env:WHAT $env:FILTER $env:PACKAGE $env:SCENES $env:REPEAT $env:SIZE) build
           $log = 'test-build/quick-out/build.log'
           Invoke-QuickStep $step $log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -240,10 +246,11 @@ jobs:
           FILTER: ${{ needs.build.outputs.filter }}
           PACKAGE: ${{ needs.build.outputs.package }}
           SCENES: ${{ needs.build.outputs.scenes }}
+          SIZE: ${{ needs.build.outputs.size }}
           REPEAT: ${{ needs.build.outputs.repeat }}
         run: |
           . ./scripts/quick-lib.ps1
-          $step = Get-QuickStep (Get-QuickWords $env:WHAT $env:FILTER $env:PACKAGE $env:SCENES $env:REPEAT) run test-build/windows-tests-quick
+          $step = Get-QuickStep (Get-QuickWords $env:WHAT $env:FILTER $env:PACKAGE $env:SCENES $env:REPEAT $env:SIZE) run test-build/windows-tests-quick
           Invoke-QuickStep $step test-build/quick-out/run.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }} # lang-check: allow

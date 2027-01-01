@@ -20,7 +20,7 @@ body:
     id: seen
     attributes:
       label: Seen
-      description: The evidence — what was observed, versions, paths, a command that reproduces it. Links over pasted logs.
+      description: The evidence — what was observed, versions, paths, a command that reproduces it. Invented names for real ones, and no lines of the log of a Tonarius in use.
 
   - type: textarea
     id: done

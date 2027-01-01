@@ -389,9 +389,24 @@ and `/mnt/host/<drive>/...` spellings. The Windows core opens the source
 and resolves local junctions, symbolic links and 8.3 names. The core
 opens each component relative to a held parent and reads link targets
 before following them. It refuses drive
-roots, the user profile, Tonarius's data directory and known CLI account
-folders, including `test-build/accounts`. It also refuses a directory
-bind that contains protected folders or has a link out of its tree.
+roots, the user profile, Tonarius's data directory, known CLI account
+folders, including `test-build/accounts`, and the Library's folder,
+wherever Settings has the last two at that moment (`host_read.rs`
+`Policy::current`). It also refuses a directory bind that contains
+protected folders or has a link out of its tree, a granted folder's too.
+A Library folder named through a letter that `subst` made counts by its
+real path. One that cannot be followed, on a share or with its drive
+away, is compared as it is written and holds up no other bind. That
+holds for a letter mapped to a share of this computer's own too: which
+local folder the share is, is not looked up, so a bind of that folder by
+its local path is not refused for the Library. An accounts folder that
+cannot be followed, one named through a `subst` letter included, refuses
+every bind. The time for walking a bind's folder, four seconds from when the
+Library's drive has answered, is looked at before each entry, so a walk that is
+past it stops at the next one. One call into the file system that does not
+come back is not broken off: what waits for the check is answered after seven
+seconds at most (`check.rs` `LIMIT` and `GRACE`), and the blocked call keeps its worker
+thread, and with it the environment's place for such checks, until it returns.
 A direct file bind must have exactly one hard link. A directory can
 contain pre-existing hard links whose contents are visible inside the
 mount. Tonarius does not check the link count of every file in a directory

@@ -124,6 +124,69 @@ fn none_or_removable(target: std::io::Result<String>, kind: impl FnOnce() -> u32
     }
 }
 
+/// `path` with a letter `subst` made written out as the path it is an alias of.
+/// None where its letter is no alias, or is one of a share (one of this
+/// computer's own among them): that is no path of a local drive.
+#[cfg(windows)]
+pub(crate) fn unaliased(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    written_out(path, drive_target)
+}
+
+#[cfg(windows)]
+fn written_out(path: &std::path::Path, target: impl Fn(u8) -> std::io::Result<String>) -> Option<std::path::PathBuf> {
+    let mut at = path.to_path_buf();
+    // An alias can lead to another one's letter, each letter once.
+    for hop in 0..=26 {
+        let name = target(drive_letter(&at)?).unwrap_or_default();
+        let Some(alias) = name.strip_prefix(r"\??\").map(std::path::Path::new) else { return (hop > 0).then_some(at) };
+        drive_letter(alias)?;
+        // Past the drive and its root.
+        at = alias.join(at.components().skip(2).collect::<std::path::PathBuf>());
+    }
+    None
+}
+
+/// A letter standing for `folder` until dropped, as `subst` makes one. Nothing
+/// is left of it on the disk; one at a time.
+#[cfg(all(test, windows))]
+pub(crate) struct Subst {
+    pub root: std::path::PathBuf,
+    target: Vec<u16>,
+    _one: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(all(test, windows))]
+impl Subst {
+    pub fn of(folder: &std::path::Path) -> Subst {
+        use std::os::windows::ffi::OsStrExt;
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        // Not from either end, where other tests look for a letter that is free.
+        let letter = (b'H'..=b'T').find(|&letter| drive_target(letter).is_err()).expect("a free drive letter");
+        let target = folder.as_os_str().encode_wide().chain([0]).collect();
+        let made = Subst { root: format!("{}:\\", letter as char).into(), target, _one };
+        made.define(0).unwrap();
+        made
+    }
+
+    fn define(&self, flags: u32) -> windows::core::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::{DefineDosDeviceW, DEFINE_DOS_DEVICE_FLAGS};
+        let name: Vec<u16> = self.root.as_os_str().encode_wide().take(2).chain([0]).collect();
+        // SAFETY: both are NUL-terminated and live through the call.
+        unsafe { DefineDosDeviceW(DEFINE_DOS_DEVICE_FLAGS(flags), PCWSTR(name.as_ptr()), PCWSTR(self.target.as_ptr())) }
+    }
+}
+
+#[cfg(all(test, windows))]
+impl Drop for Subst {
+    fn drop(&mut self) {
+        use windows::Win32::Storage::FileSystem::{DDD_EXACT_MATCH_ON_REMOVE, DDD_REMOVE_DEFINITION};
+        let _ = self.define(DDD_REMOVE_DEFINITION.0 | DDD_EXACT_MATCH_ON_REMOVE.0);
+    }
+}
+
 /// The letter of a path that starts at the root of a drive.
 #[cfg(windows)]
 fn drive_letter(path: &std::path::Path) -> Option<u8> {
@@ -296,6 +359,40 @@ mod tests {
         }
         let here = tempfile::tempdir().unwrap();
         assert!(local_drive(here.path()) && !absent_or_removable(here.path()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_subst_letter_is_written_out_and_one_of_a_share_is_not() {
+        use std::path::{Path, PathBuf};
+        let target = |letter: u8| {
+            Ok(match letter {
+                b'E' => r"\Device\HarddiskVolume7",
+                b'P' => r"\??\E:\project",
+                b'Q' => r"\??\P:\sub",
+                b'R' => r"\??\E:\",
+                b'G' => r"\??\Y:\gone",
+                b'S' => r"\??\UNC\this-computer\share",
+                b'Z' => r"\Device\LanmanRedirector\;Z:0\server\share",
+                b'L' => r"\??\L:\round",
+                _ => return Err(std::io::Error::from_raw_os_error(2)),
+            }
+            .to_owned())
+        };
+        let out = |path: &str| written_out(Path::new(path), target);
+        for (path, real) in [
+            (r"P:\library", r"E:\project\library"),
+            (r"P:\", r"E:\project\"),
+            (r"Q:\library", r"E:\project\sub\library"),
+            (r"R:\library", r"E:\library"),
+            (r"\\?\P:\library", r"E:\project\library"),
+            (r"G:\library", r"Y:\gone\library"),
+        ] {
+            assert_eq!(out(path), Some(PathBuf::from(real)), "{path}");
+        }
+        for path in [r"E:\library", r"S:\library", r"Z:\library", r"Y:\library", r"L:\library", r"\\server\share\library", "library"] {
+            assert_eq!(out(path), None, "{path}");
+        }
     }
 
     #[cfg(windows)]

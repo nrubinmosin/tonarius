@@ -3,6 +3,9 @@
 Part of the [threat model](../threat-model.md), which has the assets, the
 actors with the trust contract, and the list of all parts.
 
+This is the one list of what is accepted. A risk has an entry here, or a link
+under [Accepted in the parts](#accepted-in-the-parts) to the text that tells it.
+
 A guest rename and a requested move of shared account rules use separate
 cores and stores. Until This PC applies the move, agent blocks and Library
 rules still match the old name. A lost guest reply can leave that state in
@@ -38,9 +41,7 @@ taken, so a create under one shows that it exists. The driver checks for a
 listener on TCP 2375 as the sidecar starts, and refuses the start if there is
 one (`environments/sidecar.rs` `preflight`). Independent engine clients
 still control the resources and can race management operations (B8).
-BuildKit access to the default bridge is an accepted risk (B8, B11).
-Frontend-generated operations can also set resource overrides inside the
-engine, accepted too.
+What builds can reach and set past the proxy is [R22](#r22).
 The engine has no atomic check-and-set for image tags. Another client
 can move a checked name while a build or image operation is in progress,
 including between pull completion and receipt inspection.
@@ -93,22 +94,24 @@ no secret from its environments.
   by its CLI sandbox is not one of them: the core refuses it at its endpoint
   where the OS marks it (F3), and a sandbox the OS does not mark is F3's
   residual, not accepted.
-- <a id="r4"></a>**R4. Agents may arm a PC shutdown** (`tonarius_power_set`), bounded by the quiet
+- <a id="r4"></a>**R4. Agents may arm a PC shutdown, restart, hibernation or sleep**
+  (`tonarius_power_set`), bounded by the quiet
   window and drain logic in `power/`: it fires only once no session has been
   active for the whole window and a minute's countdown, a session not known
   counting as active (ADR-0031). Only a person's chat on This PC can arm
   it. A guest can hold the rule, and the final check covers every target
-  (B10). The firing turns on the user's own
-  `SeShutdownPrivilege` in the core's token and asks for a forced shutdown
+  (B10). For a shutdown or restart the core turns on the
+  user's own `SeShutdownPrivilege` in its token and asks for it forced
   (`SHUTDOWN_FORCE_SELF`, `power/machine.rs`), so a program that will not close
   cannot hold the PC up overnight: unsaved work in the user's other programs goes
-  with it, which arming the rule accepts. No more authority than `shutdown /f`
+  with it, which arming the rule accepts. For sleep and hibernation it calls
+  `SetSuspendState` without forcing, turns no privilege on and closes no program. No more authority than `shutdown /f`
   run by the user, and never another user's session (`SHUTDOWN_FORCE_OTHERS` is
   not asked for). An orchestration feature.
 - <a id="r5"></a>**R5. Agent history keeps prompt prefixes and last answers in plain text**
-  (`agentlog.rs:17-19`: 300 and 3,000 characters) in the data dir; the same
+  (`agentlog.rs` `PROMPT_CHARS`, `LAST_CHARS`: 300 and 3,000 characters) in the data dir; the same
   exposure as the CLIs' own transcripts.
-- <a id="r6"></a>**R6. Link checks are check-then-use** (`library/files.rs:101`): a
+- <a id="r6"></a>**R6. Link checks are check-then-use** (`library/files.rs` `no_link_between`): a
   same-user process racing the check could redirect a write. Covered by R3.
 - <a id="r7"></a>**R7. Single signing key** for updates, no rollback index beyond the
   updater's version comparison (the signed `version:` held to the offer's,
@@ -337,3 +340,57 @@ no secret from its environments.
   - Modes other than the unrestricted one are not compared, so a helper may
     still be let do more than its parent by its settings
     ([ADR-0046](../../adr/0046-authority-is-one-bit.md)).
+- <a id="r21"></a>**R21. An agent with the owner's GitHub login can approve a release.**
+  The release waits for the maintainer's approval, and GitHub cannot tell the
+  maintainer from a program that holds the maintainer's login: a session whose
+  shell has it (`gh`) can push the release tag, approve the signing run and
+  publish the draft. So whoever misleads such a session while it runs
+  unrestricted (a prompt injection) could have a signed build of `master`
+  published, and with rights to change the repository's settings, more than
+  that. What stands against it: the session's own mode, which in anything but
+  unrestricted asks or refuses only as its CLI's rules are set, and those can
+  allow a command without asking; the tag has to be on a commit of `master`
+  that passed CI, and `master` takes only pull requests that pass its checks
+  (`scripts/repo-settings.ps1`), which the same login can open and merge; a
+  published release's files and tag cannot be changed, though its title and
+  notes can, and the tag, the run and the approval stay on record. None of
+  these stops it. Keeping the login away from agents would.
+- <a id="r22"></a>**R22. Builds in a Docker environment reach the network and pass some limits.**
+  Any program of an environment can run a Docker build, and no request is put to
+  the person. Its `RUN` steps use the engine's own network: they reach the
+  internet and what listens on the default bridge (`docker0`), other containers'
+  services there among them. A frontend image that a Dockerfile names
+  (`# syntax=`) can set cgroup parents, ulimits and shared memory sizes that the
+  proxy refuses for containers, as its operations go to BuildKit directly. What
+  stands against it: the proxy refuses host networking and every entitlement,
+  `security.insecure` among them, and checks the same options where the client
+  itself sends them
+  ([B8-S5](b8-docker-engine.md#b8-s5-mounts-namespaces-and-build-options)).
+  Refusing builds without network would stop ordinary package downloads. The
+  dialog of a held Docker request says this too.
+
+## Accepted in the parts
+
+Each is told where it belongs; the link leads there.
+
+| Where | What stays open |
+| --- | --- |
+| [B2-S7](b2-environment-links.md#b2-s7-storage-of-pasted-and-dropped-files) | expiry of attachments can remove what the same guest user put in their place |
+| [B2-S12](b2-environment-links.md#b2-s12-files-of-an-environment-in-the-viewer) | opens that hang in a guest keep the viewer's slots |
+| [B4](b4-launch.md) | in the test build alone, a reused inode can pass the fake CLI's marker |
+| [B4-S10](b4-launch.md#b4-s10-role-layers-on-their-way-to-a-cli) | a taken-over Codex chat keeps its helper's role text for a while (R8) |
+| [B4-S11](b4-launch.md#b4-s11-the-claude-code-of-the-model-ask) | the CLI asked for the model list can outlive Tonarius |
+| [B5](b5-account-and-project-folders.md) | Open folder and Open in editor hand a path to another program, which can be raced |
+| [B5-S13](b5-library.md#b5-s13-the-folder-skills-plugin-of-a-session) | a process of the same user can change a session's skills folder |
+| [B5-S16](b5-library.md#b5-s16-what-the-librarys-pass-may-write-and-remove) | the library's pass can overwrite an editor's save in narrow cases |
+| [B6-S4](b6-updates.md#b6-s4-the-core-fingerprint-and-which-sessions-stop) | before the setup is downloaded, the update's confirmation goes by the unsigned fingerprint in `latest.json` |
+| [B8](b8-docker-engine.md) | a program can pass as `ssh-agent`, or start after the last scan, and ends with the container |
+| [B8](b8-docker-engine.md) | a folder granted to an environment can leave it over the network, `.env` files among it |
+| [B8-S1](b8-docker-engine.md#b8-s1-resource-identity-and-lookup-races) | another engine client can swap a container between a check and an action |
+| [B8-S2](b8-docker-engine.md#b8-s2-update-rollback-and-recovery) | the same during an update or a rollback |
+| [B8-S3](b8-docker-engine.md#b8-s3-remove-and-forget) | the same during a removal, a volume among what can be lost |
+| [B8-S4](b8-docker-engine.md#b8-s4-ownership-of-containers-images-and-volumes) | what an environment can export or take for its own of the engine's images and tags |
+| [B9](b9-environment-image.md) | the image service can withhold newer releases |
+| [B10](b10-guest-core.md) | a Landlock-only process reaches an environment core's socket; the words quoted from a guest are the guest's |
+| [B10-S4](b10-guest-core.md#b10-s4-what-a-guest-says-of-the-librarys-hooks) | a guest can claim a hook runs that does not |
+| [B10-S6](b10-guest-core.md#b10-s6-a-library-delivery-and-a-stop) | a stop can cut a guest's library pass, and a hung disk refuses Stop |

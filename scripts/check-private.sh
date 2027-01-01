@@ -12,6 +12,12 @@
 #                                        REVS selects
 #   check-private.sh --tree [REV]        every tracked file (the index, or REV)
 #   check-private.sh --text FILE...      whole files of any kind; "-" is stdin
+#   check-private.sh --unlisted FILE     no check: prints the number of each line
+#                                        the list finds nothing in
+#                                        (private-names.sh)
+#   check-private.sh --where             no check: prints the file the list is in, or
+#                                        is looked for in; nothing if it is the one
+#                                        in $PRIVATE_NAMES
 # Before the mode:
 #   --list FILE     the private names, instead of where they are looked for
 #   --need-list     fail where there is no list
@@ -26,10 +32,11 @@
 #    secret in its log, which would point at a plain name), from the file
 #    $PRIVATE_NAMES_FILE, or from info/private-names in the git folder all
 #    worktrees share. With none of them only the general patterns run, and a
-#    line says so; with --need-list that fails. So does a list that cannot be
-#    read, is no UTF-8 text (UTF-16, encoded twice), holds no expression, or has
-#    one grep refuses or that matches an empty line. Nothing excuses a listed
-#    name.
+#    line says so; with --need-list that fails, and so it does in a clone that
+#    is to have one (git config tonarius.private-names required, in any file git
+#    reads). So does a list that cannot be read, is no UTF-8 text (UTF-16, encoded
+#    twice), holds no expression, or has one grep refuses or that matches an empty
+#    line. Nothing excuses a listed name.
 # 2. General patterns: an email address, and the home folder of a user, outside
 #    the invented names in ok_email() and ok_user(). A line of a tracked file
 #    that has to keep one says "private-check: allow" on that same line.
@@ -79,8 +86,8 @@ done
 mode=$1
 [ "$#" -eq 0 ] || shift
 case $mode in
-    --staged) [ "$#" -eq 0 ] || usage ;;
-    --message) [ "$#" -eq 1 ] || usage ;;
+    --staged | --where) [ "$#" -eq 0 ] || usage ;;
+    --message | --unlisted) [ "$#" -eq 1 ] || usage ;;
     --range | --text) [ "$#" -gt 0 ] || usage ;;
     --tree) [ "$#" -le 1 ] || usage ;;
     '') [ -n "$names" ] || usage ;;
@@ -104,10 +111,12 @@ is_text() {
 }
 
 # Each expression goes to $work/patterns, and its line number in the list to
-# the same line of $work/numbers.
+# the same line of $work/numbers. This is the one place that says which list it is.
 source=
+file=
 if [ -n "$list" ]; then
     source=$list
+    file=$list
 elif [ -n "$PRIVATE_NAMES" ]; then
     source=$work/given
     # GNU has -d, an older macOS only -D. Text that was never encoded can decode
@@ -122,10 +131,24 @@ elif [ -n "$PRIVATE_NAMES" ]; then
     fi
 elif [ -n "$PRIVATE_NAMES_FILE" ]; then
     source=$PRIVATE_NAMES_FILE
+    file=$PRIVATE_NAMES_FILE
 else
-    common=$(git rev-parse --git-common-dir 2>/dev/null)
-    [ -z "$common" ] || [ ! -e "$common/info/private-names" ] || source=$common/info/private-names
+    common=$(git rev-parse --git-common-dir 2>/dev/null) && common=$(cd "$common" && pwd) && file=$common/info/private-names
+    [ ! -e "$file" ] || source=$file
 fi
+if [ "$mode" = --where ]; then
+    [ -n "$source$file" ] || die 'no list of private names is given, and there is no git folder to look in'
+    printf '%s\n' "$file"
+    exit 0
+fi
+setting=$(git config --get tonarius.private-names 2>/dev/null)
+[ $? -le 1 ] || die "git's settings cannot be read"
+# A word this does not know may be meant to be "required".
+case $setting in
+    '' | optional) ;;
+    required) need=${need:-clone} ;;
+    *) die 'git config tonarius.private-names is neither "required" nor "optional"' ;;
+esac
 : >"$work/patterns"
 : >"$work/numbers"
 if [ -n "$source" ]; then
@@ -156,6 +179,7 @@ if [ -s "$work/patterns" ]; then
         echo 'a-b c' | grep -q -E '\bb\W\w' 2>/dev/null || die 'the list of private names uses \b or \W, which this grep does not know'
     fi
 elif [ -n "$need" ]; then
+    [ "$need" != clone ] || die 'no list of private names, and this clone is to have one (git config tonarius.private-names): put it in info/private-names in the folder git rev-parse --git-common-dir names (CONTRIBUTING.md, "Nothing private")'
     die 'no list of private names here, and this check needs it (in CI the secret PRIVATE_NAMES: docs/development.md, "CI")'
 else
     echo 'check-private: no list of private names here, so only the general patterns ran (CONTRIBUTING.md, "Nothing private")' >&2
@@ -432,6 +456,10 @@ case $mode in
         done >"$work/who"
         CHECK_LABEL="the author's or the committer's name, line " collect plain <"$work/who"
         ;;
+    --unlisted)
+        [ -f "$1" ] && [ -r "$1" ] || die 'the file to read cannot be read'
+        CHECK_LABEL='' collect plain <"$1"
+        ;;
     --text)
         for file; do
             label=$file:
@@ -450,6 +478,20 @@ case $mode in
         done
         ;;
 esac
+
+if [ "$mode" = --unlisted ]; then
+    : >"$work/hits"
+    if [ -s "$work/patterns" ]; then
+        grep -n -a -i -E -f "$work/patterns" "$work/text" 2>/dev/null >"$work/hits"
+        [ $? -lt 2 ] || die 'grep failed'
+    fi
+    awk -v hits="$work/hits" '
+        BEGIN { while ((getline hit < hits) > 0) { sub(/:.*/, "", hit); in_list[hit] = 1 } }
+        { sub(/^\t/, ""); all = $0 + 0; if (FNR in in_list) caught[all] = 1 }
+        END { for (i = 1; i <= all; i++) if (!(i in caught)) print i }
+    ' "$work/where" || die 'awk failed'
+    exit 0
+fi
 
 # --- the finds ---
 

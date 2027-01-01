@@ -13,7 +13,7 @@ pub(super) mod settle;
 mod taken;
 pub(crate) use taken::Left;
 
-use crate::agents::admission::{plain_text, refuse_tonarius};
+use crate::agents::admission::{plain_text, refuse_project, refuse_tonarius};
 use crate::agents::authority::{self, Need};
 use crate::agents::late::{self, Asking, Ticket};
 use crate::agents::operator::{self, Detail, Named, Question, Verdict};
@@ -631,7 +631,7 @@ fn spawn_through(
     // Off the registry lock: this reads the CLI's registry from disk. A
     // helper works where its caller does, in the worktree its CLI made for it
     // as well.
-    let worktree = if params.folder.is_none() { caller_worktree(caller) } else { None };
+    let worktree = if params.folder.is_none() { caller_worktree(caller) } else { Ok(None) };
     let most = max_descendants();
     // Early, before folders and logins are read, and off the registry's lock,
     // as the helpers' is taken for it; `begin` counts again.
@@ -660,21 +660,22 @@ fn spawn_through(
     // and every Claude Code session's hook waits on this lock with its next
     // step behind it (activity/sample.rs `sample` has the same care).
     if params.folder.is_none() {
-        params.folder = Some(worktree.unwrap_or_else(|| me.folder.clone()));
+        params.folder = Some(worktree?.unwrap_or_else(|| me.folder.clone()));
     }
-    // Tonarius's own folder is refused before anything in it, its `.git` among
-    // them, is read. A blank one (a caller registered with none) holds all.
+    // Tonarius's own folders, the accounts and the Library among them, are refused
+    // before anything in them, a `.git` too, is read, and then a worktree of a
+    // repository in one. A blank one (a caller registered with none) holds all.
     if let Some(dir) = params.folder.as_deref().filter(|d| !d.trim().is_empty()) {
         refuse_tonarius(dir)?;
     }
     // A folder inside a CLI-made worktree files the helper under the
     // worktree's project, like the chat it came from; it runs in that
     // worktree. Classification checks the Git registration on plain local
-    // paths (`checkout::project_of`), and the project is refused in Tonarius's
-    // folder in turn.
+    // paths (`checkout::project_of`). One that is gone is known by its shape
+    // alone, so the project is refused in those folders in turn.
     let mut in_worktree = None;
     if let Some(project) = params.folder.as_deref().and_then(crate::checkout::project_of) {
-        refuse_tonarius(&project)?;
+        refuse_project(params.folder.as_deref().unwrap_or_default(), &project)?;
         in_worktree = params.folder.replace(project);
     }
     let allowed = allowed_account_dirs()?;
@@ -967,6 +968,243 @@ mod tests {
         closed(&["claude/mine"]);
         let why = answer(serde_json::Value::Null).unwrap_err();
         assert!(why.contains("not one agents may use"), "the caller's own is closed, and no other is taken: {why}");
+        forget(caller);
+    }
+
+    /// The accounts and the Library kept outside the data folder take no helper, by
+    /// a folder that is named or by the caller's own, and `tonarius_account_get` reads
+    /// no settings there. The settings as they are at the call decide.
+    #[test]
+    fn a_spawn_into_the_accounts_or_the_library_is_refused() {
+        use crate::agents::list::account_get;
+        let own = crate::settings::OwnSettings::new("spawn-kept", None);
+        let place = tempfile::tempdir().unwrap();
+        let at = |name: &str| place.path().join(name);
+        for name in ["accounts/anthropic/mine", "library/skills", "project"] {
+            std::fs::create_dir_all(at(name)).unwrap();
+        }
+        let keep = |library: &str| {
+            own.write(&serde_json::json!({ "accountsRoot": at("accounts"), "library": { "source": at(library) } }).to_string())
+        };
+        keep("library");
+        let caller = "spawn-kept";
+        let text = |path: std::path::PathBuf| path.to_str().unwrap().to_owned();
+        let works_in = |folder: &str| {
+            register(caller, Provider::Claude, &text(at(folder)), &text(at("accounts/anthropic/mine")), None, true, serde_json::json!({}))
+        };
+        let spawned = |folder: Option<&str>| {
+            let params = serde_json::json!({ "prompt": "go", "permissionMode": "plan", "folder": folder.map(|f| text(at(f))) });
+            match spawn_through(caller, serde_json::from_value(params).unwrap(), None, None, |_, _, _, _| Ok(Default::default())) {
+                Ok(made) => {
+                    forget(&made.id);
+                    Ok(())
+                }
+                Err(Stopped::Refused(why)) => Err(why),
+                Err(Stopped::Operator(_)) => panic!("the operator is not asked for a plan"),
+            }
+        };
+        let read = |folder: Option<&str>| {
+            let folder = folder.map(|f| crate::boundary::AbsPath::try_from(text(at(f))).unwrap());
+            account_get(caller, "mine", None, folder).map(drop)
+        };
+        works_in("project");
+        for (folder, kind) in [
+            ("accounts", "accounts folder"),
+            ("accounts/anthropic/mine", "accounts folder"),
+            ("", "accounts folder"),
+            ("library/skills", "Library folder"),
+        ] {
+            for refused in [spawned(Some(folder)), read(Some(folder))] {
+                assert!(refused.as_ref().is_err_and(|why| why.contains(kind)), "{folder}: {refused:?}");
+            }
+        }
+        assert_eq!((spawned(Some("project")), read(Some("project"))), (Ok(()), Ok(())), "a neighbor");
+        keep("project");
+        for refused in [spawned(None), read(None)] {
+            assert!(refused.as_ref().is_err_and(|why| why.contains("Library folder")), "the caller's own: {refused:?}");
+        }
+        // Of another length, as settings written twice in one tick of the disk's
+        // clock are told apart by it.
+        keep("library/skills");
+        assert_eq!((spawned(None), read(None)), (Ok(()), Ok(())), "kept elsewhere by now");
+        forget(caller);
+    }
+
+    /// `"mine"` is the worktree the caller works in, one of Codex's in an account
+    /// too, or a refusal: never the project's folder in its place.
+    #[test]
+    fn a_callers_own_worktree_is_where_mine_runs_or_the_call_is_refused() {
+        use crate::agents::list::account_get;
+        use crate::checkout::{register_linked, same_place};
+        let own = crate::settings::OwnSettings::new("spawn-trees", None);
+        let place = tempfile::tempdir().unwrap();
+        let at = |name: &str| place.path().join(name);
+        for name in ["accounts/anthropic/mine", "library", "project"] {
+            std::fs::create_dir_all(at(name)).unwrap();
+        }
+        let keep = |library: &str| {
+            own.write(&serde_json::json!({ "accountsRoot": at("accounts"), "library": { "source": at(library) } }).to_string())
+        };
+        keep("library");
+        let caller = "spawn-trees";
+        let text = |path: std::path::PathBuf| path.to_str().unwrap().to_owned();
+        register(caller, Provider::Claude, &text(at("project")), &text(at("accounts/anthropic/mine")), None, true, serde_json::json!({}));
+        let (codex, claude) = ("accounts/openai/pine/worktrees/0a1b/project", "project/.claude/worktrees/c");
+        // Enough of a repository for Git to say what it ignores.
+        for name in ["objects", "refs"] {
+            std::fs::create_dir_all(at("project/.git").join(name)).unwrap();
+        }
+        std::fs::write(at("project/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        for (id, tree) in [("x", codex), ("c", claude)] {
+            register_linked(&at("project"), &at(tree), id);
+            std::fs::write(at("project/.git/worktrees").join(id).join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            for folder in ["src", "out/deep", "sub/src", "clone/.git"] {
+                std::fs::create_dir_all(at(tree).join(folder)).unwrap();
+            }
+            std::fs::write(at(tree).join(".gitignore"), "/out/\n").unwrap();
+            let store = at("project/.git/worktrees").join(id).join("modules/sub");
+            std::fs::create_dir_all(&store).unwrap();
+            std::fs::write(at(tree).join("sub/.git"), format!("gitdir: {}\n", store.display())).unwrap();
+        }
+        // Where a spawn and a read of the account go with the shell in `shell`.
+        let mine = |shell: &str| {
+            crate::background::take_up_for_test(caller, &text(at(shell)), 1, &[], None);
+            let params = serde_json::json!({ "prompt": "go", "permissionMode": "plan" });
+            let made = spawn_through(caller, serde_json::from_value(params).unwrap(), None, None, |_, _, _, _| Ok(Default::default()));
+            let read = account_get(caller, "mine", None, None).map(drop);
+            crate::background::remove(caller);
+            match made {
+                Ok(made) => {
+                    forget(&made.id);
+                    assert_eq!(read, Ok(()), "{shell}");
+                    Ok(made.taken.folder)
+                }
+                Err(Stopped::Refused(why)) => {
+                    assert_eq!(read.as_ref(), Err(&why), "{shell}");
+                    Err(why)
+                }
+                Err(Stopped::Operator(_)) => panic!("the operator is not asked for a plan"),
+            }
+        };
+        let runs_in = |shell: &str, folder: &str| {
+            let ran = mine(shell);
+            assert!(ran.as_ref().is_ok_and(|ran| same_place(ran, &text(at(folder)))), "{shell}: {ran:?}");
+        };
+        let refused = |shell: &str, words: &[&str]| {
+            let why = mine(shell).unwrap_err();
+            assert!(words.iter().all(|word| why.contains(word)), "{shell}: {why}");
+        };
+        for tree in [codex, claude] {
+            runs_in(tree, tree);
+            // In a folder Git ignores, a submodule and a clone of its own too.
+            for folder in ["src", "out", "out/deep", "sub", "sub/src", "clone"] {
+                runs_in(&format!("{tree}/{folder}"), tree);
+            }
+        }
+        // A shell that went elsewhere is in no worktree of the caller's.
+        runs_in("accounts/anthropic/mine", "project");
+        runs_in("library", "project");
+
+        // One of another project, in either place.
+        let others = ["accounts/openai/pine/worktrees/2c3d/other", "other/.claude/worktrees/c"];
+        for (id, tree) in ["x", "c"].into_iter().zip(others) {
+            register_linked(&at("other"), &at(tree), id);
+            runs_in(tree, "project");
+        }
+        // Its project closed, and nothing else of it.
+        keep("other");
+        for tree in others {
+            runs_in(tree, "project");
+        }
+
+        // The project, then the worktree, opened by a link.
+        let works_in = |folder: &str| {
+            forget(caller);
+            register(caller, Provider::Claude, &text(at(folder)), &text(at("accounts/anthropic/mine")), None, true, serde_json::json!({}));
+        };
+        keep("library");
+        register_linked(&at("project"), &at("trees/x"), "l");
+        crate::checkout::link_dir(&at("to-project"), &at("project"));
+        crate::checkout::link_dir(&at("to-codex"), &at(codex));
+        for (folder, shell, tree) in [
+            ("to-project", "to-project/.claude/worktrees/c", claude),
+            ("to-project", "to-project/.claude/worktrees/c/src", claude),
+            ("to-project", claude, claude),
+            ("project", "to-project/.claude/worktrees/c", claude),
+            ("to-project", codex, codex),
+            ("to-project", "to-codex/src", codex),
+            ("project", "to-codex", codex),
+            ("to-project", others[0], "project"),
+            // Started in a folder of the project, or in a worktree of its own.
+            ("project/src", codex, codex),
+            ("project/src", claude, claude),
+            (claude, codex, codex),
+            (codex, codex, codex),
+            (claude, claude, claude),
+            (codex, claude, claude),
+            // In a worktree a person made, with the CLI's own at the main checkout.
+            ("trees/x", claude, claude),
+            ("trees/x", "to-project/.claude/worktrees/c/src", claude),
+            ("trees/x", codex, codex),
+            ("trees/x", "trees/x", "trees/x"),
+            ("trees/x", others[1], "trees/x"),
+        ] {
+            std::fs::create_dir_all(at("project/src")).unwrap();
+            works_in(folder);
+            runs_in(shell, tree);
+        }
+
+        // Its own, and closed.
+        for folder in ["project", "to-project"] {
+            works_in(folder);
+            keep(claude);
+            refused(claude, &["Library folder"]);
+            refused("to-project/.claude/worktrees/c/src", &["Library folder"]);
+            keep("project");
+            refused(codex, &["belongs to a repository that", "Library folder"]);
+            keep("library/skills");
+        }
+        // Its own by its place or by what it names, with Git's record gone.
+        for id in ["x", "c"] {
+            std::fs::remove_dir_all(at("project/.git/worktrees").join(id)).unwrap();
+        }
+        for folder in ["project", "to-project"] {
+            works_in(folder);
+            refused(codex, &["accounts folder", "Git does not confirm it", "`git worktree repair`, run in the worktree"]);
+            refused(claude, &["Git does not confirm it", "name the folder to use", "`git worktree repair <the worktree>`"]);
+        }
+
+        // The accounts on a drive that is not there, or on Unix on another host, where
+        // nothing is looked at: one of Codex's there may be the caller's.
+        #[cfg(windows)]
+        let away = ('D'..='Z').rev().map(|drive| format!(r"{drive}:\")).find(|drive| !std::path::Path::new(drive).exists()).unwrap();
+        #[cfg(not(windows))]
+        let away = "/net/tonarius-no-such-host/";
+        own.write(&serde_json::json!({ "accountsRoot": format!("{away}kept-accounts") }).to_string());
+        for shell in ["project", "project/src"] {
+            let shell = format!("{away}kept-accounts/openai/pine/worktrees/0a1b/{shell}");
+            refused(&shell, &["on a share or a drive that is not there", "name the folder to use"]);
+        }
+        // One of Claude Code's is no worktree of a repository on this computer, and may be
+        // one of a folder that is not.
+        let tree = format!("{away}project/.claude/worktrees/c");
+        let mut shells = vec![format!("{away}elsewhere/project"), tree.clone()];
+        if cfg!(windows) {
+            shells.push(r"\\tonarius-no-such-host\share\project\.claude\worktrees\c".into());
+        }
+        let none = |shell: &str| {
+            crate::background::take_up_for_test(caller, shell, 1, &[], None);
+            assert_eq!(caller_worktree(caller), Ok(None), "{shell}");
+            crate::background::remove(caller);
+        };
+        shells.iter().for_each(|shell| none(shell));
+        works_in(&format!("{away}trees/x"));
+        none(&shells[0]);
+        for shell in &shells[1..] {
+            refused(shell, &["on a share or a drive that is not there", "name the folder to use"]);
+        }
+        works_in(&tree);
+        none(&tree);
         forget(caller);
     }
 

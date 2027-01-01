@@ -1,0 +1,32 @@
+# Looks for private names in the comments on commits, which posts.yml cannot: no
+# event of GitHub's starts a workflow for one. So all there are are read once a
+# day, and a find turns the run red every day until the comment is gone.
+#
+# A file of its own because of its schedule: in a public repository with no
+# activity for 60 days GitHub switches a workflow with one off, all its other
+# events with it. gh workflow enable commit-comments.yml brings it back.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule
+name: Commit comments
+
+on:
+  schedule:
+    - cron: '47 4 * * *' # every day, 04:47 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  commit-comments:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Nothing private in the comments on commits
+        shell: sh
+        env:
+          PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/check-private-event.sh --commit-comments

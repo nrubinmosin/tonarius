@@ -60,6 +60,25 @@ function Assert-Check([string]$Branch, [string]$Message = '', [string]$PullReque
     }
 }
 
+# As CI runs it for a pull request: with no -Branch, from GitHub's event.
+function Assert-PullRequest([string]$Branch, $HeadRepository, [string]$Message = '') {
+    $event = Join-Path $root '.git/event.json'
+    $repo = if ($HeadRepository) { @{ full_name = $HeadRepository } }
+    @{ pull_request = @{ head = @{ ref = $Branch; repo = $repo } } } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $event
+    $set = @{
+        GITHUB_ACTIONS = 'true'; GITHUB_HEAD_REF = $Branch; GITHUB_REF_NAME = '7/merge'
+        GITHUB_EVENT_PATH = $event; GITHUB_REPOSITORY = 'quillfern/wren'
+    }
+    $was = @{}
+    foreach ($name in $set.Keys) { $was[$name] = [Environment]::GetEnvironmentVariable($name) }
+    try {
+        foreach ($name in $set.Keys) { [Environment]::SetEnvironmentVariable($name, $set[$name]) }
+        Assert-Check '' $Message -PullRequestBase 'master'
+    } finally {
+        foreach ($name in $was.Keys) { [Environment]::SetEnvironmentVariable($name, $was[$name]) }
+    }
+}
+
 $work = Join-Path $RepoRoot "test-build/check-changes-tests/$([guid]::NewGuid().ToString('n'))"
 try {
     $root = (New-Item -ItemType Directory -Path $work -Force).FullName
@@ -151,6 +170,19 @@ inherits = "release"
         Invoke-FixtureGit add changes/example.md
         Invoke-FixtureGit commit --quiet -m 'Record the change'
         Assert-Check 'slice/example'
+    }
+
+    Check 'a fork''s master and release branches are held to the rule, this repository''s are not' {
+        Remove-Item -LiteralPath (Join-Path $root 'changes/example.md')
+        foreach ($branch in 'master', 'release/v1.1.0') {
+            Assert-PullRequest $branch 'quillfern/wren'
+            Assert-PullRequest $branch 'Quillfern/Wren'
+            Assert-PullRequest $branch 'sam/wren' 'require a new changes/<slug>.md'
+            Assert-PullRequest $branch $null 'require a new changes/<slug>.md'
+        }
+        Set-FixtureFile 'changes/example.md' "### Changed`n- Tonarius greets you."
+        Assert-PullRequest 'master' 'sam/wren'
+        Assert-PullRequest 'example' 'sam/wren'
     }
 
     Check 'master and release branches still validate content' {
