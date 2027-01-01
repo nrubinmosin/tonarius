@@ -97,8 +97,8 @@ say why.
 
 ## 4. Plan, then change
 
-The findings go to the person as a plan before code changes (AGENTS.md, "Plan
-first"). Then:
+An upgrade is large work in the sense of AGENTS.md, "Plan first": the findings
+go to the person as a plan before code changes. Then:
 
 - **Fixtures**: add the new version's sample beside the old one rather than
   overwriting it while users may still run the old version; name the version
