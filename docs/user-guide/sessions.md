@@ -176,12 +176,15 @@ missing, if there were more than it could hold. If Tonarius is ended before the
 drive answers, the lines still waiting are lost.
 
 If Tonarius freezes or stops responding to input, note the approximate local
-time and whether the chat was on This PC or in a Docker environment. Include
-the lines from `tonarius.log` around that time when you report the problem. If the
-log has just rotated, look in `tonarius.log.1` in the same folder. Review the
-excerpt before sharing it: its lines can include names you gave to chats, account
-names and local paths. Delete the log files if you would rather not keep
-them; Tonarius starts new ones.
+time and whether the chat was on This PC or in a Docker environment. A bug
+report asks for the time, the part of Tonarius and the error in general words, and
+for no lines of the log: they can include names you gave to chats, account names
+and local paths, and what is posted in an issue stays public. The same goes for
+screenshots. What cannot be told without real names goes through
+[private reporting](https://github.com/nrubinmosin/tonarius/security/advisories/new).
+The log is for you to read: look around that time, in `tonarius.log.1` if it has
+just rotated. Delete the log files if you would rather not keep them; Tonarius
+starts new ones.
 
 The log also says how each run ended: Tonarius's own reasons (tray Quit, an update,
 Windows signing out or shutting down); a small watcher logs the exit code when

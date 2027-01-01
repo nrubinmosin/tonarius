@@ -13,6 +13,9 @@ Report privately through GitHub's
 [Private Vulnerability Reporting](https://github.com/nrubinmosin/tonarius/security/advisories/new)
 (the repository's **Security** tab, **Report a vulnerability**). Please do not
 open a public issue, discussion or pull request for a suspected vulnerability.
+The same channel takes a bug that cannot be told without real names (of an
+account, project, chat, computer or person, or a path) or without lines of the
+log: a public issue takes neither.
 
 A useful report says which version and OS, what an attacker needs (local
 account, a session's MCP token, a malicious repository, a network position),
@@ -64,16 +67,18 @@ Out of scope:
   break that contract, is in scope;
 - attacks that need unsandboxed code already running as the same OS user,
   unless Tonarius hands that code more than it already has;
-- the risks the threat model lists as accepted (R1-R18) and the documented
-  limits of Tonarius's own admission; its residual findings (F3, F10)
-  are not out of scope;
+- exactly what an entry of the threat model's
+  [list of accepted risks](docs/security/threat-model/accepted-risks.md)
+  describes, and nothing wider, and the documented limits of Tonarius's own admission; its residual findings
+  (F3, F10) are not out of scope;
 - denial of service that needs local access and only affects the attacker's
   own sessions.
 
 ## Threat model
 
-The assets, trust boundaries, the status of every finding and the accepted
-risks are documented in
-[docs/security/threat-model.md](docs/security/threat-model.md) and its parts; the one on
+The assets, trust boundaries and the status of every finding are documented in
+[docs/security/threat-model.md](docs/security/threat-model.md) and its parts, the
+accepted risks in
+[one list](docs/security/threat-model/accepted-risks.md); the part on
 the [supply chain](docs/security/threat-model/supply-chain.md) lists the checks CI runs
 and what they leave open.

@@ -80,12 +80,13 @@ agent becomes the command under the same pid.
 | S, I, E | A client reads, modifies or impersonates another workload | The proxy checks private receipts and ownership labels under a lock, resolves full IDs and refuses 64-hex names. [B8-S4, with residuals, an accepted risk among them](#b8-s4-ownership-of-containers-images-and-volumes) |
 | T, E | A workload gains host privileges or mounts private data | The proxy restricts options, namespaces, devices and capabilities. [B8-S5, with a residual](#b8-s5-mounts-namespaces-and-build-options) |
 
-**BuildKit access to the default bridge is an accepted risk.** A default `RUN` on Docker VMM reached an HTTP
+**BuildKit access to the default bridge is an accepted risk**
+([R22](accepted-risks.md#r22)). A default `RUN` on Docker VMM reached an HTTP
 listener on `docker0`. Refusing host networking and isolating workload
 bridges cannot redirect the engine's build network. Forcing offline
 builds would prevent ordinary package downloads.
 
-**Frontend-generated LLB is an accepted risk.**
+**Frontend-generated LLB is an accepted risk** (R22).
 A frontend image chosen with `# syntax=` can set cgroup parents, ulimits
 or shared memory overrides in operations sent directly to BuildKit.
 Only client-supplied definitions cross the proxy.

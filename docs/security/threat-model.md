@@ -266,4 +266,5 @@ Findings: [F1](threat-model/findings.md#f1), [F2](threat-model/findings.md#f2), 
 
 Accepted risks: [R1](threat-model/accepted-risks.md#r1), [R2](threat-model/accepted-risks.md#r2), [R3](threat-model/accepted-risks.md#r3), [R4](threat-model/accepted-risks.md#r4), [R5](threat-model/accepted-risks.md#r5), [R6](threat-model/accepted-risks.md#r6),
 [R7](threat-model/accepted-risks.md#r7), [R8](threat-model/accepted-risks.md#r8), [R9](threat-model/accepted-risks.md#r9), [R10](threat-model/accepted-risks.md#r10), [R11](threat-model/accepted-risks.md#r11), [R12](threat-model/accepted-risks.md#r12), [R13](threat-model/accepted-risks.md#r13),
-[R14](threat-model/accepted-risks.md#r14), [R15](threat-model/accepted-risks.md#r15), [R16](threat-model/accepted-risks.md#r16), [R17](threat-model/accepted-risks.md#r17), [R18](threat-model/accepted-risks.md#r18), [R19](threat-model/accepted-risks.md#r19), [R20](threat-model/accepted-risks.md#r20).
+[R14](threat-model/accepted-risks.md#r14), [R15](threat-model/accepted-risks.md#r15), [R16](threat-model/accepted-risks.md#r16), [R17](threat-model/accepted-risks.md#r17), [R18](threat-model/accepted-risks.md#r18), [R19](threat-model/accepted-risks.md#r19), [R20](threat-model/accepted-risks.md#r20), [R21](threat-model/accepted-risks.md#r21),
+[R22](threat-model/accepted-risks.md#r22).
