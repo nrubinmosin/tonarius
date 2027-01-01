@@ -171,6 +171,12 @@ impl Drop for IgnoreRepo {
     }
 }
 
+/// A query's folder while `look` runs, for uninstall/own.rs.
+#[cfg(test)]
+pub(crate) fn with_ignore_folder(look: impl FnOnce(&Path)) {
+    look(&IgnoreRepo::new().unwrap().0);
+}
+
 /// Read one checked global config at a time. Git parses a private snapshot
 /// with includes disabled. Only unconditional include paths are followed.
 struct GlobalConfig<'a> {

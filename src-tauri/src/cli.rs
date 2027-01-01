@@ -2016,6 +2016,24 @@ fn clean_staging(root: &Path) -> Result<PathBuf, String> {
     make_in(root, "staging")
 }
 
+/// Whether an entry of a provider's tree is of Tonarius's making: the folders
+/// `make_in` makes, and the record with its lock.
+pub(crate) fn is_own(name: &str, dir: bool) -> bool {
+    match dir {
+        true => ["versions", "staging", in_use::DIR].contains(&name),
+        false => state::FILES.contains(&name),
+    }
+}
+
+/// A tree as an install leaves it, for uninstall/own.rs.
+#[cfg(test)]
+pub(crate) fn fill_for_test(root: &Path) {
+    let staged = clean_staging(root).unwrap().join("new");
+    fs::create_dir(&staged).unwrap();
+    drop(promote(root, &staged, "1.2.3").unwrap());
+    state::lock_in(root).unwrap().save(&state::State::default()).unwrap();
+}
+
 /// `<root>/<name>`, made where it is not there yet, in a tree that is private
 /// as it is made (`secret::own_dir`): what runs as this user comes from it.
 fn make_in(root: &Path, name: &str) -> Result<PathBuf, String> {

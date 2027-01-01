@@ -163,7 +163,45 @@ If Tonarius's folder was moved and a link or junction left in its place, the
 uninstaller removes nothing and says where the folder really is. Run
 `uninstall.exe` there: it takes Tonarius's entry and shortcuts too.
 
-Your chats, settings and logs stay in the install folder. To get back to the data, run the setup again: it goes to the
+What goes and what stays:
+
+- **Always removed:** Tonarius itself and what it can download or make again: its
+  copies of Claude Code and Codex, the cores for Docker environments, downloaded
+  updates, and the files it keeps for running sessions.
+- **Removed if you tick the box** on the first page: Tonarius's settings, its list of
+  chats, its logs, and what it keeps of its agents and their messages. The box
+  is never ticked for you, and there is no way back. The chats themselves are
+  in your accounts.
+- **Never removed:** your accounts, your Library with its backups and conflicts,
+  your projects and worktrees, Docker environments with their volumes, and files
+  in Tonarius's folder that it does not know.
+
+The last page lists what stayed and where, also the folders you chose for
+accounts and the Library and the projects and worktrees you had chats in, and says which of them cannot be reached at the
+moment, as on a drive that is not connected. Nothing is changed in your
+accounts. If one has a hook of your own that calls a program in Tonarius's folder,
+the page names the account, the event and the program: that hook fails from now on. Hooks in an account that cannot be reached are not
+listed.
+
+If your accounts, Library, a project or a worktree are inside one of the folders that would go,
+that folder stays, and so do the settings and the list of chats, which say where
+they are. A file or folder of yours that you put into one of Tonarius's folders yourself
+stays too, and the last page names it; what Tonarius made beside it goes.
+
+If Tonarius cannot tell for sure where your things are, only the program is removed, and the
+last page says so. That is so where its settings or part of its list of chats do
+not read, or where your accounts, Library or a project are on a network share of this
+same PC, or of a computer that cannot be found. Nor is anything else removed while
+its core or window is still running.
+
+If the program itself cannot be removed, as another program has it open, the
+last page says that Tonarius is not uninstalled yet. Its entry in Installed apps stays:
+close what uses it and uninstall it again.
+
+A silent uninstall (`/S`) removes the program and its core alone, and prints
+what stayed. An update or a repair removes nothing of yours.
+
+To get back to the data that stayed, run the setup again: it goes to the
 folder the last setup went to, or
 choose the folder if Tonarius has been in another one since. The setup makes the
 folder and everything in it private to you again, and refuses, naming the first
@@ -175,15 +213,15 @@ A Tonarius that cannot write its own folder keeps its data in
 there, in `used-by.txt`, when it starts, and an uninstall takes its own line out.
 Unless that file names the Tonarius being
 uninstalled and no other, or if a Tonarius is installed there or a link leads
-there, the uninstaller leaves the folder as it is and tells you so: a Tonarius core
+there, the uninstaller leaves the folder as it is, box or not, and tells you so: a Tonarius core
 running from it keeps running with its sessions, and Tonarius's G-SYNC profile in
 NVIDIA's settings stays, as do shared hooks that run from there. If no other Tonarius uses the folder and
 you do not need the chats and settings in it, restart Windows, then delete it
 yourself. A Tonarius installed in that very folder treats
 it as its own unless the file names another copy.
 
-The uninstaller deletes nothing through a link or junction. What it leaves in
-place, such as a file still in use, it names at the end.
+The uninstaller deletes nothing through a link or junction. What could not be
+removed, such as a file still in use, the last page names.
 
 If accounts still have [shared hooks](library.md#shared-hooks) from Tonarius's
 library, or ones you kept as an account's own, the uninstaller says so before it

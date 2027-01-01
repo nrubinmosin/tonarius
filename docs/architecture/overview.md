@@ -297,6 +297,7 @@ Smaller modules:
 | Path | What it does |
 | --- | --- |
 | `paths.rs` | `data_dir()`: next to the exe when writable (always for the test build; never for a macOS release, where an update replaces the app bundle whole), else the OS's local data folder (`%LOCALAPPDATA%\tonarius-data` on Windows), with the system's temp as a last resort (a private per-user folder there on Unix); settings, log and CLIs; `protect_data_dir` ([ADR-0011](../adr/0011-private-data-dir-beside-the-exe.md)) |
+| `uninstall.rs` | `tonarius --uninstall-places <file>`, for the Windows uninstaller: what in Tonarius's folder is its own (`uninstall/own.rs`), where accounts, Library and environments are, and which of Tonarius's folders hold something of the person's ([desktop-services.md](desktop-services.md#what-an-uninstall-takes)) |
 | `settings.rs` | `<data>/settings.json`, written under its lock re-reading the file; the cache checked against mtime, as more than one process writes it. `settings/unread.rs`: [settings never read](#settings-never-read) |
 | `emit.rs` | the one door for events; `pty::manager()` is likewise the process's only `PtyManager` |
 | `secret.rs`, `admit.rs` | minted secrets and constant-time checks; files and folders private from their creation (`create_private`, `own_dir`: every folder Tonarius makes for itself in the data folder goes through it, or `private_dir` where it holds secrets); what the loopback listeners let in before authentication |

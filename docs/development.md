@@ -1075,7 +1075,13 @@ release yet to update from), around a stand-in for Tonarius's exe, which starts
 nothing and notes how it was called, with what no release has
 (`TONARIUS_CASES`): `/TOKENTYPE=2`, the uninstaller's token taken for the
 elevated half of a split one; and the variable `TONARIUS_CASES_PLACES`, for a drive that does
-not tell where its folders are. That setup goes by Tonarius's own names, so it
+not tell where its folders are. The stand-in answers `--uninstall-places` with all that is in
+the data folder but entries called `stray...` and links as Tonarius's own, and then with what
+`TONARIUS_CASES_TOLD` names; it can speak of another folder (`TONARIUS_CASES_ROOT`), play a core that does not stop
+(`TONARIUS_CASES_CORE_RUNS`), and run a command between its answer and the first
+deletion (`TONARIUS_CASES_MEANWHILE`). Some cases go through the uninstaller's windows, by
+messages to its own windows alone, and the run keeps pictures of its first and last
+page as the artifact `installer-pictures`. That setup goes by Tonarius's own names, so it
 refuses to run anywhere but on a GitHub runner. `-Run` uses Tonarius's own
 names and registry keys, so it refuses to start anywhere but on a GitHub-hosted
 runner, where it runs the cases as a standard user it makes, since Setup

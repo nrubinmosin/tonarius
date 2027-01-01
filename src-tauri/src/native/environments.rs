@@ -1776,7 +1776,7 @@ struct GuestSave {
     seq: Arc<super::Written>,
 }
 
-fn workspace_data(id: &str) -> std::path::PathBuf {
+pub(super) fn workspace_data(id: &str) -> std::path::PathBuf {
     crate::paths::data_dir().join(state_file::DIR).join(format!("environment-{id}"))
 }
 

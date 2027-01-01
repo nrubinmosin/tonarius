@@ -241,7 +241,7 @@ fn copy_is_gone(folder: &Path) -> bool {
 /// one of those being written through a temp file or put aside, `exe` or the
 /// uninstaller.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn tonarius_own(name: &str, exe: &str) -> bool {
+pub(crate) fn tonarius_own(name: &str, exe: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     #[cfg(windows)]
     if lower.strip_prefix("kept-job-").is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())) {
@@ -406,8 +406,7 @@ fn is_repair_backup(name: &str) -> bool {
 
 /// Written in the data dir's `core/` once a full pass has verified every
 /// target, with the scope it was for; until then each start makes one.
-#[cfg(windows)]
-const VERIFIED_MARKER: &str = "private-verified";
+pub(crate) const VERIFIED_MARKER: &str = "private-verified";
 
 /// What the last `protect_data_dir` of this run came to: what it found odd,
 /// or why it failed.
@@ -841,6 +840,27 @@ pub fn id_file_name(id: &str) -> String {
     name
 }
 
+/// Whether `id_file_name` gives `name` for some id.
+pub(crate) fn is_id_file_name(name: &str) -> bool {
+    // One that was cut holds no whole id to write again.
+    if let Some((start, digest)) = name.split_once(".~").filter(|_| name.len() == ID_NAME_MAX) {
+        let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.');
+        return start.bytes().all(plain) && crate::uninstall::hex(digest, 32);
+    }
+    let mut id = Vec::with_capacity(name.len());
+    let mut parts = name.split('.');
+    id.extend(parts.next().unwrap_or_default().bytes());
+    for part in parts {
+        match part.get(..2).and_then(|byte| u8::from_str_radix(byte, 16).ok()) {
+            Some(byte) => id.push(byte),
+            None if name == ".~" => return true,
+            None => return false,
+        }
+        id.extend(part[2..].bytes());
+    }
+    !id.is_empty() && String::from_utf8(id).is_ok_and(|id| id_file_name(&id) == name)
+}
+
 /// How long `id_file_name` lets a name run, room left for an extension: a
 /// name of a path has 255 at most on the volumes Tonarius runs on.
 const ID_NAME_MAX: usize = 160;
@@ -1105,6 +1125,31 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(include_str!("../windows/hooks.nsh").contains(&format!("!define TONARIUS_USED_BY \"{USED_BY}\"")));
+    }
+
+    /// The uninstaller's list says what happens to each name here, once: one it
+    /// lacks would stay for good, as a file Tonarius does not know.
+    #[test]
+    fn the_uninstaller_knows_every_name_of_tonarius() {
+        let script = include_str!("../windows/uninstall.nsh");
+        let mut listed = Vec::new();
+        for line in script.lines().filter_map(|line| line.strip_prefix("  !insertmacro TonariusName ")) {
+            let (kind, name) = line.split_once(' ').unwrap();
+            let kinds = ["core", "remade", "asked", "says", "library", "environments", "nvidia", "note", "program"];
+            assert!(kinds.contains(&kind), "{line}");
+            listed.push(name.trim().trim_matches('"'));
+        }
+        #[cfg(not(windows))]
+        listed.retain(|name| *name != "kept-jobs");
+        listed.sort_unstable();
+        let mut own = OWN_NAMES.to_vec();
+        own.sort_unstable();
+        assert_eq!(listed, own);
+        // What is the person's, whatever else changes.
+        for stays in ["library", "library-backups", "library-conflicts", "library-hooks", "library-state.json"] {
+            assert!(script.contains(&format!("TonariusName library \"{stays}\"")), "{stays}");
+        }
+        assert!(script.contains(&format!("TonariusName environments \"{}\"", crate::environments::DIRECTORY)));
     }
 
     /// Every file the installer puts in its folder is Tonarius's, so that an

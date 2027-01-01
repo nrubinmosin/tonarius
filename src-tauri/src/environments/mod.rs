@@ -46,7 +46,7 @@ fn whole_setup(proxy: bool, volumes: bool, identity: bool) -> Result<(), &'stati
     Err("Docker environment startup needs its identity, volumes, and proxy")
 }
 pub(crate) use crate::core_volume::DRIVER_VOLUME as GUEST_VOLUME;
-pub(crate) use store::DIRECTORY;
+pub(crate) use store::{names_in, DIRECTORY};
 
 use serde::{Deserialize, Serialize};
 

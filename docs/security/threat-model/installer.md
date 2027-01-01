@@ -81,8 +81,82 @@ is not, and rests on Windows' sharing rules. The uninstaller never deletes
 `library-hooks`: the accounts' settings still name the
 scripts there, and a hook that refuses commands must not stop doing so unsaid.
 
+What an uninstall deletes of the data (`windows/uninstall.nsh`) is the person's
+risk more than an attacker's: a file of theirs must not go with Tonarius's.
+
+- Only names at the top of this install's own data folder that are on a closed
+  list go, each with a kind: made again, asked for, or staying. `paths.rs`
+  `the_uninstaller_knows_every_name_of_tonarius` holds the list to `OWN_NAMES`. A
+  name with random digits (a temporary file, one put aside) counts only with the
+  exact form Tonarius gives it. Everything else stays and is listed.
+- A folder's name does not make its content Tonarius's: a person may have put a file
+  into `updates`, or a project into `hooks`. Of a folder that goes, only the
+  entries go that `tonarius --uninstall-places` lists as Tonarius's own, `core`
+  included; the rest stays, named, and the folder with it.
+  `uninstall/own.rs` has the form of what Tonarius writes in each, by the
+  writer's own rule for the name, and by content where a person may use such a
+  name too (`hooks`, `mcp`, `session-skills`, `agents`, a setup in `updates`): the
+  headings Tonarius gives role layers, the name it gives a plugin. A
+  link is never one. `every_place_that_reaches_these_folders_is_known` fails when
+  code comes to reach a folder from one more place, and
+  `all_that_the_writers_leave_in_a_data_folder_is_its_own` and
+  `the_writers_give_the_forms_asked_for` when a writer changes a form; the first
+  names the few forms that are written by hand. Below an entry of
+  Tonarius's own nothing more is asked.
+- Tonarius's folders may hold what the person chose to keep there: the accounts
+  folder, the Library, a project or a worktree. `tonarius --uninstall-places`
+  (`uninstall.rs`), which only reads, names those, by the path as written and by
+  where its links lead; they stay, and so do the settings and the chat list, by which
+  a second run would know them again. It tells nothing of them, and then
+  nothing of the data is deleted, `core` included, where it cannot be sure: the settings or the
+  hooks' index do not read; the chat list lost anything as it was read, or a copy
+  put aside beside it did; a place is on a share whose server is this PC or has no
+  address, or behind a link that leads nowhere now; the data folder itself is on
+  a share; or it takes over a minute.
+- What is deleted from is the folder that was asked about: the answer names it, and
+  where the data is, and whose, is asked again before the first deletion and before each name.
+- `uninstall.exe /UPDATE`, which Tonarius never runs, takes of the data `core` alone, and
+  not where something of the person's is in it, or may be.
+- The program's own files go as files: a folder named `tonarius.exe`,
+  `THIRD-PARTY-NOTICES.txt` or `uninstall.exe` stays and is named.
+- Nothing is deleted while a Tonarius may use it: the window has to be known closed
+  and the core stopped, no core may have the lock on `core.lock`, and the exe is held open
+  unshared meanwhile, so that none starts from it.
+- The program goes last and the settings last before it, so a run broken off
+  can be started again and knows what it knew. An exe that cannot go keeps
+  `uninstall.exe`, the entry in Installed apps and the shortcuts; the last page and a
+  silent run, which exits with 2, say that Tonarius is not uninstalled yet.
+- The last page names what stayed and never offers it for deletion: something of
+  the person's may be in it.
+- The box starts unticked, only the click on **Uninstall** reads it, and a silent or passive run has
+  none. A silent run deletes no data but `core`.
+- No account file is written. Tonarius's own status hooks are passed to each CLI as
+  it starts and are in no account; the Library's are above; a person's hook that
+  names a program in the folder is only listed, by its account, event and
+  program: its arguments may hold a secret.
+
+`installer-cases.ps1` runs these for real, with a stand-in for Tonarius's exe, and
+`desktop::tests::the_uninstaller_deletes_data_last_but_for_the_program` checks
+the order in the text. No case covers:
+
+- the real `tonarius --uninstall-places`, which the unit tests of `uninstall.rs`
+  cover on Windows: the two are tied by the letters of its lines alone;
+- one that hangs until its minute is over;
+- a window or another program that has the exe open just when the data would go;
+- a core or another copy of Tonarius that starts between two names;
+- a volume without NTFS's ways to delete (FAT), and data on a share.
+
 Residuals:
 
+- **A file of the person's in Tonarius's own form.** What they put into a CLI version's
+  folder or under another entry of Tonarius's own goes with it, and so does a file
+  with exactly a name Tonarius gives, in a folder where the name decides.
+- **An empty folder with a name a session may have**, in `hooks`, `agents` or
+  `session-skills`, goes: nothing is in it.
+- **A CLI's own tree is known by its shape.** All of a `versions`, `staging` or `in-use` folder
+  in `claude-cli` or `codex-cli` goes, whoever made it.
+- **A setup beside its `.staged` record** goes by the two names: one the person put
+  in the place of the one Tonarius staged goes too.
 - **Hard links and link targets.** A hard link inside a folder made private is
   the file itself, so its other name gets the same permissions, in the core's
   pass at a start too: to skip such a file would leave it open to others in

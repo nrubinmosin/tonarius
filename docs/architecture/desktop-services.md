@@ -627,11 +627,12 @@ writes nothing; **Cancel** is the default; not on an update, and in a silent or
 passive uninstall only in the log; where the data folder is not shown to be
 this install's alone, [below](#whose-it-is), it says that another Tonarius may use
 them), then the running check, which closes the window, then
-the core's stop and the `core\` copies' removal (so no window still open can
-start a core after the stop), then, once the running check knows the window
+the core's stop (so no window still open can start a core after it; an update
+takes the `core\` copies here), then, once the running check knows the window
 closed, the core's stop answered that no core runs and it is no update,
 `tonarius --nvidia-undo` (G-SYNC, above; a skip or a refusal is said in the log
-and a message). A pre-release version (`x.y.z-pre`, as
+and a message), then the data ([below](#what-an-uninstall-takes)) and last the
+program. A pre-release version (`x.y.z-pre`, as
 `release.ps1 -Bump` allows) names the setup in full; Windows' version
 resource gets `x.y.z.0`.
 
@@ -656,7 +657,7 @@ share is [below](#whose-it-is). Compared with Tauri's template:
 | Shortcuts | one in the Start menu's programs with the identifier as its AUMID; a desktop one on a passive or silent first install, or from the finish page | the same, named `Tonarius.lnk` with AUMID `tonarius` |
 | Command line | `/S`, `/P`, `/UPDATE`, `/R`, `/ARGS`, `/NS`, `/D=` | the same |
 | A running Tonarius | Restart Manager: asked, or closed at once when passive or silent | the same |
-| Uninstall | shortcuts unpinned and removed, the AUMID's jump list cleared, the Run entry removed; "Delete the application data" removes the install-location key and the identifier's folders in `%APPDATA%` and `%LOCALAPPDATA%` | the RunOnce value `tonarius` a restart of Tonarius's left (power/machine.rs `run_once`) rather than the Run entry; no box: chats, settings and logs stay, and the install-location value goes only once no data stays in the folder; administrator rights refused, as by the setup |
+| Uninstall | shortcuts unpinned and removed, the AUMID's jump list cleared, the Run entry removed; "Delete the application data" removes the install-location key and the identifier's folders in `%APPDATA%` and `%LOCALAPPDATA%` | the RunOnce value `tonarius` a restart of Tonarius's left (power/machine.rs `run_once`) rather than the Run entry; a box, unticked, for settings, the chat list and logs ([below](#what-an-uninstall-takes)), and a last page with what stayed; the install-location value goes only once no data stays in the folder; administrator rights refused, as by the setup |
 | WebView2 | bootstrapped when missing | none: no WebView |
 | A previous install | a page offering to uninstall it first (not on an update) | always installed in place, as an update is |
 | Helper DLL | `nsis_tauri_utils` (semver compare, de-elevated start, string replace), downloaded on every build | none: the restart is `TonariusRunAsUser`, the desktop shell's `IShellDispatch2::ShellExecute` called through the System plug-in, so Tonarius runs as the shell does and in its environment, asked only when the shell's own token is not elevated (`TokenElevation` of the desktop window's process, `TonariusElevation`: an explorer run elevated, as an administrator's is with UAC off, would start Tonarius elevated too); otherwise, or with no shell to ask, started directly only when the setup's own token is not elevated; when it is, or either token cannot be read, not started at all, and the details say so |
@@ -695,6 +696,56 @@ person is told what stays (`un.TonariusSay`). With it, `core` goes. Either way t
 its last line (`un.TonariusTakeOffNote`), unless its own core still runs there.
 `library-hooks` is never deleted.
 
+<a id="what-an-uninstall-takes"></a>
+**What an uninstall takes of the data** (`windows/uninstall.nsh`; its texts are
+all in `windows/uninstall-texts.nsh`). `TonariusNames` gives each name of
+`paths.rs` `OWN_NAMES` a kind, and `un.TonariusKindOf` adds the names with digits of
+their own:
+
+| Kind | What | |
+| --- | --- | --- |
+| `core` | the exe's copies the core ran from | always goes, by a silent run and an update too |
+| `remade` | the CLIs, `environment-cores`, `updates`, `hooks`, `mcp`, `session-skills`, `role-layers`, the model cache, locks, run files, temporary files | always goes |
+| `asked` | logs, the agents' and helpers' records, drafts, job receipts, the window's place | goes where the box is ticked |
+| `says` | `settings.json`, `window` | the same, last, and only where no folder is held |
+| `library`, `environments`, `nvidia` | the Library with its ledger, backups, conflicts and hooks; the environments' record; the G-SYNC record | stays |
+| none | anything else | stays, and is listed |
+
+Once the core has answered, `un.TonariusAskPlaces` runs
+`tonarius --uninstall-places <file>` (`uninstall.rs`), which writes the data folder
+it looked in, and then a line for each entry in it that is of Tonarius's own making
+(`uninstall/own.rs`): a file at its top, or what is directly in one of the
+folders that can go, known by the form Tonarius writes there. Then follow
+each accounts folder, a Library the person moved, each project and worktree in
+the chat list, each environment, each name in the
+data folder that is *held*, as accounts, the Library, a project or a worktree
+are in it, and each hook of an account that calls a program there. It reads the
+settings without marking them unread and asks nothing of another machine's
+share. It exits with 1 and writes nothing where the
+settings, the whole chat list or the hooks' index do not read, or a place cannot be told
+from one of this PC's folders (`uninstall/place.rs`: a share of this PC, a server without
+an address, a link that leads nowhere).
+
+`un.TonariusClean` then deletes, in this order: `core`, `remade`, `asked`, `says`;
+the install section goes on with the exe, the notices and `uninstall.exe`. Of a folder
+only the entries go that were told as Tonarius's own (`un.TonariusTakeName`), and then the folder if
+it is empty: a stray entry stays in it, is named, and keeps nothing else. It deletes nothing where
+the core or the window may still run, `core.lock` is locked, the folder is not shown to be this
+install's or is another than the one told of, or the places were not told to the end, and holds the exe open
+unshared while it works. A silent run takes `core` alone. So does `uninstall.exe /UPDATE`, before the program
+(`NSIS_HOOK_PREUNINSTALL`), and not where `core` is held or the places are not told. A passive one (`/P`)
+has no pages, so the box is never ticked.
+
+Where the exe cannot be removed, the section stops there: `uninstall.exe`, the entry in
+Installed apps, the shortcuts and the records stay, the last page's title says that
+Tonarius is not uninstalled yet, and the exit code is 2.
+
+The last page (`un.TonariusStaysPage`) lists what could not go, the accounts, the
+Library, the projects, the environments and what is left in the folder by kind. A silent run
+prints the same. Tonarius takes no hook out of an account: it writes none there but the
+Library's, whose scripts stay, and those of a session are passed to either CLI as it
+starts (`--settings` for Claude Code, `-c hooks.…` for Codex).
+
 **What is done to files that are there** (`windows/items.nsh`). The uninstaller's
 deletes and the setup's permission changes work through handles: each item is
 opened itself, never what a link leads to, its handle's final path is held
@@ -731,7 +782,7 @@ install folder, which stays while data does, and, once that names another folder
 `HKCU\Software\tonarius\Kept`, one for each folder an uninstall left data in or
 Tonarius moved from (`TonariusIsRecorded`). By itself it goes only to the recorded one.
 The folder has none of Tonarius's executables and a log, settings or helpers' file
-of Tonarius's in it, and `used-by.txt` there names no one else. It is taken only
+of Tonarius's in it, or a file that stays without them (`TonariusHasDataFile`: `library-state.json`, `docker-environments\registry.json`, `nvidia-profile.json`; a bare `library\` proves nothing), and `used-by.txt` there names no one else. It is taken only
 after every installed candidate, never by an update, and is made private as a
 chosen folder is. Where one item in it cannot be, the setup stops before it
 writes a file and names it; a link at `core` is taken away, since the core's exe

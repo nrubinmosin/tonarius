@@ -37,6 +37,7 @@ pub(crate) type Extra = serde_json::Map<String, serde_json::Value>;
 
 const FILE: &str = "state.json";
 const LOCK: &str = "state.lock";
+pub(super) const FILES: [&str; 2] = [FILE, LOCK];
 
 /// A version folder the record names.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

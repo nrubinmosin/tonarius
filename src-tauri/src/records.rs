@@ -31,6 +31,18 @@ const LOOK: Duration = Duration::from_secs(1);
 
 /// The folder of what is set aside, one of Tonarius's own names (paths.rs).
 pub(crate) const ASIDE: &str = "unread-records";
+
+/// What the stores are called, and so what is set aside of them
+/// (`set_aside`): `<store>-<time>-<8 hex digits>.json`.
+const STORES: [&str; 2] = ["chat-ties", "helpers"];
+
+/// Whether an entry of `ASIDE` is of Tonarius's making, by its name.
+pub(crate) fn is_aside(name: &str) -> bool {
+    use crate::uninstall::{digits, hex};
+    let name = name.strip_prefix("deleted-").unwrap_or(name);
+    let stamp = STORES.iter().find_map(|store| name.strip_prefix(store)?.strip_prefix('-')?.strip_suffix(".json"));
+    stamp.and_then(|stamp| stamp.split_once('-')).is_some_and(|(time, id)| digits(time) && hex(id, 8))
+}
 /// How many files are kept there of each registry: one more takes the place of
 /// the oldest.
 const KEPT: usize = 10;
@@ -98,6 +110,7 @@ pub(crate) struct Store {
 
 impl Store {
     pub fn new(dir: PathBuf, name: &'static str) -> Store {
+        debug_assert!(cfg!(test) || STORES.contains(&name), "{name}");
         Store {
             dir,
             name,
@@ -471,6 +484,19 @@ impl Drop for Unreadable {
     fn drop(&mut self) {
         assert!(std::thread::panicking() || std::fs::read_link(&self.path).is_ok(), "it was written over");
         let _ = std::fs::rename(self.path.with_extension("held"), &self.path);
+    }
+}
+
+/// What is set aside of each store in the data folder `data`, for
+/// uninstall/own.rs.
+#[cfg(test)]
+pub(crate) fn fill_for_test(data: &Path) {
+    for name in STORES {
+        let store = Store::for_test(data, name);
+        store.set_aside(name, b"left").unwrap();
+        store.keep_deleted(b"deleted".to_vec(), 1);
+        store.open();
+        store.write(b"{}").unwrap();
     }
 }
 

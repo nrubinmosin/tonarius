@@ -87,6 +87,12 @@ pub(crate) fn hooks_left_from_args() -> bool {
     true
 }
 
+/// Each accounts folder that a hook of the Library's was ever written under, as
+/// the index in the data folder `data` has them (uninstall.rs).
+pub(crate) fn hook_account_roots(data: &Path) -> Result<BTreeSet<PathBuf>, String> {
+    Ok(Store { root: data.join(HOOKS_DIR) }.index()?.roots)
+}
+
 /// Those that an account kept as its own run from the folder too. Without a
 /// word from the index of what the folder is for, or from an account, some may
 /// be.

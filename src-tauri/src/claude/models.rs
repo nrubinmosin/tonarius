@@ -351,7 +351,7 @@ pub(crate) const ASK_ARGS: [&str; 9] = [
 
 /// The folder the ask runs in: an empty one of Tonarius's own, so no project's
 /// settings, CLAUDE.md or `.mcp.json` is in reach (paths.rs `OWN_NAMES`).
-const ASK_CWD: &str = "claude-models-cwd";
+pub(crate) const ASK_CWD: &str = "claude-models-cwd";
 
 /// The ask's CLI and all it starts: a Job Object of its own on Windows, its
 /// own process group on Unix, so what it leaves behind is found once it has

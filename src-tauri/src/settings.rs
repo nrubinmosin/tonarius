@@ -580,6 +580,18 @@ fn read(path: &std::path::Path) -> Result<Option<Settings>, String> {
     }
 }
 
+/// The settings in the data folder `data`, for a process that is to leave
+/// nothing there (uninstall.rs): `look` without its mark. With no file, the
+/// defaults, unless one that did not read has gone.
+pub(crate) fn on_disk(data: &std::path::Path) -> Result<Settings, String> {
+    let path = data.join("settings.json");
+    match read(&path)? {
+        Some(settings) => Ok(settings),
+        None if absent(&data.join(unread::MARKER)) => Ok(Settings::default()),
+        None => Err(unread::gone(&path)),
+    }
+}
+
 /// Whether nothing is there under its name. A link to a file that is not
 /// there is something: its drive may be back in a moment.
 fn absent(path: &std::path::Path) -> bool {

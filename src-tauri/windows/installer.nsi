@@ -31,7 +31,6 @@
 ; file to say, is listed here.
 ;
 ; Left out from Tauri's: the WebView2 bootstrap (no WebView), the
-; uninstall page's box for the app data, the
 ; page offering to uninstall a previous version first (an install always
 ; goes in place, as an update does), WiX migration (Tonarius ships no
 ; MSI), file associations and deep links (none), and its helper DLL: the
@@ -43,6 +42,8 @@
 ; and that restart started from the end of the install section rather than
 ; from .onInstSuccess, where a setup with a window cannot ask the shell.
 ; Setup also refuses an elevated token before the install section.
+; The uninstaller's pages before and after its progress, and what it takes
+; of the data, are uninstall.nsh's.
 
 Unicode true
 ManifestDPIAware true
@@ -61,6 +62,7 @@ SetCompressor /SOLID lzma
 !endif
 
 !include MUI2.nsh
+!include nsDialogs.nsh
 !include FileFunc.nsh
 !include LogicLib.nsh
 !include WordFunc.nsh
@@ -148,9 +150,9 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !insertmacro MUI_PAGE_FINISH
 
 ; Uninstaller pages.
-!define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
-!insertmacro MUI_UNPAGE_CONFIRM
+UninstPage custom un.TonariusAskPage un.TonariusAskLeave
 !insertmacro MUI_UNPAGE_INSTFILES
+UninstPage custom un.TonariusStaysPage
 
 !insertmacro MUI_LANGUAGE "English"
 LangString createDesktop ${LANG_ENGLISH} "Create desktop shortcut"
@@ -160,6 +162,9 @@ LangString failedToKillApp ${LANG_ENGLISH} "Could not close ${PRODUCTNAME}. Clos
 LangString notRestarted ${LANG_ENGLISH} "${PRODUCTNAME} was not started again: it could not be started without administrator rights, or whether it would be could not be told. Start it from the Start menu."
 LangString argsCut ${LANG_ENGLISH} "${PRODUCTNAME} is started again without the arguments it ran with: they were too long for this setup's command line."
 LangString noPermissionToCloseApp ${LANG_ENGLISH} "${PRODUCTNAME} is running as another user or as administrator, and this setup may not close it. Close it yourself, then try again."
+
+; After the pages, whose header it sets.
+!include "uninstall.nsh"
 
 ; The shell and registry views of a per-user, 64-bit install.
 !macro SetContext
@@ -1155,10 +1160,14 @@ Section Uninstall
   Call un.TonariusCheckIfRunning
   !insertmacro NSIS_HOOK_PREUNINSTALL
   Call un.TonariusNvidiaUndo
+  Call un.TonariusClean
 
-  !insertmacro TonariusRemove "un." "$INSTDIR\${MAINBINARYNAME}.exe"
-  !insertmacro TonariusRemove "un." "$INSTDIR\THIRD-PARTY-NOTICES.txt"
-  !insertmacro TonariusRemove "un." "$INSTDIR\uninstall.exe"
+  ; The program last: with it goes the way to run this again.
+  !insertmacro TonariusRemoveFile "un." "$INSTDIR\${MAINBINARYNAME}.exe"
+  Call un.TonariusSeeProgram
+  ${IfThen} $TonariusProgramStays = 1 ${|} Goto unfinished ${|}
+  !insertmacro TonariusRemoveFile "un." "$INSTDIR\THIRD-PARTY-NOTICES.txt"
+  !insertmacro TonariusRemoveFile "un." "$INSTDIR\uninstall.exe"
 
   ; Asked now, not at the start: a setup may have run while this one waited
   ; for a core or an answer. The folder is still there to compare names by.
@@ -1214,10 +1223,34 @@ Section Uninstall
       ${EndIf}
     ${EndIf}
   ${EndIf}
+  StrCpy $R0 $INSTDIR
   Call un.TonariusRemoveEmptyDir
+  ${If} $TonariusDataDir != ""
+  ${AndIf} $TonariusDataDir != $INSTDIR
+  ${AndIfNot} ${Silent}
+  ${AndIf} $UpdateMode <> 1
+    StrCpy $R0 $TonariusDataDir
+    Call un.TonariusRemoveEmptyDir
+  ${EndIf}
 
-  ${If} $TonariusLeft != ""
-    StrCpy $R9 "Tonarius is uninstalled. Left as it is:$TonariusLeft$TonariusLeftMore"
+  ; What stayed: on the last page, and to a silent run's caller.
+  unfinished:
+  StrCpy $0 "Tonarius is uninstalled."
+  ${If} $TonariusProgramStays = 1
+    StrCpy $0 "${TONARIUS_UNFINISHED_TITLE}. ${TONARIUS_UNFINISHED_SUBTITLE}"
+    SetErrorLevel 2
+  ${EndIf}
+  ${If} ${Silent}
+  ${AndIf} $UpdateMode <> 1
+    StrCpy $R9 $0
+    Call un.TonariusTellCaller
+    StrCpy $TonariusStaysList 0
+    Call un.TonariusTellStays
+  ${ElseIf} $PassiveMode <> 1
+  ${AndIf} $UpdateMode <> 1
+    SetAutoClose true
+  ${ElseIf} $TonariusLeft != ""
+    StrCpy $R9 "$0 Left as it is:$TonariusLeft$TonariusLeftMore"
     Call un.TonariusSay
   ${EndIf}
 

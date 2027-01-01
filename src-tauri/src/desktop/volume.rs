@@ -146,6 +146,35 @@ fn written_out(path: &std::path::Path, target: impl Fn(u8) -> std::io::Result<St
     None
 }
 
+/// The server of the share `path` is on, by its own words (`\\server\share\…`) or
+/// by what its letter stands for; None where it is on none. An error for a
+/// letter of a share that does not say.
+#[cfg(windows)]
+pub(crate) fn share_server(path: &std::path::Path) -> std::io::Result<Option<String>> {
+    use std::path::{Component, Prefix};
+    const DRIVE_REMOTE: u32 = 4;
+    if let Some(Component::Prefix(prefix)) = path.components().next() {
+        if let Prefix::UNC(server, _) | Prefix::VerbatimUNC(server, _) = prefix.kind() {
+            return Ok(Some(server.to_string_lossy().into_owned()));
+        }
+    }
+    let Some(letter) = drive_letter(path).filter(|letter| drive_type(*letter) == DRIVE_REMOTE) else { return Ok(None) };
+    let target = drive_target(letter)?;
+    redirected(&target).map(Some).ok_or_else(|| std::io::Error::other(format!("{target} names no server")))
+}
+
+/// The server in what the letter of a share stands for:
+/// `\Device\LanmanRedirector\;Z:<session>\server\share`, or `\??\UNC\server\share`
+/// of one that `subst` made.
+#[cfg(any(windows, test))]
+fn redirected(target: &str) -> Option<String> {
+    let mut parts = target.strip_prefix(r"\??\UNC\").map(|rest| rest.split('\\')).or_else(|| {
+        let (_, rest) = target.rsplit_once(r"\;")?;
+        Some(rest.split_once('\\')?.1.split('\\'))
+    })?;
+    parts.next().filter(|server| !server.is_empty()).map(str::to_owned)
+}
+
 /// A letter standing for `folder` until dropped, as `subst` makes one. Nothing
 /// is left of it on the disk; one at a time.
 #[cfg(all(test, windows))]
@@ -296,6 +325,20 @@ mod tests {
 
     fn volume(file_system: &str, flags: u32, remote: bool) -> Volume {
         Volume { file_system: file_system.into(), flags, remote }
+    }
+
+    #[test]
+    fn a_letter_of_a_share_names_its_server() {
+        for target in [
+            r"\Device\LanmanRedirector\;Z:0000000000012345\greenhouse\shared",
+            r"\Device\Mup\;LanmanRedirector\;Z:0000000000012345\greenhouse\shared\folder",
+            r"\??\UNC\greenhouse\shared",
+        ] {
+            assert_eq!(redirected(target).as_deref(), Some("greenhouse"), "{target}");
+        }
+        for none in [r"\Device\HarddiskVolume3", r"\??\C:\folder", r"\Device\LanmanRedirector\;Z:0000", r"\??\UNC\"] {
+            assert_eq!(redirected(none), None, "{none}");
+        }
     }
 
     #[cfg(windows)]

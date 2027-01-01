@@ -272,6 +272,15 @@ fn read_cache(dir: &Dir, release: &Release, pubkey: &str) -> Result<Option<Vec<u
     Ok(Some(body))
 }
 
+/// Whether an entry of `CACHE` is of Tonarius's making, by its name.
+pub(crate) fn is_own(name: &str) -> bool {
+    is_record(name) || is_partial(name)
+}
+
+fn partial_name() -> String {
+    format!("core-{}.partial", crate::secret::random_hex(16))
+}
+
 fn is_partial(name: &str) -> bool {
     name.strip_prefix("core-")
         .and_then(|s| s.strip_suffix(".partial"))
@@ -293,7 +302,7 @@ fn create_partial(dir: &Dir, name: &str) -> io::Result<std::fs::File> {
 
 fn install_cache(dir: &Dir, release: &Release, body: &[u8], signature: &[u8]) -> io::Result<()> {
     // One record makes publication of the body and its signature atomic.
-    let name = format!("core-{}.partial", crate::secret::random_hex(16));
+    let name = partial_name();
     let mut file = create_partial(dir, &name)?;
     let result = (|| {
         file.write_all(&(signature.len() as u32).to_le_bytes())?;
@@ -402,6 +411,13 @@ pub(crate) mod tests {
         drop(writer);
         obtain(&dir, &release, &key.public(), |_| panic!("cache hit must not fetch")).unwrap();
         assert!(!tmp.path().join(active).exists());
+    }
+
+    /// A core that came whole and one that did not, for uninstall/own.rs.
+    pub(crate) fn fill_for_test(data: &Dir) {
+        let dir = data.own_child_dir(CACHE).unwrap();
+        install_cache(&dir, &release(), &BODY, b"signature").unwrap();
+        create_partial(&dir, &partial_name()).unwrap();
     }
 
     fn release() -> Release {

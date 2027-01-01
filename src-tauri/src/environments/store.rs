@@ -342,6 +342,12 @@ impl Loaded {
     }
 }
 
+/// The names of the environments on record in the data folder `data`, for the
+/// uninstaller's list (uninstall.rs).
+pub(crate) fn names_in(data: &Path) -> Result<Vec<String>, String> {
+    Ok(Store::snapshot(data)?.into_iter().map(|entry| entry.record.name.as_str().to_owned()).collect())
+}
+
 impl Store {
     #[cfg(windows)]
     pub fn bind_reservations(root: &Path) -> Result<BindReservations, String> {

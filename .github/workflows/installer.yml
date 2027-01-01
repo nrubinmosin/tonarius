@@ -45,3 +45,11 @@ jobs:
           name: installer-cases
           path: ${{ runner.temp }}/installer-cases
       - run: ./scripts/installer-cases.ps1 -Run -Dir "$env:RUNNER_TEMP/installer-cases"
+      # The uninstaller's pages as the cases met them, with invented names.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-pictures
+          path: ${{ runner.temp }}/installer-cases/pictures/*.png
+          if-no-files-found: warn
+          retention-days: 7

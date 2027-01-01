@@ -39,6 +39,7 @@ $EarlierVersion = '97.0.0'
 $StandIn = @'
 Unicode true
 !include LogicLib.nsh
+!include FileFunc.nsh
 Name "Tonarius"
 OutFile "${OUTFILE}"
 RequestExecutionLevel user
@@ -64,7 +65,90 @@ Section
   ${AndIf} $2 == "--hooks-left"
     SetErrorLevel 3
   ${EndIf}
+  ReadEnvStr $1 TONARIUS_CASES_CORE_RUNS
+  StrCpy $2 $CMDLINE "" -11
+  ${If} $1 != ""
+  ${AndIf} $2 == "--stop-core"
+    SetErrorLevel 1
+  ${EndIf}
+  ; What a case has happen between the exe's answer and the first deletion.
+  ReadEnvStr $1 TONARIUS_CASES_MEANWHILE
+  StrCpy $2 $CMDLINE "" -13
+  ${If} $1 != ""
+  ${AndIf} $2 == "--nvidia-undo"
+    nsExec::Exec '$1'
+    Pop $0
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $CMDLINE "--uninstall-places " $2
+  ${IfNot} ${Errors}
+    Call Places
+  ${EndIf}
 SectionEnd
+
+; As src/uninstall.rs answers, in the file $2. Its own is all there is in
+; the data folder but what is called `stray...` and links: which entries really
+; are is for that file's tests. Then the person's places: those a case prepared,
+; else none; "none" for a Tonarius that cannot tell.
+Function Places
+  ReadEnvStr $R0 TONARIUS_CASES_ROOT
+  ${If} $R0 == ""
+    StrCpy $R0 $EXEDIR
+    ; FILE_ADD_FILE, as the uninstaller asks.
+    System::Call 'kernel32::CreateFileW(w R0, i 0x2, i 7, p 0, i 3, i 0x02000000, p 0) p .r0'
+    ${If} $0 P= -1
+      StrCpy $R0 "$LOCALAPPDATA\tonarius-data"
+    ${Else}
+      System::Call 'kernel32::CloseHandle(p r0)'
+    ${EndIf}
+  ${EndIf}
+  FileOpen $0 $2 w
+  FileWriteUTF16LE $0 "D$R0$\n"
+  FindFirst $3 $4 "$R0\*"
+  ${DoWhile} $4 != ""
+    StrCpy $R1 "$R0\$4"
+    System::Call 'kernel32::GetFileAttributesW(w R1) i .R2'
+    IntOp $R2 $R2 & 0x410 ; FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY
+    ${If} $R2 = 0
+      FileWriteUTF16LE $0 "O$4$\n"
+    ${ElseIf} $R2 = 0x10
+    ${AndIf} $4 != "."
+    ${AndIf} $4 != ".."
+      FindFirst $5 $6 "$R0\$4\*"
+      ${DoWhile} $6 != ""
+        StrCpy $R1 "$R0\$4\$6"
+        System::Call 'kernel32::GetFileAttributesW(w R1) i .R2'
+        IntOp $R2 $R2 & 0x400
+        StrCpy $R1 $6 5
+        ${If} $R2 = 0
+        ${AndIf} $R1 != "stray"
+        ${AndIf} $6 != "."
+        ${AndIf} $6 != ".."
+          FileWriteUTF16LE $0 "O$4\$6$\n"
+        ${EndIf}
+        FindNext $5 $6
+      ${Loop}
+      FindClose $5
+    ${EndIf}
+    FindNext $3 $4
+  ${Loop}
+  FindClose $3
+  ReadEnvStr $1 TONARIUS_CASES_TOLD
+  ${If} $1 == "none"
+    SetErrorLevel 1
+  ${ElseIf} $1 != ""
+    FileOpen $3 $1 r
+    ${Do}
+      FileReadUTF16LE $3 $4
+      ${IfThen} $4 == "" ${|} ${ExitDo} ${|}
+      FileWriteUTF16LE $0 $4
+    ${Loop}
+    FileClose $3
+  ${Else}
+    FileWriteUTF16LE $0 ".$\n"
+  ${EndIf}
+  FileClose $0
+FunctionEnd
 '@
 
 function Assert-ThrowawayMachine {
@@ -119,6 +203,8 @@ if ($Run) {
         $null = $process.Handle
         $ended = $process.WaitForExit(15 * 60 * 1000)
         Get-Content "$work/out.txt", "$work/err.txt"
+        # What the uninstaller's pages look like, for the workflow to keep.
+        if (Test-Path "$work\pictures") { Copy-Item "$work\pictures" $Dir -Recurse -Force }
         if (-not $ended) { throw 'the cases did not end in 15 minutes' }
         if ($process.ExitCode) { throw "the cases failed (exit code $($process.ExitCode))" }
 
@@ -257,7 +343,9 @@ function Set-UsedBy([string[]]$Folders) {
 function Set-Unwritable([string]$Folder) { icacls $Folder /deny "$($identity.Name):(WD)" /Q | Out-Null }
 
 function Reset-Machine {
-    $env:TONARIUS_CASES_PLACES = $null
+    # One a failed case left waiting would be taken for the next one's.
+    Get-Process | Where-Object Path -Like '*\~nsu*' | Stop-Process -Force
+    $env:TONARIUS_CASES_PLACES = $env:TONARIUS_CASES_TOLD = $env:TONARIUS_CASES_CORE_RUNS = $env:TONARIUS_CASES_MEANWHILE = $env:TONARIUS_CASES_ROOT = $null
     foreach ($key in $entryKey, $recordKey) { Remove-Item $key -Recurse -ErrorAction SilentlyContinue }
     Remove-ItemProperty $runOnceKey 'tonarius' -ErrorAction SilentlyContinue
     if (Test-Path $installs) {
@@ -549,6 +637,513 @@ Invoke-Case 'an update with a window, answered Abort at a file it cannot write' 
     Test-That 'Tonarius was started again with its arguments, once' (([regex]::Matches("$(Get-Calls)", '--after 4')).Count -eq 1)
 }
 
+# --- What an uninstall takes, and what it says stayed
+
+Add-Type -AssemblyName System.Drawing
+Add-Type -Namespace TonariusCases -Name Pages -UsingNamespace System.Text, System.Collections.Generic -MemberDefinition @'
+delegate bool Each(IntPtr window, IntPtr unused);
+[DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr unused);
+[DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr window, Each each, IntPtr unused);
+[DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+[DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr window, int id);
+[DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+[DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+[DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr window, int index);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, StringBuilder name, int size);
+[DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr w, StringBuilder l, uint flags, uint ms, out IntPtr result);
+[DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+[DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Box box);
+public struct Box { public int Left, Top, Right, Bottom; }
+
+// The visible dialogs of `process`: the uninstaller's own, which has a Back
+// button (id 3), or else its message boxes.
+public static IntPtr[] Dialogs(uint process, bool own) {
+    var found = new List<IntPtr>();
+    EnumWindows((window, unused) => {
+        uint owner;
+        GetWindowThreadProcessId(window, out owner);
+        if (owner == process && IsWindowVisible(window) && Class(window) == "#32770" && (GetDlgItem(window, 3) != IntPtr.Zero) == own) found.Add(window);
+        return true;
+    }, IntPtr.Zero);
+    return found.ToArray();
+}
+static string Class(IntPtr window) { var name = new StringBuilder(64); GetClassNameW(window, name, 64); return name.ToString(); }
+// The visible control of a class whose style has `style` within `mask`.
+public static IntPtr Control(IntPtr window, string kind, int mask, int style) {
+    IntPtr found = IntPtr.Zero;
+    EnumChildWindows(window, (child, unused) => {
+        if (IsWindowVisible(child) && Class(child) == kind && (GetWindowLongW(child, -16) & mask) == style) found = child;
+        return found == IntPtr.Zero;
+    }, IntPtr.Zero);
+    return found;
+}
+public static string Text(IntPtr control) {
+    IntPtr length;
+    SendMessageTimeoutW(control, 0xE, IntPtr.Zero, null, 2, 5000, out length);
+    var text = new StringBuilder((int)length + 1);
+    SendMessageTimeoutW(control, 0xD, (IntPtr)text.Capacity, text, 2, 5000, out length);
+    return text.ToString();
+}
+public static string Texts(IntPtr window) {
+    var all = new StringBuilder();
+    EnumChildWindows(window, (child, unused) => { if (Class(child) == "Static") all.AppendLine(Text(child)); return true; }, IntPtr.Zero);
+    return all.ToString();
+}
+public static bool Ticked(IntPtr box) { IntPtr state; SendMessageTimeoutW(box, 0xF0, IntPtr.Zero, null, 2, 5000, out state); return state != IntPtr.Zero; }
+public static void Click(IntPtr box) { IntPtr unused; SendMessageTimeoutW(box, 0xF5, IntPtr.Zero, null, 2, 5000, out unused); }
+public static bool Press(IntPtr window, int id) {
+    IntPtr button = GetDlgItem(window, id);
+    return button != IntPtr.Zero && IsWindowEnabled(button) && PostMessageW(window, 0x111, (IntPtr)id, button);
+}
+public static int[] Size(IntPtr window) { Box box; GetWindowRect(window, out box); return new[] { box.Right - box.Left, box.Bottom - box.Top }; }
+public static bool Print(IntPtr window, IntPtr dc) { return PrintWindow(window, dc, 2); }
+'@
+
+function Save-Picture([IntPtr]$Window, [string]$Name) {
+    New-Item -ItemType Directory -Force "$Dir\pictures" | Out-Null
+    $width, $height = [TonariusCases.Pages]::Size($Window)
+    $picture = [Drawing.Bitmap]::new($width, $height)
+    $graphics = [Drawing.Graphics]::FromImage($picture)
+    $dc = $graphics.GetHdc()
+    $null = [TonariusCases.Pages]::Print($Window, $dc)
+    $graphics.ReleaseHdc($dc)
+    $graphics.Dispose()
+    $picture.Save("$Dir\pictures\$Name.png")
+    $picture.Dispose()
+}
+
+# The uninstaller with its windows, as a person goes through them: the box
+# ticked with -Tick, its message boxes answered OK. Said: the last page's list;
+# Head: what stands over it;
+# Boxes: what the message boxes said; Ticked: the box as it was found.
+function Invoke-Window([string]$Folder, [string]$Arguments, [switch]$Tick, [string]$Picture) {
+    $start = @{ FilePath = "$Folder\uninstall.exe"; PassThru = $true }
+    if ($Arguments) { $start.ArgumentList = $Arguments }
+    $null = Start-Process @start
+    $run = [pscustomobject]@{ Said = ''; Head = ''; Boxes = ''; Ticked = $null; Ended = $false }
+    $until = (Get-Date).AddSeconds(90)
+    $process = $null
+    while (-not $process -and (Get-Date) -lt $until) {
+        $process = Get-Process | Where-Object Path -Like '*\~nsu*' | Select-Object -First 1
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not $process) { throw "the uninstaller of $Folder did not start" }
+    $null = $process.Handle
+    $idle = Get-Date
+    while (-not $process.HasExited -and (Get-Date) -lt $until) {
+        Start-Sleep -Milliseconds 200
+        $box = [TonariusCases.Pages]::Dialogs($process.Id, $false) | Select-Object -First 1
+        if ($box) {
+            $run.Boxes += [TonariusCases.Pages]::Texts($box)
+            # A box with OK alone gives that button the id of Cancel.
+            if (-not [TonariusCases.Pages]::Press($box, 1)) { $null = [TonariusCases.Pages]::Press($box, 2) }
+            $idle = Get-Date
+            continue
+        }
+        $window = [TonariusCases.Pages]::Dialogs($process.Id, $true) | Select-Object -First 1
+        if (-not $window) { continue }
+        # BS_AUTOCHECKBOX; ES_MULTILINE.
+        $check = [TonariusCases.Pages]::Control($window, 'Button', 0xF, 3)
+        $list = [TonariusCases.Pages]::Control($window, 'Edit', 4, 4)
+        if ($check -ne [IntPtr]::Zero -and $null -eq $run.Ticked) {
+            $run.Ticked = [TonariusCases.Pages]::Ticked($check)
+            if ($Picture) { Save-Picture $window "$Picture-asks" }
+            if ($Tick) { [TonariusCases.Pages]::Click($check) }
+        } elseif ($list -ne [IntPtr]::Zero) {
+            # It is filled while it shows: whole once it stays the same.
+            $before, $run.Said = $run.Said, [TonariusCases.Pages]::Text($list)
+            if (-not $run.Said -or $run.Said -ne $before) { continue }
+            $run.Head = [TonariusCases.Pages]::Texts($window)
+            if ($Picture) { Save-Picture $window "$Picture-stays" }
+        } elseif (((Get-Date) - $idle).TotalSeconds -lt 5) {
+            continue
+        }
+        $null = [TonariusCases.Pages]::Press($window, 1)
+        $idle = Get-Date
+    }
+    $run.Ended = $process.HasExited
+    if (-not $run.Ended) { $process.Kill($true) }
+    Write-Host "  it said: $($run.Said -replace "`r`n", "`n           ")"
+    $run
+}
+
+# No run may offer for deletion what stayed: something may be in it.
+function Test-NoOffer([string]$Said) { Test-That 'it tells nobody what to delete' ($Said -and $Said -notmatch 'can delete') }
+
+# What a core that runs has: the lock on its file, which stays when it ends.
+function Lock-Core([string]$Folder) {
+    Add-File "$Folder\core\core.lock"
+    $file = [IO.File]::Open("$Folder\core\core.lock", 'Open', 'ReadWrite', 'ReadWrite')
+    $file.Lock(0, [long]::MaxValue)
+    $file
+}
+
+# What Tonarius's exe tells of the person's places (src/uninstall.rs): a kind and
+# what it is, a line each. -Cut leaves the last line out.
+function Set-Told([string[]]$Lines, [switch]$Cut) {
+    $all = @($Lines) + @($Cut ? @() : '.')
+    [IO.File]::WriteAllText("$Dir\told.txt", (($all | ForEach-Object { "$_`n" }) -join ''), [Text.UnicodeEncoding]::new($false, $false))
+    $env:TONARIUS_CASES_TOLD = "$Dir\told.txt"
+}
+
+$digest = 'ab' * 32
+$remade = 'claude-cli\1.2.3\claude.exe', 'codex-cli\1.2.3\codex.exe', 'environment-cores\core', 'updates\setup.exe', 'hooks\one.json',
+    'mcp\one.json', 'session-skills\one\skill.md', 'role-layers\one.md', 'settings.json.lock', 'tonarius.run', 'claude-models.json',
+    'settings.json.0123456789abcdef.tmp', "account-settings-draft-$digest.json.0123456789abcdef.tmp", 'hooks.untrusted-0123456789abcdef\one.json'
+$says = 'settings.json', 'window\chats.json'
+$asked = 'agents.jsonl', 'agents\one.json', 'tonarius.log', 'tonarius.log.1', 'helpers.json', 'kept-jobs\one', "kept-job-$('0f' * 16)",
+    "account-settings-draft-$digest.json", 'window-state.unreadable-1783990000-a1b2c3.json', 'agents.jsonl.untrusted-0123456789abcdef'
+$kept = 'library\roles\tester.md', 'library-backups\one\tester.md', 'library-conflicts\one.md', "library-hooks\$digest\guard.ps1",
+    'library-state.json', "library-draft-$digest.json", 'docker-environments\registry.json'
+# Names that only look like Tonarius's.
+$unknown = 'letter.txt', 'media\picture.png', 'settings.json.tmp', 'settings.json.0123.tmp', 'settings.json.0123456789abcdeX.tmp', 'settings.json.bak',
+    'claude-cli-old\claude.exe', 'kept-job-one', 'letter.txt.0123456789abcdef.tmp', 'letter.untrusted-0123456789abcdef', 'window-state.unreadable-one-a1b2c3.json',
+    "account-settings-draft-$('xy' * 32).json"
+
+function Add-Everything([string]$Folder) {
+    $remade + $says + $asked + $kept + $unknown | ForEach-Object { Add-File "$Folder\$_" "$_ of $Folder" }
+    Add-Core $Folder
+}
+# The files among $Names that are not in $Folder as Add-Everything made them.
+function Get-Missing([string]$Folder, [string[]]$Names) {
+    @($Names | Where-Object { -not (Test-Path -LiteralPath "$Folder\$_") -or (Get-Content -LiteralPath "$Folder\$_") -ne "$_ of $Folder" })
+}
+function Test-Gone([string]$What, [string]$Folder, [string[]]$Names) {
+    $there = @($Names | Where-Object { Test-Path -LiteralPath "$Folder\$(($_ -split '\\')[0])" })
+    Test-That "$What$($there ? ", but: $there" : '')" (-not $there)
+}
+function Test-Whole([string]$What, [string]$Folder, [string[]]$Names) {
+    $missing = Get-Missing $Folder $Names
+    Test-That "$What$($missing ? ", but: $missing" : '')" (-not $missing)
+}
+
+foreach ($tick in $false, $true) {
+    Invoke-Case "uninstalled with the box $($tick ? 'ticked' : 'left as it is')" {
+        $mine = "$installs\mine"
+        Install-To $mine
+        Add-Everything $mine
+        $run = Invoke-Window $mine -Tick:$tick -Picture ($tick ? 'ticked' : 'unticked')
+        Test-That 'it went through its pages, the box unticked at first' ($run.Ended -and $run.Ticked -eq $false)
+        Test-Gone 'the program is gone' $mine 'tonarius.exe', 'uninstall.exe', 'THIRD-PARTY-NOTICES.txt'
+        Test-Gone 'what can be made again is gone' $mine ($remade + 'core')
+        if ($tick) { Test-Gone 'settings, chats and logs are gone' $mine ($says + $asked) }
+        else { Test-Whole 'settings, chats and logs stay' $mine ($says + $asked) }
+        Test-Whole 'the Library and the environments'' records stay' $mine $kept
+        Test-Whole 'so do files Tonarius does not know, and names like its own' $mine $unknown
+        $unnamed = @($unknown + $kept | ForEach-Object { ($_ -split '\\')[0] } | Where-Object { -not $run.Said.Contains($_) })
+        Test-That "the last page names them$($unnamed ? ", but: $unnamed" : '')" (-not $unnamed -and $run.Said.Contains("${mine}:"))
+        Test-That 'and settings only where they stay' ($run.Said.Contains('agents.jsonl,') -ne $tick)
+        Test-That 'it says of nothing that it could not go' (-not $run.Said.Contains('Left in place'))
+        Test-NoOffer $run.Said
+        $rest = $kept + $unknown + ($tick ? @() : $says + $asked)
+        $code = Invoke-Program $setup "/S /D=$mine"
+        Test-That "Tonarius installs there again (exit code $code)" ($code -eq 0 -and (Test-Path "$mine\tonarius.exe"))
+        Test-Whole 'over what stayed' $mine $rest
+    }
+}
+
+Invoke-Case 'nothing stays where only Tonarius''s own is there' {
+    $mine = "$installs\mine"
+    Install-To $mine
+    $remade + $says + $asked | ForEach-Object { Add-File "$mine\$_" }
+    $run = Invoke-Window $mine -Tick
+    Test-That 'the folder and the record of it are gone' (-not (Test-Path $mine) -and -not (Get-Entry) -and -not (Test-Path $recordKey))
+    Test-That 'it says so' ($run.Said.Contains('Nothing of Tonarius''s stayed.'))
+}
+
+Invoke-Case 'accounts and Library elsewhere, some out of reach' {
+    $mine = "$installs\mine"
+    Install-To $mine
+    Add-Everything $mine
+    Add-File "$installs\my accounts\anthropic\quill\settings.json"
+    Add-File "$installs\my library\roles\tester.md"
+    $before = Get-Tree "$installs\my accounts"
+    $library = Get-Tree "$installs\my library"
+    Set-Told "A$installs\my accounts", 'UQ:\more accounts', "L$installs\my library", "F$installs\my project", 'GQ:\other project', 'Eworkshop', 'Egreenhouse', 'Pclaude account quill, Stop: tool.exe'
+    $run = Invoke-Window $mine -Tick -Picture 'elsewhere'
+    Test-That 'they are as they were' ((Get-Tree "$installs\my accounts") -eq $before -and (Get-Tree "$installs\my library") -eq $library)
+    Test-Gone 'the settings that named them are gone' $mine $says
+    Test-That 'the last page says where they are' ($run.Said.Contains("$installs\my accounts") -and $run.Said.Contains("$installs\my library"))
+    Test-That 'and which cannot be reached' ($run.Said.Contains('Q:\more accounts (cannot be reached now)') -and $run.Said.Contains('Q:\other project (cannot be reached now)'))
+    Test-That 'and where projects are' ($run.Said.Contains("$installs\my project"))
+    Test-That 'and names the environments and the hook' ($run.Said.Contains('workshop') -and $run.Said.Contains('greenhouse') -and $run.Said.Contains('account quill, Stop'))
+}
+
+Invoke-Case 'accounts inside one of Tonarius''s own folders' {
+    $mine = "$installs\mine"
+    Install-To $mine
+    Add-Everything $mine
+    Add-File "$mine\updates\accounts\anthropic\quill\settings.json"
+    Add-File "$mine\core\project\main.c"
+    # As the core that was stopped left it.
+    Add-File "$mine\core\core.lock"
+    Set-Told "A$mine\updates\accounts", 'Hupdates', 'HCORE'
+    $run = Invoke-Window $mine -Tick
+    Test-That 'they stay, with the folders they are in' ((Test-Path "$mine\updates\accounts\anthropic\quill\settings.json") -and (Test-Path "$mine\core\project\main.c"))
+    Test-Whole 'so does what says where they are' $mine $says
+    Test-Gone 'the rest goes' $mine (($remade | Where-Object { $_ -notlike 'updates\*' }) + $asked)
+    Test-That 'both are named, once' (([regex]::Matches($run.Said, 'something of yours')).Count -eq 2 -and $run.Said.Contains("$mine\updates (something of yours") -and $run.Said.Contains("$mine\core (something of yours"))
+}
+
+# A name of Tonarius's on a folder proves nothing of what is in it.
+$strays = 'updates\stray family.zip', 'hooks\stray project\src\main.rs', 'claude-cli\stray.txt', 'core\stray.txt'
+$straysAsked = 'agents\stray letter.md', 'window\stray.txt'
+
+Invoke-Case 'the person''s own files in Tonarius''s folders' {
+    $mine = "$installs\mine"
+    Install-To $mine
+    Add-Everything $mine
+    $strays + $straysAsked | ForEach-Object { Add-File "$mine\$_" "$_ of $mine" }
+    $run = Invoke-Window $mine -Tick -Picture 'strays'
+    Test-Whole 'they stay' $mine ($strays + $straysAsked)
+    $unnamed = @($strays + $straysAsked | ForEach-Object { "$mine\$(($_ -split '\\')[0..1] -join '\') (not known" } | Where-Object { -not $run.Said.Contains($_) })
+    Test-That "and are named$($unnamed ? ", but: $unnamed" : '')" (-not $unnamed)
+    $beside = @($remade + $says + $asked | Where-Object { Test-Path -LiteralPath "$mine\$_" })
+    Test-That "all beside them goes, the settings too$($beside ? ", but: $beside" : '')" (-not $beside -and -not (Test-Path "$mine\core\copy"))
+    Test-NoOffer $run.Said
+}
+
+foreach ($arguments in '/S', '/P', '/S /UPDATE') {
+    Invoke-Case "the person's own file in the core's folder: $arguments" {
+        $mine = "$installs\mine"
+        Install-To $mine
+        Add-Everything $mine
+        Add-File "$mine\core\stray.txt" "core\stray.txt of $mine"
+        # Passive, a message box at the end names it.
+        if ($arguments -eq '/P') { $boxes = (Invoke-Window $mine '/P').Boxes } else { Invoke-Uninstall $mine $arguments }
+        Test-Whole 'it stays' $mine 'core\stray.txt'
+        if ($arguments -eq '/P') { Test-That 'and is named' ($boxes.Contains("$mine\core\stray.txt (not known")) }
+        Test-That 'the core''s copy and the program go' (-not (Test-Path "$mine\core\copy") -and -not (Test-Path "$mine\tonarius.exe"))
+    }
+}
+
+foreach ($answer in 'held', 'not known') {
+    Invoke-Case "uninstall.exe /UPDATE, a project in the core's folder: $answer" {
+        $mine = "$installs\mine"
+        Install-To $mine
+        Add-Everything $mine
+        if ($answer -eq 'held') { Set-Told 'Hcore', "F$mine\core\copy\project" } else { $env:TONARIUS_CASES_TOLD = 'none' }
+        Add-File "$mine\core\copy\project\main.c"
+        $before = Get-Tree "$mine\core"
+        Invoke-Uninstall $mine '/S /UPDATE'
+        Test-That 'the folder is as it was' ((Get-Tree "$mine\core") -eq $before)
+        Test-That 'and the program goes' (-not (Test-Path "$mine\tonarius.exe"))
+    }
+}
+
+Invoke-Case 'folders of the names of the program''s files' {
+    $mine = "$installs\mine"
+    Install-To $mine
+    Remove-Item "$mine\THIRD-PARTY-NOTICES.txt", "$mine\tonarius.exe"
+    'THIRD-PARTY-NOTICES.txt\notes.txt', 'tonarius.exe\notes.txt' | ForEach-Object { Add-File "$mine\$_" "$_ of $mine" }
+    $told = Invoke-Told "$mine\uninstall.exe" "/S _?=$mine"
+    "  it said: $($told.Said)"
+    Test-Whole 'they stay' $mine 'THIRD-PARTY-NOTICES.txt\notes.txt', 'tonarius.exe\notes.txt'
+    Test-That 'and are named' ($told.Said.Contains("$mine\THIRD-PARTY-NOTICES.txt (not known") -and $told.Said.Contains("$mine\tonarius.exe (not known"))
+    Test-That 'Tonarius is uninstalled' ($told.Code -eq 0 -and -not (Get-Entry))
+}
+
+Invoke-Case 'what the exe tells is of another folder' {
+    $mine = "$installs\mine"
+    Install-To $mine
+    Add-Everything $mine
+    Add-Everything "$installs\other"
+    $env:TONARIUS_CASES_ROOT = "$installs\other"
+    $run = Invoke-Window $mine -Tick
+    foreach ($folder in $mine, "$installs\other") { Test-Whole "nothing goes in $folder" $folder ($remade + $says + $asked + $kept + $unknown) }
+    Test-That 'it says why' ($run.Said.Contains('could not tell for sure'))
+}
+
+Invoke-Case 'its data is in another folder by the time it would go' {
+    $mine = "$installs\mine"
+    Install-To $mine
+    Add-Everything $mine
+    Add-Everything $fallback
+    Set-UsedBy $mine
+    $before = Get-FallbackData
+    # Its own folder takes no file any more once the exe has told of it.
+    $env:TONARIUS_CASES_MEANWHILE = "icacls `"$mine`" /deny `"$($identity.Name):(WD)`" /Q"
+    $run = Invoke-Window $mine -Tick
+    Test-That 'every file in the one not asked about is as it was' ((Get-FallbackData) -eq $before)
+    Test-Whole 'so is the other' $mine ($remade + $says + $asked + $kept + $unknown)
+    Test-That 'it says why' ($run.Said.Contains('another folder now'))
+}
+
+Invoke-Case 'a program that cannot be removed can be uninstalled again' {
+    $mine = "$installs\mine"
+    Install-To $mine
+    Add-Everything $mine
+    New-Item $runOnceKey -Force -ErrorAction SilentlyContinue | Out-Null
+    Set-ItemProperty $runOnceKey 'tonarius' "`"$mine\tonarius.exe`""
+    $whole = { (Test-Path "$mine\tonarius.exe") -and (Test-Path "$mine\uninstall.exe") -and (Get-Entry) -eq "`"$mine`"" -and (Get-Record) -eq $mine -and (Get-RunOnce) -and (Test-Path "$programs\Tonarius.lnk") }
+    # Neither the file's own rights nor the folder's let it go.
+    icacls "$mine\tonarius.exe" /deny "$($identity.Name):(DE)" /Q | Out-Null
+    icacls $mine /deny "$($identity.Name):(DC)" /Q | Out-Null
+    try {
+        $told = Invoke-Told "$mine\uninstall.exe" "/S _?=$mine"
+        "  it said: $($told.Said)"
+        Test-That 'silent, it says so, by its exit code too' ($told.Code -eq 2 -and $told.Said.Contains('not uninstalled yet') -and -not $told.Said.Contains('Tonarius is uninstalled.'))
+        Test-That 'what it is uninstalled again by stays' (& $whole)
+        $run = Invoke-Window $mine -Tick -Picture 'unfinished'
+        Test-That 'so does the last page, in its title' ($run.Head.Contains('not uninstalled yet') -and -not $run.Head.Contains('Tonarius is uninstalled'))
+        Test-That 'and names the program' ($run.Said.Contains("$mine\tonarius.exe (in use, or not yours"))
+        Test-That 'again it all stays' (& $whole)
+    } finally {
+        icacls $mine /remove:d $identity.Name /Q | Out-Null
+        if (Test-Path "$mine\tonarius.exe") { icacls "$mine\tonarius.exe" /remove:d $identity.Name /Q | Out-Null }
+    }
+    $run = Invoke-Window $mine -Tick
+    Test-That 'with that out of the way, the next run uninstalls it' (-not (Test-Path "$mine\tonarius.exe") -and -not (Get-Entry) -and -not (Get-RunOnce) -and $run.Head.Contains('Tonarius is uninstalled'))
+}
+
+Invoke-Case 'accounts and Library in Tonarius''s folder, beside its own' {
+    $mine = "$installs\mine"
+    Install-To $mine
+    Add-Everything $mine
+    Add-File "$mine\accounts\anthropic\quill\settings.json"
+    Set-Told "A$mine\accounts", "L$mine\library", 'Haccounts', 'Hlibrary'
+    $run = Invoke-Window $mine -Tick
+    Test-Gone 'what would go anyway goes, the settings too' $mine ($remade + $says + $asked)
+    Test-Whole 'the Library stays' $mine $kept
+    Test-That 'and so do the accounts, named' ((Test-Path "$mine\accounts\anthropic\quill\settings.json") -and $run.Said.Contains("$mine\accounts"))
+}
+
+Invoke-Case 'junctions inside the folder' {
+    $mine = "$installs\mine"
+    Install-To $mine
+    Add-Everything $mine
+    'one', 'two', 'three' | ForEach-Object { Add-File "$installs\elsewhere\$_\sub\file" }
+    New-Item -ItemType Junction "$mine\claude-cli\link" -Target "$installs\elsewhere\one" | Out-Null
+    Remove-Item "$mine\codex-cli" -Recurse
+    New-Item -ItemType Junction "$mine\codex-cli" -Target "$installs\elsewhere\two" | Out-Null
+    New-Item -ItemType Junction "$mine\my link" -Target "$installs\elsewhere\three" | Out-Null
+    $before = Get-Tree "$installs\elsewhere"
+    $run = Invoke-Window $mine -Tick
+    Test-That 'every file they lead to is as it was' ((Get-Tree "$installs\elsewhere") -eq $before)
+    Test-That 'one in Tonarius''s folder stays, named, and what was beside it goes' ((Test-Path "$mine\claude-cli\link") -and $run.Said.Contains("$mine\claude-cli\link (not known") -and -not (Test-Path "$mine\claude-cli\1.2.3"))
+    Test-That 'one in the place of Tonarius''s own folder stays, named' ((Test-Path "$mine\codex-cli") -and $run.Said.Contains("$mine\codex-cli is a link"))
+    Test-That 'so does the person''s' ((Test-Path "$mine\my link") -and $run.Said.Contains('my link'))
+}
+
+Invoke-Case 'a file held open' {
+    $mine = "$installs\mine"
+    Install-To $mine
+    Add-Everything $mine
+    $held = [IO.File]::Open("$mine\claude-cli\1.2.3\claude.exe", 'Open', 'Read', 'Read')
+    $log = [IO.File]::Open("$mine\tonarius.log", 'Open', 'Read', 'Read')
+    try { $run = Invoke-Window $mine -Tick } finally { $held.Close(); $log.Close() }
+    Test-That 'the uninstall ends, and both are named' ($run.Ended -and $run.Said.Contains("$mine\claude-cli\1.2.3\claude.exe (in use") -and $run.Said.Contains("$mine\tonarius.log (in use"))
+    Test-Gone 'the rest goes' $mine (($remade | Where-Object { $_ -notlike 'claude-cli\*' }) + $says + ($asked | Where-Object { $_ -ne 'tonarius.log' }) + 'tonarius.exe')
+}
+
+foreach ($how in 'fails', 'is cut short') {
+    Invoke-Case "where the person's things are is not known: the answer $how" {
+        $mine = "$installs\mine"
+        Install-To $mine
+        Add-Everything $mine
+        if ($how -eq 'fails') { $env:TONARIUS_CASES_TOLD = 'none' } else { Set-Told "A$installs\my accounts" -Cut }
+        $run = Invoke-Window $mine -Tick
+        Test-Whole 'all the data stays' $mine ($remade + $says + $asked + $kept + $unknown)
+        Test-That 'the core''s folder too' (Test-Path "$mine\core\copy\tonarius-core.exe")
+        Test-Gone 'the program goes' $mine 'tonarius.exe', 'uninstall.exe'
+        Test-That 'it says why' ($run.Said.Contains('could not tell for sure where your accounts'))
+        Test-NoOffer $run.Said
+    }
+}
+
+foreach ($how in 'does not stop', 'is there again') {
+    foreach ($arguments in '', '/P', '/S') {
+        Invoke-Case "a core that ${how}: $($arguments ? $arguments : 'with its pages')" {
+            $mine = "$installs\mine"
+            Install-To $mine
+            Add-Everything $mine
+            $held = Lock-Core $mine
+            if ($how -eq 'does not stop') { $env:TONARIUS_CASES_CORE_RUNS = '1' }
+            try {
+                if ($arguments -eq '/P') { Invoke-Window $mine '/P' | Out-Null }
+                elseif ($arguments) { $said = (Invoke-Told "$mine\uninstall.exe" "/S _?=$mine").Said }
+                else { $said = (Invoke-Window $mine -Tick).Said }
+            } finally { $held.Close() }
+            Test-Whole 'all the data stays' $mine ($remade + $says + $asked + $kept + $unknown)
+            Test-That 'so does what the core runs from' (Test-Path "$mine\core\copy\tonarius-core.exe")
+            if ($arguments -ne '/P') {
+                Test-That 'it says why' ($said.Contains('core is still running'))
+                Test-NoOffer $said
+            }
+        }
+    }
+}
+
+Invoke-Case 'silent: what stays is as it was, and is told' {
+    $mine = "$installs\mine"
+    Install-To $mine
+    Add-Everything $mine
+    Add-File "$mine\updates\accounts\anthropic\quill\settings.json"
+    Set-Told "A$mine\updates\accounts", 'Hupdates'
+    $said = (Invoke-Told "$mine\uninstall.exe" "/S _?=$mine").Said
+    "  it said: $said"
+    Test-Whole 'all but the core''s folder stays' $mine ($remade + $says + $asked + $kept + $unknown)
+    Test-Gone 'that and the program are gone' $mine 'core', 'tonarius.exe'
+    Test-That 'its caller is told' ($said.Contains("$mine\updates\accounts") -and $said.Contains('claude-cli') -and $said.Contains('letter.txt'))
+    Test-That 'and of the folder that holds something of the person''s' ($said.Contains('updates (something of yours is in it)'))
+    Test-NoOffer $said
+}
+
+Invoke-Case 'passive: no box, so nothing of it is taken' {
+    $mine = "$installs\mine"
+    Install-To $mine
+    Add-Everything $mine
+    Invoke-Uninstall $mine '/P'
+    Test-Gone 'what can be made again is gone' $mine ($remade + 'core' + 'tonarius.exe')
+    Test-Whole 'the rest stays' $mine ($says + $asked + $kept + $unknown)
+}
+
+Invoke-Case 'an update and a repair keep everything' {
+    $mine = "$installs\mine"
+    $null = Invoke-Program $earlierSetup "/S /D=$mine"
+    Add-Everything $mine
+    foreach ($arguments in '/S /UPDATE', "/S /D=$mine") {
+        $code = Invoke-Program $setup $arguments
+        Test-That "setup $arguments went through (exit code $code)" ($code -eq 0)
+        Test-Whole 'all of it is there' $mine ($remade + $says + $asked + $kept + $unknown)
+    }
+}
+
+Invoke-Case 'two copies side by side' {
+    $mine = "$installs\mine"
+    $other = "$installs\other"
+    Install-To $mine
+    Install-To $other
+    Add-Everything $mine
+    Add-Everything $other
+    # A test build's folder, which no setup made.
+    Add-Everything "$installs\tonarius-test"
+    $before = (Get-Tree $other) + (Get-Tree "$installs\tonarius-test")
+    $null = Invoke-Window $mine -Tick
+    Test-Gone 'the one uninstalled is gone' $mine ($remade + $says + $asked + 'tonarius.exe')
+    Test-That 'every file of the others is as it was' ((Get-Tree $other) + (Get-Tree "$installs\tonarius-test") -eq $before)
+    Test-That 'and the entry names the one that stays' ((Get-Entry) -eq "`"$other`"")
+}
+
+foreach ($shared in $false, $true) {
+    Invoke-Case "data in the fallback, $($shared ? 'shared with another copy' : 'its own'), the box ticked" {
+        $mine = "$installs\mine"
+        Install-To $mine
+        if ($shared) { Add-Everything $fallback } else { $remade + $says + $asked | ForEach-Object { Add-File "$fallback\$_" } }
+        Set-UsedBy ($shared ? @($mine, "$installs\other") : @($mine))
+        $before = Get-FallbackData
+        Set-Unwritable $mine
+        $run = Invoke-Window $mine -Tick
+        if ($shared) {
+            Test-That 'every file in it is as it was' ((Get-FallbackData) -eq $before)
+            Test-That 'the page says why' ($run.Said.Contains('could not be shown to be this Tonarius''s alone'))
+        } else {
+            Test-That 'nothing is left of it' (-not (Test-Path $fallback))
+        }
+    }
+}
+
 # --- Reinstall over kept data
 
 foreach ($where in 'the default folder', 'a folder of the person''s choice') {
@@ -645,14 +1240,16 @@ Invoke-Case 'kept data in the fallback that another copy uses' {
     Test-That 'the data and its permissions are as they were' ((Get-Tree $fallback) -eq $before -and (Get-Acl $fallback).Sddl -eq $rights)
 }
 
-Invoke-Case 'a folder that is not Tonarius''s is still refused' {
-    $folder = "$installs\mine"
-    Add-File "$folder\letter.txt"
-    New-Item $recordKey -Value $folder -Force | Out-Null
-    $before = Get-Tree $folder
-    Test-That 'named, it is refused' ((Invoke-Program $setup "/S /D=$folder") -eq 2)
-    Test-That 'nothing in it changed' ((Get-Tree $folder) -eq $before)
-    Test-That 'on record alone, it is passed over' ((Invoke-Program $setup '/S') -eq 0 -and (Test-Path "$default\tonarius.exe") -and (Get-Tree $folder) -eq $before)
+foreach ($theirs in 'letter.txt', 'library\main.js') {
+    Invoke-Case "a folder that is not Tonarius's is still refused: one with $theirs" {
+        $folder = "$installs\mine"
+        Add-File "$folder\$theirs"
+        New-Item $recordKey -Value $folder -Force | Out-Null
+        $before = Get-Tree $folder
+        Test-That 'named, it is refused' ((Invoke-Program $setup "/S /D=$folder") -eq 2)
+        Test-That 'nothing in it changed' ((Get-Tree $folder) -eq $before)
+        Test-That 'on record alone, it is passed over' ((Invoke-Program $setup '/S') -eq 0 -and (Test-Path "$default\tonarius.exe") -and (Get-Tree $folder) -eq $before)
+    }
 }
 
 Invoke-Case 'update of an install whose uninstaller and version record are off' {
