@@ -365,7 +365,7 @@ fn the_helper_pill_opens_the_helpers_popover(cx: &mut TestAppContext) {
     assert_eq!(open(&mut s), (None, None));
     s.click("status-background");
     assert_eq!(open(&mut s), (Some("helpers"), None));
-    s.cx.dispatch_action(crate::dialogs::Close);
+    s.cx.simulate_keystrokes("escape");
     s.cx.run_until_parked();
     assert_eq!(open(&mut s), (None, None));
 }
@@ -435,7 +435,7 @@ fn waiting_helper_pill_opens_only_the_waiting_helpers(cx: &mut TestAppContext) {
     assert!(!s.drawn("helper-h-top"));
     assert!(!s.drawn("helper-h-job"));
 
-    s.cx.dispatch_action(crate::dialogs::Close);
+    s.cx.simulate_keystrokes("escape");
     s.cx.run_until_parked();
     rows[0]["state"] = json!("working");
     rows[0]["ask"] = Value::Null;

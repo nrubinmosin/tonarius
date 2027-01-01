@@ -16,6 +16,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(debug_assertions)]
+mod peek;
+
 struct W<'a> {
     host: Arc<FakeHost>,
     mailbox: Mailbox,
@@ -90,7 +93,7 @@ fn terminal_tab_reaches_the_pty_with_the_component_root(cx: &mut TestAppContext)
         w.keys(key);
         assert_eq!(w.typed("c-notes")[before..].concat(), bytes);
         assert_eq!(w.focused_terminal().as_deref(), Some("c-notes"));
-        w.keys("shift-escape");
+        w.keys("escape");
     }
 
     let (guest, host) = attach_catalog(&mut w, &demo::chats_state(2, true), up());
@@ -134,7 +137,8 @@ fn tab_moves_focus_outside_the_terminal_with_the_component_root(cx: &mut TestApp
     assert!(w.cx.update(|window, cx| board.read(cx).peek_focus.contains_focused(window, cx)));
     check(&mut w, "peek controls");
     assert!(w.typed("c-notes").is_empty());
-    w.keys("shift-escape");
+    w.keys("escape");
+    w.esc_rests();
     w.focus("c-parser");
     w.keys("f6 tab");
     check(&mut w, "chat list");
@@ -1370,6 +1374,12 @@ fn down(revision: u64) -> Value {
 }
 
 impl W<'_> {
+    /// No Esc for so long that the next is the CLI's again (root.rs).
+    fn esc_rests(&mut self) {
+        self.cx.executor().advance_clock(Duration::from_millis(500));
+        self.cx.run_until_parked();
+    }
+
     fn keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
         self.cx.run_until_parked();
@@ -2436,9 +2446,9 @@ fn an_exit_of_an_older_spawn_rests_nothing(cx: &mut TestAppContext) {
 fn a_chat_reopened_after_its_exit_has_the_keyboard(cx: &mut TestAppContext) {
     let mut w = chats(cx, 1);
     w.event(event::PTY_EXIT, json!({ "id": "c-parser", "code": 0, "generation": 1 }));
-    w.ws(|w, cx| w.show_chat("c-codex", cx));
+    w.ws(|w, cx| w.show_here("c-codex", cx));
     let old = w.terminal_of("c-parser");
-    w.ws(|w, cx| w.show_chat("c-parser", cx));
+    w.ws(|w, cx| w.show_here("c-parser", cx));
     assert_eq!(w.seats(), [s("c-parser")]);
     assert_ne!(w.terminal_of("c-parser"), old);
     assert_eq!(w.focused_terminal().as_deref(), Some("c-parser"));
@@ -2625,33 +2635,6 @@ fn a_question_is_cleared_from_the_menus(cx: &mut TestAppContext) {
     assert!(w.models.workspace.read_with(w.cx, |ws, _| ws.live("c-parser").question.is_none()));
 }
 
-/// Esc in a peek: the frame has the keyboard as it opens, and Esc closes
-/// it at once, for a chat or a pane; once its terminal has the keyboard
-/// (a key typed, a click), Esc is the CLI's and Shift+Esc closes.
-#[gpui::test]
-fn esc_closes_a_peek_until_its_terminal_has_the_keyboard(cx: &mut TestAppContext) {
-    let mut w = chats(cx, 2);
-    w.ws(|w, cx| w.show_chat("c-notes", cx));
-    assert!(w.peek_frame_focused());
-    w.keys("escape");
-    assert_eq!(w.state().peek, None, "one press");
-    // A pane held up: one press too.
-    w.ws(|w, cx| w.show_chat("c-codex", cx));
-    assert_eq!(w.state().peek, Some(Peek::Pane(1)));
-    w.keys("escape");
-    assert_eq!(w.state().peek, None);
-    // A key typed in the frame goes to the terminal, which takes the keyboard.
-    w.ws(|w, cx| w.show_chat("c-notes", cx));
-    w.keys("x");
-    assert_eq!(w.typed("c-notes"), ["x"]);
-    assert_eq!(w.focused_terminal().as_deref(), Some("c-notes"));
-    w.keys("escape");
-    assert!(w.state().peek.is_some(), "Esc is the CLI's now");
-    assert_eq!(w.typed("c-notes").last().map(String::as_str), Some("\u{1b}"));
-    w.keys("shift-escape");
-    assert_eq!(w.state().peek, None);
-}
-
 /// Ctrl+digit by the key pressed, whatever the layout names it: on French
 /// AZERTY the digit row's first key is `&`, and `1` with Shift.
 #[gpui::test]
@@ -2763,13 +2746,13 @@ fn a_chat_whose_session_ended_starts_anew_when_shown_again(cx: &mut TestAppConte
     assert!(w.mailbox.event(event::PTY_EXIT, json!({ "id": "c-parser", "code": 0, "generation": 1 })));
     w.cx.run_until_parked();
     assert_eq!(w.terminal_of("c-parser"), Some(first), "shown on: it says it exited");
-    w.ws(|w, cx| w.show_chat("c-codex", cx));
-    w.ws(|w, cx| w.show_chat("c-parser", cx));
+    w.ws(|w, cx| w.show_here("c-codex", cx));
+    w.ws(|w, cx| w.show_here("c-parser", cx));
     let again = w.terminal_of("c-parser").unwrap();
     assert_ne!(again, first);
     // A chat that did not end comes back to the terminal it had.
     let codex = w.terminal_of("c-codex").unwrap();
-    w.ws(|w, cx| w.show_chat("c-codex", cx));
+    w.ws(|w, cx| w.show_here("c-codex", cx));
     assert_eq!(w.terminal_of("c-codex"), Some(codex));
 }
 
@@ -2939,7 +2922,11 @@ fn the_boards_keys_leave_the_keyboard_in_a_panel(cx: &mut TestAppContext) {
     assert!(w.host.sends_of(cmd::WRITE_SESSION).is_empty(), "no chat was typed in");
     w.keys("escape");
     assert!(!w.cx.update(|_, cx| crate::panels::any_up(cx)), "Esc was the panel's");
-    assert!(w.focused_terminal().is_some(), "and a terminal has the keyboard after it");
+    assert_eq!(w.focused_terminal(), s("c-codex"), "and the peeked terminal has the keyboard after it");
+    w.keys("escape");
+    assert_eq!(w.state().peek, None, "the next is the peek's");
+    w.keys("escape");
+    assert!(w.host.sends_of(cmd::WRITE_SESSION).is_empty(), "and no chat hears one");
 }
 
 #[gpui::test]
@@ -4047,8 +4034,8 @@ mod clicks {
     fn the_sidebar_keyboard_opens_renames_and_confirms_delete(cx: &mut TestAppContext) {
         let mut w = chats(cx, 2);
         sidebar_keys(&mut w, "f6 tab enter");
-        assert_eq!(w.state().peek, Some(Peek::Pane(0)));
-        sidebar_keys(&mut w, "escape f6 tab f2");
+        assert_eq!((w.state().peek, w.focused_terminal()), (None, s("c-parser")), "the pane's own chat");
+        sidebar_keys(&mut w, "f6 tab f2");
         assert!(w.cx.debug_bounds("rename-input").is_some());
         sidebar_keys(&mut w, "escape f6 tab delete");
         assert!(w.cx.debug_bounds("delete").is_some());
@@ -5209,8 +5196,10 @@ mod sent {
         ];
         /// Off the screen, the peek closed too.
         fn put_away(w: &mut W<'_>) {
-            w.keys("shift-escape");
-            w.ws(|w, cx| w.put(0, "c-notes", cx));
+            w.ws(|w, cx| {
+                w.close_peek(cx);
+                w.put(0, "c-notes", cx);
+            });
         }
         let mut w = chats(cx, 1);
         for (id, row, start) in

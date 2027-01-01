@@ -1666,6 +1666,16 @@ impl TermPane {
         }
     }
 
+    /// Shift+Esc in the peek (root.rs): a plain Esc, as one typed here goes.
+    /// The keyboard stays where it is. Coming here it would have the CLI told
+    /// (`report_focus`), and an Esc right before those bytes reads as a part
+    /// of them.
+    pub(crate) fn send_escape(&mut self, cx: &mut Context<Self>) {
+        let _input = crate::diagnostics::keys::input_time();
+        let keystroke = gpui::Keystroke { modifiers: gpui::Modifiers::none(), key: "escape".into(), key_char: None };
+        self.take_key(&KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }, None, cx);
+    }
+
     /// A key the terminal sends, sent: false for one it leaves to others
     /// (text, which comes through the IME, or one it has no encoding for).
     fn take_key(&mut self, ev: &KeyDownEvent, window: Option<&Window>, cx: &mut Context<Self>) -> bool {

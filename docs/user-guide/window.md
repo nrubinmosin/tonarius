@@ -143,7 +143,7 @@ run. After a power cut the window comes back where it last was.
 
 **Shared boards.** The five boards and their dividers belong to the
 window. Open a chat from any target in the sidebar. If it opens over the
-board, use **To board** to give it a pane. Switching focus leaves the
+board, use **Show here** or **To board** to give it a pane. Switching focus leaves the
 other terminals running. Stopping an environment leaves its places on
 the board. Removing the environment clears just its places in every layout.
 
@@ -248,19 +248,31 @@ board keeps where its dividers were left, across restarts too. A click
 on a pane puts the keyboard in it. A pane whose core is being found or
 replaced waits and says so; it never fails for it.
 
-**Peek.** A click on a chat that is not on the board opens it full size over
-the board, which stays as it was. **To board** seats it (a free pane, a new
-one by auto-tile, or else the pane you last worked in), the menu puts it in
+**Peek.** A click on another chat in the list opens it full size over the
+board, which stays as it was, with one pane as with several. **Show here**, or a
+double click in the list, puts it in the pane you last worked in, and the chat
+there leaves the board and runs on. **To board** gives it a pane beside the others (a free
+one, a new one by auto-tile, or else the pane you last worked in), the menu puts it in
 a pane of your choice or deletes it (**Delete**, the same dialog as a pane's
-**×**: nothing goes until you confirm), and **Close** puts the board back. A click on a chat
-that is on the board holds its pane up the same way (**Back** puts it
-back), and so does Alt+1 to Alt+4 for the chat in that pane: the same key,
-Esc or **Back** puts it back, and another pane's Alt+digit holds that one
-up instead; with one pane, the click shows the chat in it. A peek opens without
-giving its terminal the keyboard, and Esc closes it then. Click in its
-terminal, or start typing (what you type goes to the CLI), and Esc is the
-CLI's again, to interrupt it or turn a prompt down; Shift+Esc closes the
-peek whatever has the keyboard. The peek's top line says which it is now.
+**×**: nothing goes until you confirm), and **Close** puts the board back. A
+chat in another pane is held up over the board the same way (**Back** puts it
+back), and a double click goes to its pane. Alt+1 to Alt+4 does that for the
+chat in that pane: the same key, Esc or **Back** puts it back, and another
+pane's Alt+digit holds that one up instead. A click on the chat of the pane
+you work in takes the keyboard back there, and one on the chat that is up puts
+the board back.
+
+Esc closes the peek, whether or not its terminal has the keyboard. To
+interrupt the peeked chat, turn its prompt down or close a menu of its CLI,
+press **Shift+Esc**: the CLI gets an Esc for each press, and none while a dialog or a
+window such as Settings is open over the peek. So where the CLI says "esc to interrupt",
+that is Shift+Esc in a peek. Right after Esc has closed a peek, further Esc
+presses do nothing until you have pressed none for half a second, so that they
+do not interrupt the chat underneath. A peek opens without giving its
+terminal the keyboard; click in it or start typing, and what you type goes to
+the CLI, the first key included. Enter is the exception: the first one only gives the
+terminal the keyboard, so that pressing it twice in the list does not answer a
+request you have not read.
 
 **Keys.**
 
@@ -274,8 +286,8 @@ peek whatever has the keyboard. The peek's top line says which it is now.
 | Ctrl+Shift+L | the dialog of the [request](#requests-in-the-corner) in the corner, or of one you put aside |
 | Ctrl+Tab | the next board with chats on any target, wrapping from V to I. Chats in folded folders count. If no other board has chats, stay on the current board. |
 | Ctrl+Shift+Tab | the board with chats before this one, the same way round |
-| Esc | close a menu, a rename, or a peek whose terminal you have not clicked or typed in; otherwise it goes to the CLI |
-| Shift+Esc | close the peek |
+| Esc | close what is open, one thing for each press: a menu, a rename, a window such as Settings, the file viewer, the peek; with nothing open it goes to the CLI |
+| Shift+Esc | in a peek, an Esc for its CLI; otherwise as Esc, but it closes no dialog, no window such as Settings, and no title bar or list menu |
 | Ctrl+= or Ctrl++ / Ctrl+- / Ctrl+0 (Cmd on macOS) | window scale a step up / a step down / back to 100% |
 | Alt+F4 / Alt+Space (Windows) | close the window / open its menu, as in any program |
 

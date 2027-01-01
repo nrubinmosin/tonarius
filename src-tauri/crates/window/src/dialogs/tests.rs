@@ -215,7 +215,7 @@ impl D<'_> {
     }
 
     fn escape(&mut self) {
-        self.cx.dispatch_action(super::Close);
+        self.cx.simulate_keystrokes("escape");
         self.settle();
     }
 }
@@ -854,7 +854,7 @@ fn lifecycle_confirmation_only_submits_the_displayed_volume_on_click(cx: &mut Te
             assert!(d.calls(cmd::ENVIRONMENT_REMOVE).is_empty());
         }
         match cancel {
-            "escape" => d.cx.dispatch_action(super::Close),
+            "escape" => d.cx.simulate_keystrokes("escape"),
             "cancel" => d.click("environment-cancel"),
             _ => d.click("environment-confirm"),
         }
@@ -1375,7 +1375,7 @@ fn enter_on_an_open_list_closes_it_and_makes_nothing(cx: &mut TestAppContext) {
         if key == "enter" {
             d.cx.dispatch_action(super::Confirm);
         } else {
-            d.cx.dispatch_action(super::Close);
+            d.cx.simulate_keystrokes("escape");
         }
         d.settle();
         assert_eq!(v.read_with(d.cx, |v, _| v.menu), None, "{key} closed the list");
@@ -5174,6 +5174,30 @@ fn a_long_request_is_allowed_only_once_read_to_its_end(cx: &mut TestAppContext) 
     assert!(!d.drawn("approval-more"));
     d.click("approval-allow");
     assert_eq!(d.calls(cmd::HELPER_APPROVAL_ANSWER).len(), 1);
+}
+
+/// Shift+Esc is no Esc here: a request closed unanswered is turned down.
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn shift_esc_leaves_a_request_as_it_is(cx: &mut TestAppContext) {
+    let mut d = open(cx);
+    for (event, ask) in
+        [(crate::event::HELPER_APPROVAL, super::approval::sample(false)), (crate::event::DOCKER_HELD, super::held::sample())]
+    {
+        d.mailbox.event(event, ask);
+        d.settle();
+        d.look();
+        let answers = |d: &D<'_>| d.calls(cmd::HELPER_APPROVAL_ANSWER).len() + d.calls(cmd::HELD_ANSWER).len();
+        let (up, before) = (d.name(), answers(&d));
+        assert!(up.is_some(), "{event}");
+        for _ in 0..2 {
+            d.press("shift-escape");
+            assert_eq!((d.name(), answers(&d)), (up, before), "{event}");
+            d.wait(500);
+        }
+        d.press("escape");
+        assert_eq!(d.name(), None, "{event}");
+    }
 }
 
 /// Every kind of request is answered without the mouse: Tab goes round its

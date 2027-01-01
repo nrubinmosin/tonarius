@@ -476,7 +476,7 @@ accounts must be under `test-build/accounts`. For a smoke run that may use
 no global input and must not touch the clipboard, `TONARIUS_TEST_DRIVE` names a
 file of lines the window acts on (`keys ctrl-c enter`, each key pressed and
 let go of, `text words`,
-`focus 2`, `row 3`, `put 2 3`, `send 2 3`, `add-pane 3`, `carry 3 2`, `swap 1 2`, `unseat 1`, `toboard`, `dump`,
+`focus 2`, `row 3`, `show 3`, `put 2 3`, `send 2 3`, `add-pane 3`, `carry 3 2`, `swap 1 2`, `unseat 1`, `toboard`, `dump`,
 `close`, one a line, read every 200 ms once its newline is written; `dump`
 writes the board's state into Tonarius's log, and `status`, `terms`, `panels` and
 `dialogs` the status bar's, the terminals' (with what a copy just made says in

@@ -119,7 +119,7 @@ pub mod cmd {
     ];
 }
 
-actions!(tonarius_dialog, [Close, Confirm]);
+actions!(tonarius_dialog, [Confirm]);
 
 /// The key context every dialog's frame sets.
 pub(crate) const CONTEXT: &str = "TonariusDialog";
@@ -127,13 +127,13 @@ pub(crate) const CONTEXT: &str = "TonariusDialog";
 const ROUND_KEYS: &str = "TonariusDialog TonariusRound";
 pub(crate) const ROUND_CONTEXT: &str = "TonariusRound";
 
-/// Esc closes the dialog up; Enter does what its main button does. With a
-/// drop-down list open in it, either closes the list alone. Enter is the
+/// Enter does what the main button of the dialog up does, and Esc closes the
+/// dialog (`TonariusWindow::escape_down`, which knows a held key's repeats).
+/// With a drop-down list open in it, either closes the list alone. Enter is the
 /// control's that the keyboard is on in the new-chat dialog (new_chat/keys.rs)
 /// and in a request, which has no main button (keys.rs).
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("escape", Close, Some(CONTEXT)),
         KeyBinding::new("enter", Confirm, Some(CONTEXT)),
         // The component root's own Tab would walk out into the window below;
         // these go round their own controls (new_chat/keys.rs, keys.rs).
@@ -650,7 +650,7 @@ impl DialogLayer {
     }
 
     /// Esc: the dialog says whether it may go (a list open, a chat being made).
-    fn ask_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ask_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let go = match &self.open {
             Some(Dialog::NewChat(v)) => v.update(cx, |v, cx| v.may_close(window, cx)),
             Some(Dialog::Helpers(v)) => v.update(cx, |v, cx| v.may_close(cx)),
@@ -903,7 +903,6 @@ impl Render for DialogLayer {
                 CONTEXT
             })
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Close, window, cx| this.ask_close(window, cx)))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm(window, cx)))
             .absolute()
             .top(crate::title_bar::height())

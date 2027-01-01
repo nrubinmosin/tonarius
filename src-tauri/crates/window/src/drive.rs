@@ -14,7 +14,8 @@
 //! - `board-target this-pc` or `board-target work`: focus that target on the board.
 //! - `focus 2`: the keyboard into the terminal of the board's second pane.
 //! - `row 3`: a click on the third chat of the list (the numbers Ctrl+digit
-//!   counts by), as on its row.
+//!   counts by), as on its row; `show 3`: a double click there, or the peek's
+//!   Show here.
 //! - `put 2 3`: the list's third chat into pane 2, as a pane's menu does;
 //!   `swap 1 2`, `unseat 1` likewise; `toboard`: the peek's To board.
 //! - `send 2 3`: the list's third chat to pane 2, as its row's menu does, and
@@ -204,7 +205,7 @@ fn run(line: &str, window: AnyWindowHandle, view: &Entity<TonariusWindow>, cx: &
                 let up = gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: at, modifiers, click_count: 1 };
                 window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
             }
-            "row" | "clear-question" | "put" | "send" | "add-pane" | "swap" | "unseat" | "toboard" | "dump" => {
+            "row" | "show" | "clear-question" | "put" | "send" | "add-pane" | "swap" | "unseat" | "toboard" | "dump" => {
                 let ws = view.read(cx).models().workspace.clone();
                 let board = view.read(cx).board.read(cx);
                 let keyboard = if board.peek_focus.is_focused(window) {
@@ -233,6 +234,11 @@ fn run(line: &str, window: AnyWindowHandle, view: &Entity<TonariusWindow>, cx: &
                     ("row", [n]) => {
                         if let Some(id) = listed(*n) {
                             w.show_chat(&id, cx);
+                        }
+                    }
+                    ("show", [n]) => {
+                        if let Some(id) = listed(*n) {
+                            w.show_here(crate::state::Place::new(&target, &id), cx);
                         }
                     }
                     ("clear-question", [n]) => {

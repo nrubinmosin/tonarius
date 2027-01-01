@@ -2320,6 +2320,16 @@ impl Workspace {
         self.changed(cx);
     }
 
+    /// "Show here" on the peek, or a double click on a chat's row.
+    pub fn show_here(&mut self, id: impl Into<crate::state::Place>, cx: &mut Context<Self>) {
+        if self.frozen {
+            return;
+        }
+        self.state.show_here(id);
+        self.focus_home(cx);
+        self.changed(cx);
+    }
+
     /// "To board" on the peek.
     pub fn to_board(&mut self, id: impl Into<crate::state::Place>, cx: &mut Context<Self>) {
         if self.frozen {
@@ -2385,7 +2395,7 @@ impl Workspace {
                 return false;
             };
             let place = crate::state::Place::new(&target, &id);
-            self.state.show_chat(&place);
+            self.state.show_here(&place);
             self.focus_request = Some(place);
         } else {
             if layout == 1 && self.state.sidebar.folded && cx.global::<crate::Targets>().0.len() > 1 {
@@ -2403,8 +2413,7 @@ impl Workspace {
 
     /// Alt+digit (state.rs `toggle_peek`): false when it means nothing
     /// here, and the terminal takes the key. The keyboard goes as a click
-    /// on the chat's row sends it: to the peek's frame, so Esc closes it
-    /// until its terminal is clicked or typed in.
+    /// on the chat's row sends it: to the peek's frame.
     pub fn peek_pane(&mut self, digit: usize, cx: &mut Context<Self>) -> bool {
         if self.frozen {
             return true;

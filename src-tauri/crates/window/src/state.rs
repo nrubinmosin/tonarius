@@ -1319,28 +1319,39 @@ impl WindowState {
         }
     }
 
-    /// A click on a chat's row. With one pane, the pane shows it. With more,
-    /// the board is an arrangement the click leaves as it is: a chat on it
-    /// is held up from its own pane, one that is not comes up over it; the
-    /// row of the chat up already puts it back.
+    /// A click on a chat's row. The board is an arrangement the click leaves
+    /// as it is, of one pane or of more: a chat in another pane is held up
+    /// from there, one in none comes up over the board. The row of the chat
+    /// up already puts it back, and that of the chat in the pane last worked
+    /// in only goes back to it.
     pub fn show_chat(&mut self, chat: impl Into<Place>) {
         let chat = &chat.into();
         self.active = chat.local().map(str::to_owned);
-        if self.layout() == 1 {
-            self.current_mut().live_mut()[0] = Some(chat.to_owned());
-            self.active_pane = 0;
+        let seat = self.pane_of(chat);
+        if self.peeked_chat() == Some(chat) || seat == Some(self.active_pane) {
             self.peek = None;
             return;
         }
-        match self.pane_of(chat) {
-            None if self.peek == Some(Peek::Chat(chat.to_owned())) => self.peek = None,
-            None => self.peek = Some(Peek::Chat(chat.to_owned())),
-            Some(i) if self.peek == Some(Peek::Pane(i)) => self.peek = None,
+        self.peek = Some(match seat {
             Some(i) => {
                 self.active_pane = i;
-                self.peek = Some(Peek::Pane(i));
+                Peek::Pane(i)
             }
+            None => Peek::Chat(chat.to_owned()),
+        });
+    }
+
+    /// "Show here" on the peek, and a double click on a row: the chat in the
+    /// pane last worked in, whose own goes off the board and runs on. One in
+    /// a pane already is gone to there.
+    pub fn show_here(&mut self, chat: impl Into<Place>) {
+        let chat = &chat.into();
+        self.active = chat.local().map(str::to_owned);
+        match self.pane_of(chat) {
+            Some(at) => self.active_pane = at,
+            None => self.put(self.active_pane.min(self.layout() - 1), chat),
         }
+        self.peek = None;
     }
 
     /// A notification's click: the chat up over whatever is on screen,
@@ -1392,8 +1403,8 @@ impl WindowState {
     }
 
     /// Ctrl+digit: with panes to choose between, the keyboard into pane
-    /// `digit`; with one, the chat of that number in the list, as its row's
-    /// click. The chat whose terminal should have the keyboard, or None when
+    /// `digit`; with one, the chat of that number in the list into it
+    /// (`show_here`). The chat whose terminal should have the keyboard, or None when
     /// the digit means nothing here.
     pub fn digit(&mut self, digit: usize) -> Option<Place> {
         if digit == 0 {
@@ -1408,7 +1419,7 @@ impl WindowState {
             return self.seat(digit - 1).cloned();
         }
         let chat = self.numbered(self.board).get(digit - 1).cloned()?;
-        self.show_chat(&chat);
+        self.show_here(&chat);
         Some(chat.into())
     }
 
@@ -1768,12 +1779,21 @@ mod tests {
     }
 
     #[test]
-    fn a_rows_click_fills_the_one_pane_or_peeks_and_puts_back() {
+    fn a_rows_click_peeks_and_puts_back() {
         let mut s = with(&["a", "b", "c"]);
+        s.put(0, "a");
+        // One pane: the chat in it is gone back to, another comes up over it.
         s.show_chat("a");
-        assert_eq!(live(&s), [Some("a")]);
+        assert_eq!((s.peek.clone(), s.active.as_deref()), (None, Some("a")));
         s.show_chat("b");
-        assert_eq!(live(&s), [Some("b")]);
+        assert_eq!((live(&s), s.peek.clone()), (vec![Some("a")], Some(Peek::Chat("b".into()))));
+        s.show_chat("c");
+        assert_eq!(s.peek, Some(Peek::Chat("c".into())), "the next takes its place");
+        s.show_chat("a");
+        assert_eq!((live(&s), s.peek.clone()), (vec![Some("a")], None), "back to the pane's own");
+        s.show_chat("b");
+        s.show_chat("b");
+        assert_eq!((live(&s), s.peek.clone()), (vec![Some("a")], None), "the row of the one up puts it back");
         s.auto_tile = false;
         s.set_layout(2);
         s.put(0, "a");
@@ -1783,13 +1803,36 @@ mod tests {
         assert_eq!(s.peeked_chat().map(Place::id), Some("c"));
         s.show_chat("c");
         assert_eq!(s.peek, None);
-        // On the board: its own pane held up.
+        // In another pane than the one worked in: that one held up.
+        s.active_pane = 1;
         s.show_chat("a");
-        assert_eq!(s.peek, Some(Peek::Pane(0)));
+        assert_eq!((s.peek.clone(), s.active_pane), (Some(Peek::Pane(0)), 0));
         assert_eq!(s.peeked_chat().map(Place::id), Some("a"));
         s.show_chat("a");
         assert_eq!(s.peek, None);
+        s.show_chat("a");
+        assert_eq!(s.peek, None, "in the pane worked in by now");
         assert_eq!(live(&s), [Some("a"), None], "the board as it was");
+    }
+
+    #[test]
+    fn show_here_takes_the_pane_worked_in_or_goes_to_the_chats_own() {
+        let mut s = with(&["a", "b", "c"]);
+        s.put(0, "a");
+        s.show_chat("b");
+        s.show_here("b");
+        assert_eq!((live(&s), s.peek.clone(), s.active.as_deref()), (vec![Some("b")], None, Some("b")));
+        s.auto_tile = false;
+        s.set_layout(2);
+        s.put(0, "a");
+        s.put(1, "b");
+        s.show_chat("c");
+        s.show_here("c");
+        assert_eq!((live(&s), s.peek.clone(), s.active_pane), (vec![Some("a"), Some("c")], None, 1));
+        s.show_chat("a");
+        assert_eq!(s.peek, Some(Peek::Pane(0)));
+        s.show_here("a");
+        assert_eq!((live(&s), s.peek.clone(), s.active_pane), (vec![Some("a"), Some("c")], None, 0), "it has a pane");
     }
 
     #[test]

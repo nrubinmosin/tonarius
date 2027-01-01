@@ -31,9 +31,11 @@
 //!   Shift+Tab, which changes the CLI's mode.
 //! - Ctrl+F (Cmd+F on macOS): Find while the file viewer has focus and no
 //!   panel or dialog is in front. The terminal keeps the shortcut otherwise.
-//! - Esc: what is up over the board goes back, while the peek's frame has
-//!   the keyboard; once its terminal has it, Esc is the CLI's (root.rs).
-//!   Shift+Esc closes the peek whoever has the keyboard.
+//! - Esc: what is up over the board goes back, one layer for each press, the
+//!   peek last and whoever has the keyboard; with nothing up it is the CLI's.
+//!   Shift+Esc is the peeked CLI's Esc. Neither is bound here: an action is
+//!   not told a held key's repeats from presses, so root.rs takes the key
+//!   itself (`escape_down`).
 //! - Alt+F4 and Alt+Space on Windows are nobody's here (`is_systems`): Windows
 //!   closes the window and opens its menu on them.
 //!
@@ -127,8 +129,6 @@ actions!(
         PreviousBoard,
         FocusChatList,
         FocusPaneControls,
-        ClosePeek,
-        ForceClosePeek,
         FindFile,
         ZoomIn,
         ZoomOut,
@@ -176,8 +176,6 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("tab", gpui::NoAction, Some(crate::viewer::FOLDER_CONTEXT)),
         KeyBinding::new("shift-tab", gpui::NoAction, Some(crate::viewer::FOLDER_CONTEXT)),
         KeyBinding::new("shift-f6", FocusPaneControls, Some(CONTEXT)),
-        KeyBinding::new("escape", ClosePeek, Some(CONTEXT)),
-        KeyBinding::new("shift-escape", ForceClosePeek, Some(CONTEXT)),
         primary_binding("f", FindFile, cx),
         // `+` is Shift+= on US keyboards, its own key on German ones, and
         // the keypad's; Windows names a key typed with Shift by its shifted

@@ -708,11 +708,19 @@ whose lists are available locally without opening a guest reader.
   same, and nothing moves a divider between. A pane's title bar goes by its
   own width (`pane_width`).
 - **Peek** (`Peek`, not kept): a pane of the board held up, or a chat with no
-  pane. `show_chat` is a row's click (one pane: the pane shows it; more: a
-  chat on the board is held up from its pane, one off it comes up over it,
-  the same row again puts it back), `open_chat` a notification's (never puts
-  back), `to_board` seats the peeked chat (`auto_place`, or else the pane last
-  worked in). Switching board or layout drops the peek and the active pane.
+  pane. `show_chat` is a row's click, whatever the layout: a chat in another
+  pane is held up from there, one in none comes up over the board, the row of
+  the one up puts it back, and that of the chat in the pane last worked in
+  only takes the keyboard there. `show_here` is the peek's Show here, a double
+  click on a row and, with one pane, Ctrl+digit: the chat into the pane last
+  worked in, or to the pane it has. A double click is the system's (two clicks in
+  its time and distance) with both on the chat's own row
+  and no press of the button between them (`count_presses`: gpui counts the whole window's;
+  Enter on a row is no click of the two)
+  (`Sidebar::clicked`), as the rows can move between them; its first click
+  peeks, and two slower ones peek and put back. `open_chat` is a notification's
+  click (never puts back), `to_board` seats the peeked chat (`auto_place`, or
+  else the pane last worked in). Switching board or layout drops the peek and the active pane.
 - `send` is a chat sent to a pane by its row's menu or by the mouse: `swap`
   where it stands in another pane, `put` where it stands in none, nothing in
   its own. `add_pane` is the menu's "+": the layout one larger from what is on
@@ -1012,27 +1020,56 @@ terminals wait: each attaches or starts as it is shown. A chat whose account
 is not listed, or before the accounts have come, says why instead of a
 terminal; a core being found or replaced is the terminal's own wait.
 
-**Peek and Esc** (`TonariusWindow::escape`,
+**Peek and Esc** (`TonariusWindow::escape_down`,
 `Board::peek`). A peek that opens takes the keyboard to its frame
-(`Board::peek_focus`), not its terminal, and Esc then closes it at once, for
-a chat or a pane held up. A click in its terminal, or a key typed on the
-frame (`TermPane::forward_key`: the terminal takes the keyboard and the key,
-text included), gives the terminal the keyboard, and from then on Esc goes
-to the CLI (to interrupt it, or to turn a prompt down): the window's Esc
-propagates whenever a terminal has the keyboard. Shift+Esc closes the peek
-whatever has it. The peek's strip says which holds now.
+(`Board::peek_focus`), not its terminal. A click in its terminal, or a key
+typed on the frame (`TermPane::forward_key`: the terminal takes the keyboard
+and the key, text included), gives the terminal the keyboard. Enter on the
+frame does that alone and is not sent, nor are its repeats
+(`Board::enter_on_frame`): Enter on a row opens the peek, and a second one would
+answer a request nobody has read.
+
+Esc and Shift+Esc are no bindings: an action is not told a held key's repeat
+from a press, and a terminal passes both on alike. The root takes the key in the
+capture phase of its key listeners, which comes after every binding (a text
+field's) and before every other listener, the terminal's among them. Its listener stands behind another of the same element
+on purpose: gpui gives a key that an interceptor stopped (Esc as a chat is
+carried) to the first listener all the same.
+
+- **Esc** closes one layer for each press: a menu, a dialog, a panel, a panel of
+  the status bar, a rename, the viewer, then the peek, whoever has the keyboard. A
+  dialog and a panel are asked (`ask_close`) and take back what is open in them first. With none it goes
+  on to what has the keyboard. While the chat list is frozen for an update the peek stays, and
+  Esc still does not reach its CLI.
+- **Shift+Esc** in the peek is one Esc byte to its CLI for each press
+  (`TermPane::send_escape`, the way a typed key goes: behind a paste, and as a
+  key event for Codex on Windows). The keyboard stays where it is: moving it
+  would write a focus report (`ESC [ I`) next to the Esc, which could read as one
+  sequence. Under a panel or a dialog it does nothing, with a peek or without: closing a
+  request unanswered turns it down. A menu, a rename or the
+  viewer over the peek goes back first. Without a peek it is otherwise Esc, but leaves the
+  title bar's menu and a row's alone.
+- In the sign-in terminal (`accounts/login.rs`) both are its CLI's, whatever is under it.
+- **A repeat** goes only where its press went (`esc_went_to`), to a CLI with
+  nothing up, and does nothing otherwise.
+- **After an Esc has closed the peek**, none goes anywhere until 500 ms have
+  passed without one (`esc_quiet`; a repeat starts the time again whenever it
+  comes, and so does one that calls off a drag, `carry::TookEsc`). It would reach the chat underneath, where one interrupts the turn or
+  declines a request and two clear a draft. On Windows the times are those of
+  the presses (`message_age`). A peek opened meanwhile takes a new press; a dialog or a
+  panel that came up does not.
+
+The peek's strip says what the two keys do, as the CLIs' own words on the
+screen ("esc to interrupt") do not change.
 
 **Keys** (`keys.rs`) are bound in the root's key context, an ancestor of
 every terminal's, so they work wherever the keyboard is; the terminal's own
 (Ctrl+C, Ctrl+V) are deeper. A key that means nothing at the moment calls
 `propagate` and goes on to the terminal: Ctrl+digit past the layout or the
-list, Alt+digit with one pane or none seated there, Esc with no menu (the
-title bar's, the status bar's, a pane's), rename or peek to close. The
-title bar's Menu takes Esc first wherever the keyboard is: the root closes it
-as Esc's action (its own, a panel's or a dialog's Close) passes down to what
-has the keyboard (`TonariusWindow::menu_first`), and nothing else closes on that
-press. A click on the title bar takes the keyboard to the window; with a
-panel up, the window's Esc then asks the panel to close, as its own does.
+list, Alt+digit with one pane or none seated there. The
+title bar's Menu and a row's take Esc first wherever the keyboard is, and nothing
+else closes on that press. A click on the title bar takes the keyboard to the
+window; with a panel up, Esc is still the panel's.
 Alt+1-4 toggles the peek of the chat seated in that pane
 (`WindowState::toggle_peek`). Ctrl+= and Ctrl++, Ctrl+- and Ctrl+0 step the
 window's scale or put it back (`scale.rs`); the terminal's encoder sends
@@ -1050,7 +1087,8 @@ Ctrl+Tab and Ctrl+Shift+Tab never go on to the terminal: neither CLI binds
 them, and a terminal can send the second only as Shift+Tab, which changes the
 CLI's mode. With a panel up the board behind it changes and the panel keeps the
 keyboard, as it does when a peek opens (`board.rs`, the workspace's observer);
-once it closes, `keyboard_lost` gives it to the active chat.
+once it closes, `keyboard_lost` gives it to the active chat, a peeked one's
+terminal if a peek opened meanwhile. Esc then closes the peek, as ever.
 
 Alt+F4 and Alt+Space on Windows are Windows' (`keys::is_systems`: Alt without
 Ctrl, Win or Fn). A key the window takes never reaches `DefWindowProc`, which
@@ -2273,7 +2311,7 @@ A web link looks as the CLI drew it until the link key is held over it ("Web lin
 (`drive.rs`: a file of lines the window acts on, read every 200 ms while it
 is set, a line once its newline is written): keys dispatched through gpui as
 if pressed, since keys with modifiers cannot be posted to a window and
-global input is off limits, and the board's moves (`row`, `put`, `swap`,
+global input is off limits, and the board's moves (`row`, `show`, `put`, `swap`,
 `unseat`, `toboard`) and `dump`, which writes the board's state into Tonarius's
 log; the orphan line's buttons (`orphans show`, `orphans kill-all` then
 `orphans kill` or `orphans keep`, and a listed row's `orphans adopt 2`,
@@ -2336,7 +2374,7 @@ layer
 over the whole window (root.rs
 `panels`, `panels/mod.rs` `PanelLayer`) that takes every click and hover
 while one is up (`occlude`), framed like a window of the period with a title
-bar and a close box. Esc (the `TonariusPanel` key context's `Close`) closes it,
+bar and a close box. Esc ("Peek and Esc") closes it,
 unless a question, a drop-down list or a rename is open, which goes first,
 or the library's editor holds text not saved, which asks once. Every way
 the editor's text is replaced or closed goes through that one question
@@ -2650,8 +2688,8 @@ reader's login. Chats survive the disconnect. The id is the
 account's, so a window opened
 on it while the last one's kill is unanswered waits (`Ending`, keyed by target and login ID) and
 starts its own once it is gone: it would attach to the very process being
-killed. Esc goes to the CLI while the terminal has the keyboard (the layer's
-`Close` propagates), and closes the window otherwise.
+killed. Esc goes to the CLI while the terminal has the keyboard
+(`PanelLayer::login_has_keyboard`), and closes the window otherwise.
 
 A CLI's pass comes as `cli://status` (`panels::event`), which the inbox takes
 and hands to the settings window while it is up. `cli://canary` (the canary's
@@ -2701,7 +2739,7 @@ the library to answer.
 New chat, quick chat, delete chat, the helpers popover and the crash screen
 are in-app too (`dialogs/`, `dialogs/mod.rs` `DialogLayer`, root.rs
 `dialogs`, over the panels' layer): one at a time, over a scrim that takes
-every click (`occlude`), in the `TonariusDialog` key context, where Esc closes
+every click (`occlude`), in the `TonariusDialog` key context. Esc closes
 the dialog (a list open, a folder browser, a helper being watched, a chat
 being made goes first) and Enter does what its main button does, but for a
 control of New chat the keyboard is on. A dialog plugs into the

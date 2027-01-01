@@ -10,6 +10,7 @@
 use crate::banner::Banner;
 use crate::board::Board;
 use crate::carry::{self, Carry};
+use crate::diagnostics::keys::message_age;
 use crate::dialogs::DialogLayer;
 use crate::dialogs::card::Corner;
 use crate::font::FAMILY;
@@ -21,14 +22,20 @@ use crate::panels::PanelLayer;
 use crate::scale::{self, u};
 use crate::selector::Selector;
 use crate::sidebar::Sidebar;
+use crate::state::Peek;
 use crate::status::{self, OrphanLine, StatusBar};
 use crate::title_bar::{self, TitleBar};
 use crate::workspace::StateNotice;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window, WindowAppearance, div, px,
+    AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window, WindowAppearance, div, px,
 };
+use std::time::{Duration, Instant};
+
+/// How long no Esc goes down, after one has closed the peek, before the next
+/// is the CLI's again.
+const ESC_QUIET: Duration = Duration::from_millis(500);
 
 pub struct TonariusWindow {
     models: Models,
@@ -47,6 +54,12 @@ pub struct TonariusWindow {
     pub(crate) dialogs: Entity<DialogLayer>,
     /// The card of a request to the person, over the board.
     pub(crate) corner: Entity<Corner>,
+    /// An Esc closed the peek, and none since has come after `ESC_QUIET`:
+    /// when the last one went down.
+    esc_closed_peek: Option<Instant>,
+    /// The Esc held now went on to what had the keyboard then: its repeats
+    /// follow it there, and nowhere else.
+    esc_went_to: Option<FocusHandle>,
     _attachment: Vec<Subscription>,
     reported_notices: Vec<(usize, &'static str)>,
     /// A page of the kit's parts over all of it, for the `kit` shots.
@@ -98,11 +111,16 @@ impl TonariusWindow {
                 this.rescale(window, cx);
             } else {
                 crate::diagnostics::keys::unfocused();
+                // Esc may be let go of in another window.
+                this.esc_went_to = None;
                 // The button may come up where the window does not hear of it.
                 this.carry.update(cx, |c, cx| c.call_off(window, cx));
             }
         }));
         let carry = cx.new(|_| Carry::default());
+        attachment.push(cx.subscribe(&carry, |this, _, _: &carry::TookEsc, cx| {
+            this.esc_quiet(false, cx);
+        }));
         let board = cx.new(|cx| Board::new(models.clone(), carry.clone(), window, cx));
         let panels = cx.new(|cx| PanelLayer::new(models.clone(), cx));
         let corner = cx.new(|cx| Corner::new(models.clone(), dialogs.clone(), panels.clone(), board.clone(), window, cx));
@@ -119,6 +137,8 @@ impl TonariusWindow {
             dialogs,
             corner,
             models,
+            esc_closed_peek: None,
+            esc_went_to: None,
             _attachment: attachment,
             reported_notices: Vec::new(),
             #[cfg(feature = "shots")]
@@ -256,40 +276,113 @@ impl TonariusWindow {
         }
     }
 
-    /// Esc: a menu, then a name being edited, then what is up over the
-    /// board while its terminal has not been given the keyboard (a click or
-    /// a key typed in it, board.rs); otherwise the terminal has it: Esc is
-    /// how a CLI is interrupted or a prompt turned down. `force` is
-    /// Shift+Esc, which closes the peek whoever has the keyboard.
-    fn escape(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Esc gone down, with Shift or without, before what has the keyboard has
+    /// it; only a binding deeper in the window (a text field's) came first.
+    /// What is up goes back, one layer for each press, the peek last; with
+    /// nothing up Esc is the CLI's, as is Shift+Esc. In the sign-in terminal
+    /// both are its CLI's, whatever is under it.
+    ///
+    /// A repeat of a held key does nothing unless its press went on to the
+    /// CLI. A terminal tells no repeat from a press, so one that came through
+    /// after its press closed something would interrupt the chat there, turn
+    /// its request down or clear its draft. So would a second press just
+    /// after one that closed the peek (`esc_quiet`).
+    fn escape_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key != "escape" {
+            return;
+        }
+        let quiet = self.esc_quiet(event.is_held, cx);
+        if event.is_held {
+            if quiet || self.esc_went_to.is_none() || self.esc_went_to != window.focused(cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        self.esc_went_to = None;
+        let taken = quiet
+            || match event.keystroke.modifiers {
+                m if m == Modifiers::none() => self.close_menu(window, cx) || self.close_layer(window, cx) || self.close_peek(window, cx),
+                m if m == Modifiers::shift() => self.shift_escape(window, cx),
+                _ => false,
+            };
+        if taken {
+            cx.stop_propagation();
+        } else {
+            self.esc_went_to = window.focused(cx);
+        }
+    }
+
+    /// Shift+Esc: an Esc to the peeked CLI, whoever has the keyboard, once what
+    /// else is over the peek has gone. Under a panel or a dialog it does
+    /// nothing, peek or none: a request closed is a request turned down. Else
+    /// it is Esc, but for the menus.
+    fn shift_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.panels.read(cx).login_has_keyboard(window, cx) {
+            return false;
+        }
+        if self.overlay_open(cx) {
+            return true;
+        }
+        if !matches!(self.primary.workspace.read(cx).state.peek, Some(Peek::Chat(_) | Peek::Pane(_))) {
+            return self.close_layer(window, cx) || self.close_peek(window, cx);
+        }
+        if !self.close_menu(window, cx) && !self.close_layer(window, cx) {
+            self.board.update(cx, |b, cx| b.escape_to_cli(cx));
+        }
+        true
+    }
+
+    /// Whether an Esc now comes too soon after one that closed the peek, with
+    /// no other up since: one that is takes Esc as any does. Each such Esc
+    /// starts the time again, a `held` one whenever it comes: the system can
+    /// wait a second before a key's first repeat.
+    fn esc_quiet(&mut self, held: bool, cx: &mut Context<Self>) -> bool {
+        let Some(last) = self.esc_closed_peek else { return false };
+        let pressed = pressed_at(cx);
+        let quiet = held || pressed.saturating_duration_since(last) < ESC_QUIET;
+        self.esc_closed_peek = quiet.then(|| last.max(pressed));
+        quiet && self.primary.workspace.read(cx).state.peek.is_none()
+    }
+
+    /// The peek closed by Esc. One that may not close now (the list is frozen
+    /// for an update) keeps the key from its CLI all the same.
+    fn close_peek(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.primary.workspace.read(cx).state.peek.is_none() || self.panels.read(cx).login_has_keyboard(window, cx) {
+            return false;
+        }
+        if self.primary.workspace.update(cx, |w, cx| w.close_peek(cx)) {
+            self.esc_closed_peek = Some(pressed_at(cx));
+        }
+        true
+    }
+
+    /// The first there is of: a dialog, a panel, a panel of the status bar, a
+    /// pane's menu, a name being edited, the viewer. A dialog and a panel are
+    /// asked: they take back what is open in them first.
+    fn close_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.dialogs.read(cx).open.is_some() {
+            self.dialogs.update(cx, |l, cx| l.ask_close(window, cx));
+            return true;
+        }
+        if self.panels.read(cx).shown().is_some() {
+            if self.panels.read(cx).login_has_keyboard(window, cx) {
+                return false;
+            }
+            self.panels.update(cx, |l, cx| l.ask_close(window, cx));
+            return true;
+        }
         if self.status_bar.update(cx, |s, cx| s.close_panel(cx))
             || self.board.update(cx, |b, cx| b.escape(window, cx))
             || self.sidebar.update(cx, |s, cx| s.cancel_rename(window, cx))
         {
-            return;
+            return true;
         }
-        // A panel up while the window has the keyboard (a click on the title
-        // bar takes it there): Esc is still the panel's.
-        if self.panels.read(cx).shown().is_some() {
-            self.panels.update(cx, |l, cx| l.ask_close(window, cx));
-            return;
-        }
-        if self.models.viewer.update(cx, |v, cx| v.close(window, cx)) {
-            return;
-        }
-        let terminal = self.board.read(cx).terminal_has_keyboard(window, cx);
-        if (force || !terminal) && self.primary.workspace.update(cx, |w, cx| w.close_peek(cx)) {
-            return;
-        }
-        cx.propagate();
+        self.models.viewer.update(cx, |v, cx| v.close(window, cx))
     }
 
-    /// Esc, before whatever has the keyboard takes it (a panel's or a
-    /// dialog's Close, the window's own): close an open menu first.
-    fn menu_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.title_bar.update(cx, |t, cx| t.close_menu(cx)) || self.sidebar.update(cx, |s, cx| s.close_menu(window, cx)) {
-            cx.stop_propagation();
-        }
+    /// The title bar's menu or a row's.
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.title_bar.update(cx, |t, cx| t.close_menu(cx)) || self.sidebar.update(cx, |s, cx| s.close_menu(window, cx))
     }
 
     fn overlay_open(&self, cx: &gpui::App) -> bool {
@@ -305,6 +398,13 @@ impl TonariusWindow {
             None => log::warn!("new chat: unavailable, no dialog is set"),
         }
     }
+}
+
+/// When the key now handled went down. Elsewhere than on Windows that is now
+/// (`message_age`); there a window that hung is no pause between two keys.
+fn pressed_at(cx: &gpui::App) -> Instant {
+    let now = cx.background_executor().now();
+    now.checked_sub(message_age()).unwrap_or(now)
 }
 
 /// Whether a panel or a dialog is up, over all of the board.
@@ -433,9 +533,17 @@ impl Render for TonariusWindow {
             .id("tonarius-window")
             .key_context(CONTEXT)
             .track_focus(&self.models.home)
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.models.home.is_focused(window) {
                     crate::kit::tab_controls(event, window, cx);
+                }
+            }))
+            // After a listener of the bubble phase: a key an interceptor took
+            // (carry.rs, Esc) gpui still gives to the first listener there is.
+            .capture_key_down(cx.listener(Self::escape_down))
+            .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, _| {
+                if event.keystroke.key == "escape" {
+                    this.esc_went_to = None;
                 }
             }))
             .on_modifiers_changed(cx.listener(|_, _, window, cx| {
@@ -479,16 +587,11 @@ impl Render for TonariusWindow {
                 }
                 this.sidebar.update(cx, |s, cx| s.focus_list(window, cx));
             }))
-            .capture_action(cx.listener(|this, _: &keys::ClosePeek, window, cx| this.menu_first(window, cx)))
-            .capture_action(cx.listener(|this, _: &crate::panels::Close, window, cx| this.menu_first(window, cx)))
-            .capture_action(cx.listener(|this, _: &crate::dialogs::Close, window, cx| this.menu_first(window, cx)))
             .capture_action(cx.listener(|this, _: &gpui_component::input::Search, window, cx| {
                 if this.overlay_open(cx) && this.models.viewer.read(cx).has_focus(window, cx) {
                     cx.stop_propagation();
                 }
             }))
-            .on_action(cx.listener(|this, _: &keys::ClosePeek, window, cx| this.escape(false, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::ForceClosePeek, window, cx| this.escape(true, window, cx)))
             .on_action(cx.listener(|this, _: &keys::FindFile, window, cx| {
                 if this.overlay_open(cx) || !this.models.viewer.update(cx, |viewer, cx| viewer.find(window, cx)) {
                     cx.propagate();
@@ -499,6 +602,8 @@ impl Render for TonariusWindow {
             .font_family(FAMILY)
             .text_size(scale::text())
             .text_color(p.text)
+            // First: no other listener has kept the press from it.
+            .child(crate::sidebar::count_presses(&self.sidebar))
             .child(body)
             .child(overlays)
             // Last: the last asked of a move or a release (carry.rs).

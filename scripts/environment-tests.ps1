@@ -569,7 +569,7 @@ function Invoke-Switch {
             # it through the pane before asking cleanup to remove anything.
             Drive @('panel close', "board-target $name")
             if ($Case -ceq 'EndToEnd') {
-                Drive @('row 2')
+                Drive @('show 2')
                 Until 'Codex pane on the replacement' { (@(Guest-Fakes $after) -join ',') -match '^codex:[0-9]+$' }
             }
             foreach ($fake in @(Guest-Fakes $after)) {
