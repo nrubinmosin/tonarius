@@ -128,7 +128,9 @@ reason = "$reason Expires 2027-02-08"
     function Add-LeakyCommit([string]$Repo, [string]$Path = 'settings.env', [int]$Line = 1) {
         $upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
         $alnum = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
-        $aws = 'AKIA' + [Security.Cryptography.RandomNumberGenerator]::GetString($upper, 16)
+        # No character twice: gitleaks passes over a key whose characters repeat
+        # too much (entropy below 3), and a random one now and then does.
+        $aws = 'AKIA' + -join ($upper.ToCharArray() | Get-SecureRandom -Count 16)
         $github = 'ghp_' + [Security.Cryptography.RandomNumberGenerator]::GetString($alnum, 36)
         $short = [Security.Cryptography.RandomNumberGenerator]::GetString($alnum, 12)
         $text = ("`n" * ($Line - 1)) + "aws_key=$aws token=$short gh=$github"
