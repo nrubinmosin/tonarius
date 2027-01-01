@@ -463,7 +463,10 @@ impl Render for TonariusWindow {
             .on_action(cx.listener(|this, _: &keys::ZoomReset, _, cx| this.zoom(None, cx)))
             .on_action(cx.listener(|this, _: &keys::NextWaiting, _, cx| this.models.workspace.update(cx, |w, cx| w.next_waiting(cx))))
             .on_action(cx.listener(|this, _: &keys::LookAtRequest, window, cx| this.corner.update(cx, |c, cx| c.look_at(window, cx))))
-            .on_action(cx.listener(|this, _: &keys::NextBoard, _, cx| this.primary.workspace.update(cx, |w, cx| w.next_board(cx))))
+            .on_action(cx.listener(|this, _: &keys::NextBoard, _, cx| this.primary.workspace.update(cx, |w, cx| w.next_board(false, cx))))
+            .on_action(
+                cx.listener(|this, _: &keys::PreviousBoard, _, cx| this.primary.workspace.update(cx, |w, cx| w.next_board(true, cx))),
+            )
             .on_action(cx.listener(|this, _: &keys::FocusPaneControls, window, cx| {
                 if this.panels.read(cx).shown().is_none() && this.dialogs.read(cx).shown().is_none() {
                     window.focus_next(cx);

@@ -1068,10 +1068,11 @@ impl WindowState {
         }
     }
 
-    /// Ctrl+Tab: the next board whose sidebar has chats, wrapping around.
-    pub fn next_board(&self, has_guest_chats: impl Fn(usize) -> bool) -> Option<usize> {
+    /// Ctrl+Tab: the next board whose sidebar has chats, wrapping around; `back`
+    /// for Ctrl+Shift+Tab, the one before.
+    pub fn next_board(&self, back: bool, has_guest_chats: impl Fn(usize) -> bool) -> Option<usize> {
         (1..BOARDS)
-            .map(|offset| (self.board + offset) % BOARDS)
+            .map(|offset| (self.board + if back { BOARDS - offset } else { offset }) % BOARDS)
             .find(|&board| !self.folders_of_board(board).is_empty() || has_guest_chats(board))
     }
 
@@ -1755,7 +1756,7 @@ mod tests {
         s.set_board(1);
         assert_eq!(s.layout(), 1);
         assert_eq!(live(&s), [None]);
-        s.set_board(s.next_board(|_| false).unwrap());
+        s.set_board(s.next_board(false, |_| false).unwrap());
         assert_eq!(s.board, 0, "wraps to the board with chats");
         assert_eq!(live(&s), [Some("a"), Some("b")]);
         s.clear_board(0);

@@ -51,7 +51,7 @@ impl Undo {
 fn default_undo(provider: Provider, version: &semver::Version) -> bool {
     match provider {
         Provider::Claude => version.major == 2 && version.minor == 1 && version.patch >= 325,
-        Provider::Codex => version.major == 0 && matches!((version.minor, version.patch), (171..=179, 0) | (176, 1) | (177, 1..=4)),
+        Provider::Codex => version.major == 0 && matches!((version.minor, version.patch), (171..=180, 0) | (176, 1) | (177, 1..=4)),
     }
 }
 
@@ -114,7 +114,9 @@ mod tests {
             ("0.176.1", true),
             ("0.178.0", true),
             ("0.179.1", false),
-            ("0.180.0", false),
+            ("0.180.0", true),
+            ("0.180.1", false),
+            ("0.181.0", false),
         ] {
             assert_eq!(default_undo(Provider::Codex, &semver::Version::parse(version).unwrap()), available);
         }

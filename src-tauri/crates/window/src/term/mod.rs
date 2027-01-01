@@ -1637,7 +1637,16 @@ impl TermPane {
         if !self.take_key(ev, None, cx)
             && let Some(text) = ev.keystroke.key_char.as_deref().filter(|_| !ev.keystroke.modifiers.control)
         {
-            self.send_input(text, true, cx);
+            self.send_text(text, cx);
+        }
+    }
+
+    /// Text typed, composed or committed: no key, and no control character of
+    /// it goes (`keys::text`).
+    fn send_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let text = keys::text(text);
+        if !text.is_empty() {
+            self.send_input(&text, true, cx);
         }
     }
 
@@ -1654,7 +1663,7 @@ impl TermPane {
             }
             return true;
         }
-        if ks.modifiers.platform || ks.modifiers.function {
+        if ks.modifiers.platform || ks.modifiers.function || crate::keys::is_systems(ks) {
             return false;
         }
         let mods = Mods { shift: ks.modifiers.shift, alt: ks.modifiers.alt, ctrl: ks.modifiers.control };
@@ -3036,9 +3045,7 @@ impl EntityInputHandler for TermPane {
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(m) = self.marked.take() {
-            if !m.text.is_empty() {
-                self.send_input(&m.text, true, cx);
-            }
+            self.send_text(&m.text, cx);
             cx.notify();
         }
     }
@@ -3046,9 +3053,7 @@ impl EntityInputHandler for TermPane {
     fn replace_text_in_range(&mut self, _range: Option<Range<usize>>, text: &str, _window: &mut Window, cx: &mut Context<Self>) {
         let _input = crate::diagnostics::keys::input_time();
         let changed = self.marked.take().is_some();
-        if !text.is_empty() {
-            self.send_input(text, true, cx);
-        }
+        self.send_text(text, cx);
         if changed {
             cx.notify();
         }

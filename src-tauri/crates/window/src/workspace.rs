@@ -2149,8 +2149,8 @@ impl Workspace {
         self.changed(cx);
     }
 
-    pub fn next_board(&mut self, cx: &mut Context<Self>) {
-        if let Some(board) = self.state.next_board(|n| {
+    pub fn next_board(&mut self, back: bool, cx: &mut Context<Self>) {
+        if let Some(board) = self.state.next_board(back, |n| {
             cx.try_global::<crate::Targets>()
                 .is_some_and(|targets| targets.0.iter().skip(1).any(|(_, m)| !m.workspace.read(cx).state.folders_of_board(n).is_empty()))
         }) {

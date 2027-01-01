@@ -2748,7 +2748,7 @@ fn put_swap_unseat_layouts_boards_and_clear(cx: &mut TestAppContext) {
     assert_eq!(w.seats(), [s("c-notes")], "auto-tile closed the gap");
     w.ws(|w, cx| w.set_layout(4, cx));
     assert_eq!(w.state().layout(), 4);
-    w.ws(|w, cx| w.next_board(cx));
+    w.ws(|w, cx| w.next_board(false, cx));
     assert_eq!(w.state().board, 1);
     w.ws(|w, cx| w.set_board(0, cx));
     w.ws(|w, cx| w.clear_board(cx));
@@ -2905,8 +2905,41 @@ fn ctrl_tab_goes_round_boards_with_chats_from_any_pane(cx: &mut TestAppContext) 
             seen.push(w.state().board + 1);
         }
         assert_eq!(seen, [2, 3, 5, 1], "from {pane}");
+        seen.clear();
+        for _ in 0..4 {
+            w.keys("ctrl-shift-tab");
+            seen.push(w.state().board + 1);
+        }
+        assert_eq!(seen, [5, 3, 2, 1], "back from {pane}");
+        assert!(w.typed(pane).is_empty(), "no Shift+Tab to the CLI: {:?}", w.typed(pane));
         assert!(w.focused_terminal().is_some(), "back on the first board, a terminal has the keyboard");
     }
+}
+
+/// With a panel up the board behind it changes, and the keyboard stays in the
+/// panel: what is typed next reaches no chat. So with a peek it opens.
+#[gpui::test]
+fn the_boards_keys_leave_the_keyboard_in_a_panel(cx: &mut TestAppContext) {
+    let mut w = chats(cx, 4);
+    w.focus("c-parser");
+    w.cx.update(|window, cx| crate::panels::open(crate::panels::Panel::Settings, window, cx));
+    w.cx.run_until_parked();
+    assert_eq!(w.focused_terminal(), None, "Settings has the keyboard");
+    for (key, boards) in [("ctrl-tab", [2, 3, 5, 1]), ("ctrl-shift-tab", [5, 3, 2, 1])] {
+        for board in boards {
+            w.keys(key);
+            assert_eq!(w.state().board + 1, board, "{key}");
+            assert_eq!(w.focused_terminal(), None, "{key}, board {board}: the panel keeps the keyboard");
+            w.keys("x");
+        }
+    }
+    w.keys("alt-2");
+    assert!(w.state().peek.is_some() && !w.peek_frame_focused(), "nor does a peek take it");
+    w.keys("x");
+    assert!(w.host.sends_of(cmd::WRITE_SESSION).is_empty(), "no chat was typed in");
+    w.keys("escape");
+    assert!(!w.cx.update(|_, cx| crate::panels::any_up(cx)), "Esc was the panel's");
+    assert!(w.focused_terminal().is_some(), "and a terminal has the keyboard after it");
 }
 
 #[gpui::test]
@@ -2933,9 +2966,11 @@ fn ctrl_tab_stays_when_all_boards_are_empty(cx: &mut TestAppContext) {
     w.ws(|w, cx| w.set_board(3, cx));
     let before = w.state();
     let saves = w.saves().len();
-    w.keys("ctrl-tab");
-    assert_eq!(w.state(), before);
-    assert_eq!(w.saves().len(), saves);
+    for key in ["ctrl-tab", "ctrl-shift-tab"] {
+        w.keys(key);
+        assert_eq!(w.state(), before, "{key}");
+        assert_eq!(w.saves().len(), saves, "{key}");
+    }
 }
 
 /// Alt+digit holds the chat in that pane up over the board from wherever
@@ -3805,7 +3840,7 @@ mod clicks {
         w.ws(|w, cx| w.set_board(0, cx));
         let at = w.cx.debug_bounds("split-col").unwrap().center();
         drag(&mut w, Some(at), &[at + point(px(30.), px(0.))]);
-        w.ws(|w, cx| w.next_board(cx));
+        w.ws(|w, cx| w.next_board(false, cx));
         drag(&mut w, None, &[at + point(px(90.), px(0.))]);
         let_go(&mut w, at + point(px(90.), px(0.)));
         let s = w.state();

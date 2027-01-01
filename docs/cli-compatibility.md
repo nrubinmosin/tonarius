@@ -93,6 +93,8 @@ write to the Windows clipboard is not confirmed.
 | --- | --- |
 | Claude Code 2.1.353 | In a Linux Docker chat, Ctrl+Z printed the suspension prompt and returned the PTY to cooked mode. The CLI stayed in sleeping state and its tools continued. SIGCONT brought back raw mode. Ctrl+_ (byte `0x1f`) restored a deleted word in the Linux PTY probe. The [interactive mode reference](https://code.claude.com/docs/en/interactive-mode#keyboard-shortcuts) lists suspend as Unix-only and gives no Windows action for Ctrl+Z. |
 | Codex 0.178.0 | In the Linux PTY probe, Alt+Z (ESC then `z`) restored a deleted word. Ctrl+Z put the terminal in cooked mode for the suspend handoff while the session leader slept. An early SIGCONT restored raw mode. The [tagged event stream](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/tui/src/tui/event_stream.rs) handles suspend on Unix only. The [default keymap](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/tui/src/keymap.rs) binds composer undo to Ctrl+Z on Windows. The [0.170.0 keymap](https://github.com/openai/codex/blob/rust-v0.170.0/codex-rs/tui/src/keymap.rs) lacks the Unix composer undo binding that first appears in [0.171.0](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/tui/src/keymap.rs). |
+| Codex 0.180.0 | In the Linux PTY probe, Alt+Z restored deleted words one at a time, and Alt+Shift+Z (ESC then `Z`) took one back again. |
+| Claude Code 2.1.358 | In the Linux PTY probe, `0x1f` restored a deleted word. |
 
 The probe ran the release binaries directly in a new Linux PTY session
 without a shell, real credentials, or network access.
@@ -102,7 +104,7 @@ undo. Claude Code uses Ctrl+_ when its account's `keybindings.json` preserves
 the default [`chat:undo` binding](https://code.claude.com/docs/en/keybindings#chat-actions).
 Claude Code reloads that file asynchronously, so a recent edit can leave
 the binding in memory different from the one Tonarius reads.
-Codex uses Alt+Z in the checked releases from 0.171.0 through 0.179.0 when the
+Codex uses Alt+Z in the checked releases from 0.171.0 through 0.180.0 when the
 config files Tonarius reads preserve that binding. Those include the account,
 system, file-based managed and possible project layers. Codex can also load
 macOS managed preferences and enterprise cloud config fragments outside
@@ -112,12 +114,12 @@ config, changed undo binding, or unverified project layers in a new Codex
 worktree suppress the shortcut. The core checks at launch and again before
 writing undo, and drops raw Ctrl+Z from other Unix chat input.
 
-The Codex lockfiles from 0.169.0 through 0.179.0 pin three crossterm revisions.
+The Codex lockfiles from 0.169.0 through 0.180.0 pin three crossterm revisions.
 All decode ESC and `z` in the same read as Alt+Z. The
 [0.169.0 and 0.170.0 pin](https://github.com/openai-oss-forks/crossterm/blob/ed1cdab335221515706178d68495bba2aed1924f/src/event/source/unix/tty.rs)
 can emit Escape at the end of a short ordinary TTY read. The
 [0.171.0–0.174.0 pin](https://github.com/openai-oss-forks/crossterm/blob/37ca4a27a9424ec5dbe6451f48c339d7b45f8d63/src/event/source/unix/tty.rs)
-and [0.175.0–0.179.0 pin](https://github.com/openai-oss-forks/crossterm/blob/dba8a0c326f197ff20ad2653cbecd736eb8374d0/src/event/source/unix/pending_escape.rs)
+and [0.175.0–0.180.0 pin](https://github.com/openai-oss-forks/crossterm/blob/dba8a0c326f197ff20ad2653cbecd736eb8374d0/src/event/source/unix/pending_escape.rs)
 buffer a lone ESC for 20 ms on that path. If the suffix arrives before
 Escape is emitted, the decoder still sees Alt+Z. Tonarius sends both bytes in
 one PTY write, as in the Linux probe.
@@ -125,8 +127,9 @@ one PTY write, as in the Linux probe.
 ## Ctrl+Shift+L
 
 Read in the binaries of Claude Code 2.1.358 and Codex 0.180.0, not pressed in
-either. Of Ctrl+Shift chords Claude Code names Ctrl+Shift+B, Ctrl+Shift+C and
-Ctrl+Shift+-, Codex none. A terminal without a keyboard protocol sends
+either. Of Ctrl+Shift chords Claude Code names Ctrl+Shift+B, Ctrl+Shift+C,
+Ctrl+Shift+- and Ctrl+Shift+_, and Codex Ctrl+Shift+A, Ctrl+Shift+Z,
+Ctrl+Shift+Backspace and Ctrl+Shift+Delete. A terminal without a keyboard protocol sends
 Ctrl+Shift+L as Ctrl+L, which both take. Tonarius opens the request that waits with
 it and never passes it on, so neither CLI is sent a Ctrl+L it was not meant to
 have.
@@ -768,6 +771,11 @@ the same namespace denial, and `danger-full-access` works.
 | Observation | What Tonarius does |
 | --- | --- |
 | Under ConPTY each character becomes a key press on the console's layout; characters the layout lacks never arrive, and Ctrl+letter is resolved through the layout | printable characters and Ctrl+letter go as win32-input-mode sequences |
+| Codex 0.180.0 on Windows 11 (build 26100), in a ConPTY and in Tonarius's test build, offline: once one character has come as a win32-input-mode event, a lone Esc byte is lost. The `/` popup stays open, an approval is not declined and a turn is not interrupted; before the first event the byte works. By its `/keymap debug`, ESC DEL is lost too, a lone line feed comes as Ctrl+Enter, 0x1f as Ctrl+Shift+- and NUL as Ctrl+Shift+2. As events they come as Esc, Alt+Backspace, Ctrl+J, Ctrl+/ and Ctrl+Space, and the Esc event closes the popup, declines and interrupts. On Linux the bytes work: Esc closed the popup and a line feed was a new line | these five go as events to Codex on Windows, where the write is that key alone (`pty/screen.rs` `key_event`) |
+| ESC CR in Claude Code 2.1.358 and Codex 0.180.0, on Windows (ConPTY) and Linux, offline with a stub model server: a new line in the composer, also with the `/` popup open, whose command does not run. At either CLI's request to run a command it does nothing, on both systems: the request stays open. So in Claude Code's `/model` and `/config` and Codex's `/model` and `/permissions`, tried on Windows | Shift+Enter sends it, as Alt+Enter does. A person who has bound Alt+Enter to an approval in Codex's own keymap gives it with Shift+Enter too: a terminal has no other code for it |
+| nano 8.4 in an environment's image answers ESC CR with "Unbindable key: M-^M" and adds no line | to an editor in the terminal it goes as Enter |
+| 2.1.358 and 0.180.0 on Linux, in an environment's image, offline with a stub model server: Ctrl+G opens nano also while a turn runs, and a request to run a command that came meanwhile is drawn in the composer's place as nano closes, "Yes" first. Taking the terminal back, both turn on 2004, then 1003; Claude Code also 2031, and Codex draws each frame within 2026. nano turns on 2004 alone of these | the Enter goes to the editor only while none of the three has come since (`Modes::edits`) and the CLI asks nothing |
+| `CSI 1;3D` and `CSI 1;3C` (Alt+Left and Alt+Right) move a word in both, 2.1.358 and 0.180.0, on Windows and Linux. On Windows, with an empty composer, Codex's `/keymap debug` has them as the keys that switch agents, and Alt+Up and Alt+Down as the queued message to edit and the prompt stack; Claude Code does nothing visible with Alt+Up and Alt+Down | Alt with an arrow goes as it is, but for Option+Left and Option+Right on macOS (ESC b, ESC f), which were not tried |
 | Codex 0.177.4 on Windows, live on a throwaway account: `⚠ weekly limit: 14% left · /status` above a rule, bold `›` and dim `Ask Codex to do anything` with the cursor visible at column 3, then another rule. The model and folder followed immediately, then `← for agents · ? for shortcuts` and `⚠ 1 warning · f2 to view`. Ctrl+W cleared a word. Esc Esc left it in place | the lower rule ends the composer. Reading to the first blank row, as on older Codex, would count the rule and footer as a draft |
 | 0.180.0 on Linux, in a PTY of 30 × 100, offline with a dummy key: Left on an empty composer (`← for agents`) opens the Command Center, a list of tasks in the left 36 columns, with the chat and its composer beside it. The keys go to the list: text pasted there with Enter reached no composer, and the Enter gave the chat the focus back. In 60 columns the list has the whole pane and no composer (`a` asks whether to archive the task) | no prompt reads in either, as the mark is not in the first column: messages wait until the list is closed |
 | 0.180.0 on Linux, in PTYs of 30 × 100 and 30 × 60, offline with a stub model server: Enter on another task in the Command Center opens its thread in the same process and terminal, and what is typed goes to it. The title (`tui.terminal_title=["thread-id"]`) names the new thread after `Opening…` and before the thread is drawn, at both widths: the word stands in the list under the task, in a read of its own, some 50 ms before the title. Windows 11's ConPTY passes the three on in that order; an older one, which may put the title last, was not tried. Opening a task writes nothing into its rollout, nor does leaving it: one whose process was killed in a turn keeps its `task_started` without an end, until a prompt there begins a turn of its own. In 100 columns the list stays beside it until Esc, in 60 the thread takes the pane; the composer then stands where the chat's did. `Ctrl+X a` opens the list as Left does. `/new` and `/clear` work in the chat beside the list, and `n` in the list begins a task: each changes the title with no `Opening…`. In a git repository `/new` first asks where the conversation is to run (this worktree or a new one). Hooks go on for every thread, with its own id in `session_id` and `transcript_path`. The state database would not open on a bind mount from Windows, so `CODEX_HOME` was in the container | a thread whose title comes up with `Opening…` in the Command Center, or within 3 s of it, is another session (`pty/screen.rs` `take_modes`): the chat keeps its own thread, nothing is typed, the other's hooks are dropped, until the title names the chat's thread again. Any other change of thread (`/new`, `/clear`, `/resume`, `/fork`, a task begun from the list) takes the chat along |

@@ -80,6 +80,8 @@ enum Input {
 struct PendingKeys {
     data: String,
     undo: bool,
+    /// Sent as the terminal's own, so never one key pressed (`key_event`).
+    reply: bool,
 }
 
 impl Input {

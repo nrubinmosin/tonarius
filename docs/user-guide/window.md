@@ -269,20 +269,27 @@ peek whatever has the keyboard. The peek's top line says which it is now.
 | Alt+1..4 | hold the chat in that pane up over the board (the peek); the same key again puts it back |
 | Ctrl+Shift+W | the next chat waiting for you |
 | Ctrl+Shift+L | the dialog of the [request](#requests-in-the-corner) in the corner, or of one you put aside |
-| Ctrl+Tab | the next board with chats on any target, wrapping from V to I. Chats in folded folders count. If no other board has chats, stay on the current board. Ctrl+Shift+Tab is Claude Code's. |
+| Ctrl+Tab | the next board with chats on any target, wrapping from V to I. Chats in folded folders count. If no other board has chats, stay on the current board. |
+| Ctrl+Shift+Tab | the board with chats before this one, the same way round |
 | Esc | close a menu, a rename, or a peek whose terminal you have not clicked or typed in; otherwise it goes to the CLI |
 | Shift+Esc | close the peek |
 | Ctrl+= or Ctrl++ / Ctrl+- / Ctrl+0 (Cmd on macOS) | window scale a step up / a step down / back to 100% |
+| Alt+F4 / Alt+Space (Windows) | close the window / open its menu, as in any program |
 
 On Windows the digits are the keys of the digit row (or the keypad) whatever your
 keyboard layout prints on them: on a French keyboard, Ctrl+1 is Ctrl with
 the `&` key. A key that means nothing at the moment (Ctrl+3 with two panes,
 Alt+2 with one pane or an empty second pane, Esc with nothing up) goes to
 the CLI as typed. Ctrl+C and Ctrl+V are the terminal's. Neither CLI binds
-Alt+digit, Ctrl+= or Ctrl+0, and the terminal sends nothing for Ctrl+=,
-Ctrl+- or Ctrl+0, so the window takes them wherever the keyboard is.
+Alt+digit or Ctrl+0. The terminal sends nothing for Ctrl+=, Ctrl+- or
+Ctrl+0, so the window takes them wherever the keyboard is, also after the
+Ctrl+X with which Claude Code has chords of its own on Ctrl+= and Ctrl+-.
 Claude Code's undo is Ctrl+_ (Ctrl+Shift+-), which goes to it; Ctrl+- is
-the window's, as it is Windows Terminal's.
+the window's, as it is Windows Terminal's. In Codex Ctrl+Shift+- is the same
+key as Ctrl+/, which opens and closes its side conversation.
+
+With Library, Settings, Accounts or a chat's properties open, Ctrl+Tab and
+Ctrl+Shift+Tab change the board behind, and what you type stays in front.
 
 When Library, Settings, Accounts, a chat's properties or a dialog closes, by
 Esc, its ✕ or a button, the keyboard goes back to the active pane. A dialog

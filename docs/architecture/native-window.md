@@ -438,7 +438,8 @@ on from it. Views observe the models they show:
 | `panels/` `PanelLayer` | the library, settings or accounts window up, over a scrim | `Shell`; each panel what it shows |
 
 Ctrl+Tab checks `WindowState::folders_of_board` in every catalog to find
-the next board with chats. `Workspace` selects that board
+the next board with chats, and Ctrl+Shift+Tab to find the one before
+(`Workspace::next_board`). `Workspace` selects that board
 through the same method as the title bar buttons. With no other board to
 select, the current peek and focus stay in place.
 
@@ -1018,15 +1019,34 @@ title bar's Menu takes Esc first wherever the keyboard is: the root closes it
 as Esc's action (its own, a panel's or a dialog's Close) passes down to what
 has the keyboard (`TonariusWindow::menu_first`), and nothing else closes on that
 press. A click on the title bar takes the keyboard to the window; with a
-panel up, the window's Esc then asks the panel to close, as its own does. Alt+1-4 toggles the peek of the chat seated in
-that pane (`WindowState::toggle_peek`). Ctrl+= and Ctrl++, Ctrl+- and
-Ctrl+0 step the window's scale or put it back (`scale.rs`); the terminal's
-encoder sends nothing for them (a test in `term/keys.rs` holds it), so they
-take nothing from a CLI. Claude Code 2.1.325 binds `ctrl+-` to undo
-besides `ctrl+_`, which a terminal can only deliver as 0x1f: this one sends
-0x1f for Ctrl+_ (Ctrl+Shift+-) only, so undo stays there. Neither Claude
-Code 2.1.325's keybindings nor Codex's TUI keymap (`codex-rs/tui`) bind
-Alt+digit, Ctrl+= or Ctrl+0; Codex's 0x1f is its Ctrl+/.
+panel up, the window's Esc then asks the panel to close, as its own does.
+Alt+1-4 toggles the peek of the chat seated in that pane
+(`WindowState::toggle_peek`). Ctrl+= and Ctrl++, Ctrl+- and Ctrl+0 step the
+window's scale or put it back (`scale.rs`); the terminal's encoder sends
+nothing for them (a test in `term/keys.rs` holds it), so they take nothing
+from a CLI that a terminal could bring it. Claude Code 2.1.358 binds `ctrl+-`
+to undo besides `ctrl+_`, which a terminal can only deliver as 0x1f: this one
+sends 0x1f for Ctrl+_ (Ctrl+Shift+-), Ctrl+/ and Ctrl+7, never for Ctrl+-, so
+undo stays there. It also has the chords `ctrl+x ctrl+=` and `ctrl+x ctrl+-`,
+whose second key is the window's here. Neither its keybindings nor Codex's TUI
+keymap (`codex-rs/tui`) bind Alt+digit or Ctrl+0. Codex's 0x1f is its Ctrl+/,
+on Windows through the key event the core makes of it
+([Input to Codex as key presses](pty-and-launch.md#scrollback-and-terminal-state)).
+
+Ctrl+Tab and Ctrl+Shift+Tab never go on to the terminal: neither CLI binds
+them, and a terminal can send the second only as Shift+Tab, which changes the
+CLI's mode. With a panel up the board behind it changes and the panel keeps the
+keyboard, as it does when a peek opens (`board.rs`, the workspace's observer);
+once it closes, `keyboard_lost` gives it to the active chat.
+
+Alt+F4 and Alt+Space on Windows are Windows' (`keys::is_systems`: Alt without
+Ctrl, Win or Fn). A key the window takes never reaches `DefWindowProc`, which
+makes the close and the window's menu of them, so neither a terminal nor a
+peek's frame takes these two, and nothing goes to the CLI. `system_keys_tests.rs`
+holds it at a real window off every display, by messages to that window alone:
+both keys come to the window's procedure, which one it takes never does, and
+Alt+Space comes back as the menu's command. What Windows makes of Alt+F4, the
+close, it makes only in an active window, so no test sees it.
 
 Ctrl+1-4, Ctrl+Shift+1-4 and Alt+1-4 go by the physical key. gpui on Windows names a key by the character the layout gives it
 (vendor/gpui_platform_windows events.rs `parse_normal_key`, `MapVirtualKeyW`),
@@ -2046,8 +2066,12 @@ Tab and Shift+Tab for the same PTY input path as the other terminal keys.
 
 - Keys (`keys.rs`): xterm's encoding, from its control-sequence reference: the
   modifier parameter on cursor, editing and function keys, SS3 under DECCKM,
-  Ctrl and Alt characters, LNM. Alt with an arrow alone sends Ctrl's
-  sequence (a word left or right; ESC b and ESC f on macOS). Printable keys
+  Ctrl and Alt characters, LNM. Alt with an arrow is `CSI 1;3` and the
+  arrow's letter, as in xterm; on macOS Option+Left and Option+Right are ESC b
+  and ESC f. Shift+Enter is Alt+Enter's ESC CR, the new line of both CLIs'
+  composers, as a terminal without a keyboard protocol has no Shift+Enter of
+  its own. Each key is one write, which the core relies on to tell a key from
+  a part of a sequence. Printable keys
   are left to gpui's input handler, so they arrive as text (IME commits, dead
   keys, AltGr). A key the platform wants as text is left to it before any
   named key is looked at: AltGr comes as Ctrl+Alt, and AltGr+Space would be
@@ -2063,6 +2087,9 @@ Tab and Shift+Tab for the same PTY input path as the other terminal keys.
   Ctrl+Shift+C and Ctrl+Insert copy; Ctrl+V, Ctrl+Shift+V and Shift+Insert
   paste; on macOS Cmd+C and Cmd+V as well. Shift+PageUp and Shift+PageDown
   page the scrollback.
+- Text typed, composed or committed goes without control characters
+  (`keys::text`): those are keys, which the core knows by their bytes. A tab
+  or a line break within it is a space.
 - The IME through gpui's input handler, registered in paint: the composition
   is drawn underlined at the cursor and sent when committed; the candidate
   window goes to the cursor's cell, moved by the composition's width before

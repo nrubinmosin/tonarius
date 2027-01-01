@@ -68,6 +68,8 @@ pub mod workspace;
 mod board_tests;
 #[cfg(test)]
 mod fit_tests;
+#[cfg(all(test, windows))]
+mod system_keys_tests;
 #[cfg(test)]
 mod tests;
 

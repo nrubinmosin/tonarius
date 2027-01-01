@@ -1716,7 +1716,13 @@ fn keys_with_modifiers_and_cursor_modes(cx: &mut TestAppContext) {
     assert_eq!(p.take(), "\x1b[A\r\t\x1b[Z\x7f\x1b\x1b[15~\x1b[1;5D\x1bb");
     // Alt+Left: a word left.
     p.cx.simulate_keystrokes("alt-left");
-    assert_eq!(p.take(), if cfg!(target_os = "macos") { "\x1bb" } else { "\x1b[1;5D" });
+    assert_eq!(p.take(), if cfg!(target_os = "macos") { "\x1bb" } else { "\x1b[1;3D" });
+    // Shift+Enter: a new line in both CLIs.
+    p.cx.simulate_keystrokes("shift-enter");
+    assert_eq!(p.take(), "\x1b\r");
+    // Windows' own keys there (system_keys_tests.rs has what it does on them).
+    p.cx.simulate_keystrokes("alt-f4 alt-space");
+    assert_eq!(p.take(), if cfg!(windows) { "" } else { "\x1b[1;3S\x1b " });
 
     // DECCKM on: cursor keys switch to SS3, modified ones stay CSI.
     p.output(b"\x1b[?1h");
@@ -2270,6 +2276,36 @@ fn ime_composition_is_marked_then_committed(cx: &mut TestAppContext) {
         ime.unmark_text(window, cx);
     });
     assert_eq!(p.take(), "日本語a😀b"); // lang-check: allow
+}
+
+/// The core takes a write that is one key's bytes for the key (pty/screen.rs
+/// `key_event`): text composed or committed is never one, nor holds one.
+#[gpui::test]
+fn composed_text_brings_no_control_character_to_the_session(cx: &mut TestAppContext) {
+    let mut p = open(cx);
+    let view = p.view.clone();
+    let texts = [
+        ("\x1b", ""),
+        ("\n", ""),
+        ("\x1f\0\x7f\u{9b}", ""),
+        ("a\x1b[Ab\r\n", "a[Ab"),
+        ("a\r\nb\tc \n d\n", "a b c  d"),
+        ("\x1b日本", "日本"), // lang-check: allow
+    ];
+    for (text, sent) in texts {
+        for composed in [false, true] {
+            p.cx.update(|window, cx| {
+                let mut ime = ElementInputHandler::new(Bounds::default(), view.clone());
+                if composed {
+                    ime.replace_and_mark_text_in_range(None, text, None, window, cx);
+                    ime.unmark_text(window, cx);
+                } else {
+                    ime.replace_text_in_range(None, text, window, cx);
+                }
+            });
+            assert_eq!(p.take(), sent, "{text:?}, composed {composed}");
+        }
+    }
 }
 
 #[gpui::test]

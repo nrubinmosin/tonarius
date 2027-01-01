@@ -184,9 +184,12 @@ impl Board {
                 cx.notify();
                 return;
             }
-            if opened {
+            // A panel up keeps the keyboard, whatever changes behind it; as it
+            // closes, the active chat has it (root.rs `keyboard_lost`).
+            let panel = crate::panels::any_up(cx);
+            if opened && !panel {
                 window.focus(&this.peek_focus, cx);
-            } else if let Some(id) = request.filter(|id| state.home_chat() == Some(id)) {
+            } else if let Some(id) = request.filter(|id| !panel && state.home_chat() == Some(id)) {
                 this.focus_chat(&id, window, cx);
             }
             this.keep_keyboard(&dropped, window, cx);
@@ -837,7 +840,7 @@ impl Board {
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 // Only what reaches the frame itself: a key its terminal
                 // left alone bubbles here too. Esc is root.rs's.
-                if !this.peek_focus.is_focused(window) || ev.keystroke.key == "escape" {
+                if !this.peek_focus.is_focused(window) || ev.keystroke.key == "escape" || crate::keys::is_systems(&ev.keystroke) {
                     return;
                 }
                 if let Some(term) = this.terms.get(&typed_to).cloned() {

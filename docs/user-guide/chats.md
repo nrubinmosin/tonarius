@@ -518,8 +518,13 @@ What does not come along:
 ## Terminal input and clipboard
 
 [The terminal](window.md#the-terminal) covers selection, copy, paste and
-scrollback. Alt+Left and Alt+Right move a word where the CLI supports that
-movement. In a Docker chat, Tonarius copies pictures and files into the
+scrollback. **Shift+Enter** and **Alt+Enter** start a new line in the prompt
+of both CLIs; in nano or vim in the terminal they are Enter, unless the CLI
+asks you something meanwhile. Alt with an arrow
+key goes to the CLI as it is (on macOS, Option+Left and Option+Right go as the
+word keys). In both, Alt+Left and Alt+Right move a word. In Codex, with
+nothing typed, they switch between its agents, and Alt+Up takes a queued
+message back to edit it. In a Docker chat, Tonarius copies pictures and files into the
 environment and pastes absolute paths such as
 `/home/agent/pasted/2ad319/Meeting-Notes.txt`. Spaces and shell-special
 characters become hyphens, and duplicate names get a number. Ordinary
