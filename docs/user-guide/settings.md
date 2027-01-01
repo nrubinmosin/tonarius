@@ -383,8 +383,9 @@ and add the listed folders.
 For a file the dialog shows its containing folder before you approve.
 Read-write binds require a one-time approval each time.
 
-Drive roots, your Windows profile, Tonarius's data directory, and known CLI
-account folders, including the test build's accounts, are always refused.
+Drive roots, your Windows profile, Tonarius's data directory, known CLI
+account folders, including the test build's accounts, and the Library's folder
+are always refused, wherever you keep the last two.
 A mount also fails if it would expose any of those locations or if Tonarius
 cannot verify the source. Docker's error then says that Tonarius refused the path
 without asking you, but not which of these reasons it was, since a program in

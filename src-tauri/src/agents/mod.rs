@@ -42,11 +42,18 @@ mod question;
 mod read;
 mod registry;
 
-#[cfg(windows)]
-pub(crate) fn known_account_paths() -> Vec<std::path::PathBuf> {
+fn known_account_paths() -> Vec<std::path::PathBuf> {
     let registry = registry::reg().lock().unwrap_or_else(|e| e.into_inner());
     registry.known.values().filter(|known| !known.account_path.is_empty()).map(|known| known.account_path.as_str().into()).collect()
 }
+
+/// The account folder of every session known here, wherever Settings keeps the
+/// accounts by now. Takes the sessions' locks, one after the other.
+pub(crate) fn account_paths_of_sessions() -> Vec<std::path::PathBuf> {
+    let of_helpers = crate::background::known_account_paths().into_iter().chain(known_account_paths());
+    crate::pty::manager().known_account_paths().into_iter().chain(of_helpers).collect()
+}
+
 mod said;
 pub(crate) mod spawn;
 mod stretch;
@@ -57,7 +64,7 @@ pub(crate) mod test_support;
 pub(crate) use test_support::sweep_includes;
 mod wait;
 
-pub(crate) use admission::{command_prefix, command_reach_now};
+pub(crate) use admission::{command_prefix, command_reach_now, refuse_tonarius};
 #[cfg(test)]
 pub use answer::answer;
 pub(crate) use answer::QUOTING;
@@ -75,7 +82,7 @@ pub use held::held_count;
 /// shell is, for the MCP edge's tests.
 #[cfg(test)]
 pub(crate) fn caller_worktree_for_test(caller: &str) -> Option<String> {
-    spawn::folder::caller_worktree(caller)
+    spawn::folder::caller_worktree(caller).unwrap()
 }
 pub(crate) use keep::hold as hold_notes;
 pub use list::{account_get, account_list, session_get, session_list, SessionQuery};

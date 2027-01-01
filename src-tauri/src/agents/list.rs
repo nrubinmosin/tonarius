@@ -692,12 +692,13 @@ pub fn account_list(provider: Option<&str>) -> Result<Vec<AccountSummary>, Strin
 /// `tonarius_account_get`: one account with what a helper gets on it in `folder`
 /// (default: the caller's), its usage and the models it may ask for. The
 /// folder, named or the caller's own, is refused where a spawn would refuse
-/// it, in or above Tonarius's own, before any account or settings file is read.
+/// it (admission.rs `refuse_tonarius`), before any account or settings file of a
+/// CLI is read.
 pub fn account_get(caller: &str, name: &str, provider: Option<&str>, folder: Option<AbsPath>) -> Result<AccountRow, String> {
     let folder = match folder {
         Some(f) => String::from(f),
         // Where a spawn's "mine" would run.
-        None => match crate::agents::spawn::folder::caller_worktree(caller) {
+        None => match crate::agents::spawn::folder::caller_worktree(caller)? {
             Some(worktree) => worktree,
             None => reg().lock().unwrap_or_else(|e| e.into_inner()).known.get(caller).map(|k| k.folder.clone()).unwrap_or_default(),
         },
@@ -816,7 +817,8 @@ mod tests {
         let model = || account_get(caller, "one", None, None).unwrap().defaults["model"].clone();
         assert_eq!(model(), "opus");
         crate::background::take_up_for_test(caller, &worktree.to_string_lossy(), 1, &[], None);
-        assert_eq!(crate::agents::spawn::folder::caller_worktree(caller).as_deref(), worktree.to_str());
+        let found = crate::agents::spawn::folder::caller_worktree(caller).unwrap().unwrap();
+        assert!(crate::checkout::same_place(&found, worktree.to_str().unwrap()), "{found}");
         assert_eq!(model(), "sonnet");
         crate::background::remove(caller);
         crate::agents::teardown::forget(caller);

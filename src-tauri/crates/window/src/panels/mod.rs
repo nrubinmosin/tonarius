@@ -436,7 +436,7 @@ pub fn refusal(why: &str) -> bool {
     // The core's: `environments/update.rs` (`BUSY`, `UNNAMED`, `MOMENTARY`, which
     // a test of its `environments/control.rs` holds these to), `environments/host_read.rs`
     // (the folders it will not give a guest), `pty/control.rs` (`UNCONFIRMED`).
-    const REFUSALS: [&str; 10] = [
+    const REFUSALS: [&str; 11] = [
         "This environment is in use. An open chat counts, even an idle one: end it with /exit. Let sign-ins, helpers, and removals \
          finish. If Tonarius cannot open its chats, stop its container in Docker Desktop instead.",
         "This environment is in use. Try again in a moment. If it still is, a program left running in it, such as an ssh-agent, may hold \
@@ -448,6 +448,7 @@ pub fn refusal(why: &str) -> bool {
         "Tonarius protects its data folder because it holds private settings and session data.",
         "Tonarius protects CLI account folders because they can contain sign-in credentials.",
         "Tonarius protects the test build's account folders because they can contain sign-in credentials.",
+        "Tonarius protects the Library folder because sessions in every project follow what it holds.",
         "Tonarius refuses a whole Windows drive because it can contain private files and credentials.",
         "a session runs that the update's confirmation did not count among those it stops, so none is stopped: look again before installing",
     ];

@@ -361,6 +361,11 @@ impl Dirs {
     }
 }
 
+/// The Library's folder as `settings` have it, there or not.
+pub(crate) fn root_by(settings: &crate::settings::Settings) -> PathBuf {
+    Dirs::for_source(settings.library.source.as_deref()).root
+}
+
 fn missing_folder(path: &Path) -> String {
     format!("The library folder {} is not there. Nothing is laid out until it is.", path.display())
 }

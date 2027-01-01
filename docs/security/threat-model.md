@@ -140,8 +140,9 @@ The code meets this contract within the limits in section 6.
   CLI's Auto where they say nothing. It runs unrestricted, or in settings Tonarius
   cannot read, only if its parent runs unrestricted or the operator allows
   that spawn (`agents/authority.rs`). No helper is rooted in, inside or above Tonarius's
-  data folder (`agents/admission.rs` `reaches_tonarius`), whatever its mode: that
-  is Tonarius's own files.
+  data folder or the accounts folder, or in or inside the Library's folder
+  (`agents/admission.rs` `refuse_tonarius`), whatever its mode: those are
+  Tonarius's own files, the sign-ins, and the texts every session gets.
 - Every helper runs in the background, in the core. A chat the window runs is
   the person's own and never anyone's descendant (`ensure_*_session` registers
   it with no parent), so no agent interrupts, stops, deletes or approves for

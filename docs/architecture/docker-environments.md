@@ -948,7 +948,7 @@ PC's. To Downloads:
    SHA-256.
 2. The window checks who asks and when, and looks at Downloads
    (`native/file_copy.rs` `look`). The core of This PC says whether the folder is one
-   of Tonarius's or an account's (`Operation::JudgeDownloads`). Then the request waits
+   of Tonarius's, an account's or the Library's (`Operation::JudgeDownloads`). Then the request waits
    for the person ([One file](native-window.md#dialogs)).
 3. After the yes the window says `allowed`, and only then begins the file in
    Downloads. It asks for the pieces of 512 KiB by number, one at a time, 20 s for

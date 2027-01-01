@@ -6,7 +6,7 @@
 //! only where a session's folder is: a session in such a worktree belongs to
 //! the project it was made from.
 
-use crate::paths::{path_key as norm, KEY_SEP};
+use crate::paths::path_key as norm;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -367,27 +367,6 @@ pub fn worktree_arg(name: Option<&str>) -> String {
     }
 }
 
-fn claude_worktrees(folder: &str) -> PathBuf {
-    Path::new(folder).join(".claude").join("worktrees")
-}
-
-/// Whether the path has a `.` or `..` in it: the text it reads as is not
-/// where it leads.
-fn has_dot_parts(path: &str) -> bool {
-    path.split(['\\', '/']).any(|c| c == "." || c == "..")
-}
-
-fn under_claude_worktrees(folder: &str, candidate: &str) -> bool {
-    if has_dot_parts(candidate) {
-        return false;
-    }
-    let (c, base) = (norm(candidate), norm(&claude_worktrees(folder).to_string_lossy()));
-    // One folder past a separator, as Claude Code names them:
-    // `.claude\worktrees-old\x` is no worktree of the folder, and
-    // `.claude\worktrees\x\src` only a part of one.
-    c.strip_prefix(&base).and_then(|rest| rest.strip_prefix(KEY_SEP)).is_some_and(|name| !name.is_empty() && !name.contains(KEY_SEP))
-}
-
 /// Shaped like a worktree Codex made: `…\worktrees\<4 hex>\<repo>`.
 pub fn codex_shaped(path: &str) -> bool {
     let p = Path::new(path.trim_end_matches(['\\', '/']));
@@ -398,29 +377,6 @@ pub fn codex_shaped(path: &str) -> bool {
         && name(bucket).is_some_and(|b| b.len() == 4 && b.chars().all(|c| c.is_ascii_hexdigit()))
         && name(root).is_some_and(|r| r.eq_ignore_ascii_case("worktrees"))
 }
-
-/// `codex_shaped`, and in the `worktrees` folder of a Codex account Tonarius runs
-/// sessions on (`<accounts root>/openai/<account>`, its `CODEX_HOME`), which
-/// is where Codex puts what `--worktree` makes (seen on 0.167.0 and 0.169.0:
-/// `$CODEX_HOME/worktrees/<4 hex>/<repo>`, detached). That shape anywhere
-/// else is a folder nobody can show Codex made.
-fn codex_made(path: &str) -> bool {
-    !has_dot_parts(path)
-        && codex_shaped(path)
-        && Path::new(path.trim_end_matches(['\\', '/'])).ancestors().nth(4).is_some_and(|accounts| {
-            let accounts = accounts.to_string_lossy();
-            #[cfg(test)]
-            if TEST_CODEX_ACCOUNTS.lock().unwrap().iter().any(|a| same_place(a, &accounts)) {
-                return true;
-            }
-            crate::accounts::provider_root(crate::provider::Provider::Codex)
-                .is_ok_and(|root| same_place(&root.to_string_lossy(), &accounts))
-        })
-}
-
-/// Folders the tests' fake Codex accounts are in, taken as the accounts root's.
-#[cfg(test)]
-static TEST_CODEX_ACCOUNTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// <repo>/.git/worktrees/<id> → <repo>/.git. A submodule points at .git/modules.
 fn worktree_common_dir(gitdir: &Path) -> Option<&Path> {
@@ -493,7 +449,7 @@ fn pane_linked_repo(
     };
     let checked = |p: PathBuf| {
         if resolve_aliases {
-            placement_path(&std::fs::canonicalize(p).ok()?)
+            placement_path(&followed(&p).ok()?)
         } else {
             Some(p)
         }
@@ -529,15 +485,17 @@ pub(crate) fn pane_path(folder: &Path) -> Option<PathBuf> {
     }
     let folder = registration_absolute(folder)?;
     #[cfg(unix)]
-    if folder
-        .components()
-        .nth(1)
-        .and_then(|part| part.as_os_str().to_str())
-        .is_some_and(|name| name.eq_ignore_ascii_case("net") || name.eq_ignore_ascii_case("Network"))
-    {
+    if automounted(&folder) {
         return None;
     }
     Some(folder)
+}
+
+/// Whether looking at the path may have the system connect to the host it names.
+#[cfg(unix)]
+fn automounted(path: &Path) -> bool {
+    let top = path.components().nth(1).and_then(|part| part.as_os_str().to_str());
+    top.is_some_and(|name| name.eq_ignore_ascii_case("net") || name.eq_ignore_ascii_case("Network"))
 }
 
 /// Walk from the local root using held directories. A link, network volume
@@ -725,6 +683,11 @@ fn local_drive(kind: u32) -> bool {
     matches!(kind, 2 | 3 | 5 | 6)
 }
 
+/// Whether `path` is a folder with no link on its way.
+pub(crate) fn plain_folder(path: &Path) -> bool {
+    check_registration_dirs(path).is_ok()
+}
+
 fn check_registration_dirs(path: &Path) -> io::Result<()> {
     let ancestors: Vec<_> = path.ancestors().collect();
     for dir in ancestors.into_iter().rev() {
@@ -791,21 +754,6 @@ fn bounded_bytes(file: std::fs::File, max: u64) -> io::Result<Vec<u8>> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(bytes)
-}
-
-/// True when `candidate` is a worktree a CLI made for this folder: under its
-/// `.claude/worktrees`, or one Codex made (`codex_made`) whose checkout points
-/// back at it.
-pub fn is_worktree_of(folder: &str, candidate: &str) -> bool {
-    under_claude_worktrees(folder, candidate)
-        || Path::new(candidate)
-            .ancestors()
-            .nth(3)
-            .and_then(Path::to_str)
-            .is_some_and(|project| under_claude_worktrees(project, candidate) && same_plain_place(Path::new(project), Path::new(folder)))
-        || (!has_dot_parts(candidate)
-            && codex_made(candidate)
-            && registered_repo_of_linked(candidate).is_some_and(|r| same_plain_place(Path::new(&r), Path::new(folder))))
 }
 
 /// The project folder a CLI-made worktree belongs to, given that worktree or a
@@ -916,7 +864,11 @@ pub fn same_place(a: &str, b: &str) -> bool {
 /// `same_place` for a decision that needs them to be one: a folder that cannot be
 /// read is no other's, however alike the two are spelled.
 pub(crate) fn same_place_read(a: &str, b: &str) -> bool {
-    directory_stamp(Path::new(a)).zip(directory_stamp(Path::new(b))).is_some_and(|(a, b)| same_stamp(a, b))
+    one_folder(Path::new(a), Path::new(b))
+}
+
+fn one_folder(a: &Path, b: &Path) -> bool {
+    directory_stamp(a).zip(directory_stamp(b)).is_some_and(|(a, b)| same_stamp(a, b))
 }
 
 fn same_stamp((a, id_a): (String, Option<String>), (b, id_b): (String, Option<String>)) -> bool {
@@ -1053,6 +1005,277 @@ pub(crate) fn project_work_folder(path: &Path) -> PathBuf {
     linked().unwrap_or_else(|| path.to_owned())
 }
 
+/// A folder with a `.git`, and the repository Git would write into from it, in
+/// any layout: the repository's own folder, and a linked worktree of it, of a
+/// bare one, of a submodule or of one with its Git folder elsewhere
+/// (`--separate-git-dir`). Told from the files Git goes by, never by running Git.
+pub(crate) struct Checkout {
+    pub root: PathBuf,
+    /// The folder `.git` is or names. None where it says nothing Git would take.
+    pub git: Option<PathBuf>,
+    /// The repository: what that folder's `commondir` names, else that folder.
+    pub common: Option<PathBuf>,
+    pub proof: Proof,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Proof {
+    /// Its `.git` is a plain folder, the repository itself.
+    Own,
+    /// A linked worktree, and the repository has it on record: its
+    /// `worktrees/<id>` names the worktree back.
+    Holds,
+    /// Anything else: it may still write into `git` and `common`.
+    Broken,
+    /// Part of it is not on a disk of this computer, or is named by a path of another
+    /// system (`onward`). Nothing was looked at there, and the path that led there,
+    /// `git` or `common`, is as it is written.
+    Away,
+    /// Its `.git` or the `commondir` says something, and not in a way that can be
+    /// read as Git would read it: where it writes is not known.
+    Unread,
+}
+
+impl Checkout {
+    /// Whether both are of one repository. None where that cannot be told.
+    pub fn same_repository(&self, other: &Checkout) -> Option<bool> {
+        // Before either is looked at.
+        if self.proof == Proof::Away || other.proof == Proof::Away {
+            return None;
+        }
+        let (mine, theirs) = (self.common.as_deref()?, other.common.as_deref()?);
+        // A worktree whose record is gone names a folder in the repository still.
+        let in_it = || self.proof == Proof::Broken && mine.ancestors().any(|dir| one_folder(dir, theirs));
+        Some(one_folder(mine, theirs) || in_it())
+    }
+}
+
+/// The checkouts `path`, a resolved one, lies in, the nearest first.
+pub(crate) fn checkouts(path: &Path) -> impl Iterator<Item = Checkout> {
+    let path = usual(path);
+    let roots: Vec<_> = path.ancestors().map(Path::to_owned).collect();
+    roots.into_iter().filter_map(|root| checkout_at(&root))
+}
+
+pub(crate) fn checkout_at(root: &Path) -> Option<Checkout> {
+    let dot_git = root.join(".git");
+    std::fs::symlink_metadata(&dot_git).ok()?;
+    let plain = std::fs::read_link(&dot_git).is_err();
+    let found = |git, common, proof| Some(Checkout { root: root.to_owned(), git, common, proof });
+    let marker = match if plain { Ok(dot_git.clone()) } else { followed(&dot_git) } {
+        Ok(marker) => marker,
+        Err(away) => return found(Some(away), None, Proof::Away),
+    };
+    let folder = marker.is_dir();
+    let git = if folder {
+        marker
+    } else {
+        let named = match named_in(&marker, "gitdir: ") {
+            Ok(Some(named)) => named,
+            Ok(None) => return found(None, None, Proof::Broken),
+            Err(_) => return found(None, None, Proof::Unread),
+        };
+        match onward(root, &named) {
+            Ok(git) => git,
+            Err(away) => return found(Some(away), None, Proof::Away),
+        }
+    };
+    if std::fs::symlink_metadata(git.join("commondir")).is_err() {
+        let proof = if folder && plain { Proof::Own } else { Proof::Broken };
+        return found(Some(git.clone()), Some(git), proof);
+    }
+    let common = match led_to(&git, "commondir") {
+        Ok(Some(common)) => common,
+        Ok(None) => return found(Some(git), None, Proof::Broken),
+        Err((common, proof)) => return found(Some(git), common, proof),
+    };
+    let proof = match led_to(&git, "gitdir") {
+        // It says nothing of where the worktree writes.
+        Err((_, Proof::Unread)) => Proof::Broken,
+        Err((_, away)) => away,
+        Ok(back) => {
+            let back = back.filter(|back| back.file_name().is_some_and(|name| name == ".git"));
+            let on_record = git.parent().filter(|dir| dir.file_name().is_some_and(|name| name == "worktrees")).and_then(Path::parent);
+            let both = on_record.is_some_and(|repo| one_folder(repo, &common))
+                && back.as_deref().and_then(Path::parent).is_some_and(|checkout| one_folder(checkout, root));
+            if both && plain && !folder {
+                Proof::Holds
+            } else {
+                Proof::Broken
+            }
+        }
+    };
+    found(Some(git), Some(common), proof)
+}
+
+/// Where the path in the file `name` of the Git folder `git` leads. None where the
+/// file holds none; the error is `Proof::Away` with the path as `followed` gives it, or
+/// `Proof::Unread`.
+fn led_to(git: &Path, name: &str) -> Result<Option<PathBuf>, (Option<PathBuf>, Proof)> {
+    let away = |path| (Some(path), Proof::Away);
+    let file = followed(&git.join(name)).map_err(away)?;
+    let named = named_in(&file, "").map_err(|_| (None, Proof::Unread))?;
+    named.map(|named| onward(git, &named).map_err(away)).transpose()
+}
+
+/// Where the path `named` of a Git file leads from `base`, as `followed` gives it. On
+/// Windows one with a root and no drive is WSL's or a container's (`/mnt/d/p`, `/app`),
+/// or on whatever drive Git runs: nothing is looked at, and the error is that path.
+fn onward(base: &Path, named: &Path) -> Result<PathBuf, PathBuf> {
+    if cfg!(windows) && named.has_root() && !has_prefix(named) {
+        return Err(usual(named).components().filter(|part| !matches!(part, std::path::Component::Prefix(_))).collect());
+    }
+    followed(&base.join(named))
+}
+
+/// Whether the path names a drive or a share.
+fn has_prefix(path: &Path) -> bool {
+    matches!(path.components().next(), Some(std::path::Component::Prefix(_)))
+}
+
+/// The path `file` holds after `prefix`, as Git reads one: to the first NUL,
+/// its line ends dropped. None where Git would find none in it. An error where it may
+/// find one that is not known here: the file does not read, is over 1 MiB (more than
+/// Git takes of a `.git`, but not of a `commondir`), or on Windows is not UTF-8 or
+/// leaves the folder on the drive to the process that reads it (`D:x`).
+fn named_in(file: &Path, prefix: &str) -> io::Result<Option<PathBuf>> {
+    match std::fs::symlink_metadata(file) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    #[cfg(unix)]
+    let file = crate::boundary::open_no_follow(file)?;
+    #[cfg(not(unix))]
+    let file = std::fs::File::open(file)?;
+    let bytes = bounded_bytes(file, 1 << 20)?;
+    let path = bytes.strip_prefix(prefix.as_bytes()).and_then(|rest| rest.split(|&b| b == 0).next()).unwrap_or_default();
+    let Some(end) = path.iter().rposition(|b| !matches!(b, b'\n' | b'\r')) else { return Ok(None) };
+    #[cfg(unix)]
+    let path = Path::new(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&path[..=end]));
+    #[cfg(not(unix))]
+    let path = Path::new(std::str::from_utf8(&path[..=end]).map_err(|_| io::ErrorKind::InvalidData)?);
+    if has_prefix(path) && !path.has_root() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(Some(path.to_owned()))
+}
+
+/// Where `path`, an absolute one, really leads, resolved as far as it exists.
+/// Links are followed one at a time, and where the path or a link leads off the
+/// disks of this computer, nothing there is looked at: the error is the path it
+/// came to, as it is written. Opening one on a share would have Tonarius connect
+/// to a host that whoever wrote the link chose.
+pub(crate) fn followed(path: &Path) -> Result<PathBuf, PathBuf> {
+    let mut path = usual(path);
+    'path: for _ in 0..40 {
+        if !on_a_disk_here(&path) {
+            return Err(path);
+        }
+        let mut at = PathBuf::new();
+        let mut parts = path.components();
+        while let Some(part) = parts.next() {
+            use std::path::Component;
+            match part {
+                Component::CurDir => continue,
+                Component::ParentDir => {
+                    at.pop();
+                    continue;
+                }
+                part => at.push(part),
+            }
+            if !matches!(part, Component::Normal(_)) {
+                continue;
+            }
+            match std::fs::symlink_metadata(&at) {
+                Ok(meta) if crate::boundary::is_link(&meta) => {}
+                Ok(_) => continue,
+                Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => continue,
+                Err(_) => {
+                    at.extend(parts);
+                    return Err(at);
+                }
+            }
+            // A file a cloud keeps, or a volume mounted at a folder, is where it is.
+            let Some(target) = std::fs::read_link(&at).ok().filter(|target| !names_a_volume(target)) else { continue };
+            let rest = parts.as_path().to_owned();
+            at.pop();
+            path = usual(&at.join(usual_link(&target)));
+            path.extend(rest.components());
+            continue 'path;
+        }
+        // No link is left in it. A letter `subst` made is still written out.
+        return Ok(usual(&crate::library::resolved(&at)));
+    }
+    Err(path)
+}
+
+/// `path` as most name it: on Windows its separators one kind, `.` and `..`
+/// taken out by the text as Windows does, and no verbatim or device prefix where it
+/// names a drive or a share all the same.
+fn usual(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let path = usual_link(path);
+        // Text alone; a verbatim path that is left stays as it is.
+        std::path::absolute(&path).unwrap_or(path)
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_owned()
+    }
+}
+
+/// `usual`, for what may be relative.
+fn usual_link(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(text) = path.to_str() {
+        let text = text.replace('/', r"\");
+        let bare = [r"\\?\", r"\\.\", r"\??\"].iter().find_map(|prefix| text.strip_prefix(prefix));
+        return match bare {
+            Some(rest) if rest.get(..4).is_some_and(|unc| unc.eq_ignore_ascii_case(r"UNC\")) => format!(r"\\{}", &rest[4..]).into(),
+            Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.into(),
+            _ => text.into(),
+        };
+    }
+    path.to_owned()
+}
+
+/// `\\?\Volume{…}\…`, which names a disk of this computer.
+fn names_a_volume(path: &Path) -> bool {
+    cfg!(windows) && path.to_str().and_then(|text| text.get(..11)).is_some_and(|start| start.eq_ignore_ascii_case(r"\\?\Volume{"))
+}
+
+/// Whether a path, as `usual` has it, starts on a disk of this computer, by its text and
+/// what its drive is. Nothing on it is looked at.
+fn on_a_disk_here(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use std::path::{Component, Prefix};
+        use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+        let Some(Component::Prefix(prefix)) = path.components().next() else { return false };
+        if !path.has_root() || !(matches!(prefix.kind(), Prefix::Disk(_)) || names_a_volume(path)) {
+            return false;
+        }
+        let Some(root) = path.ancestors().last() else { return false };
+        let root: Vec<_> = root.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: a NUL-terminated drive root.
+        local_drive(unsafe { GetDriveTypeW(windows::core::PCWSTR(root.as_ptr())) })
+    }
+    #[cfg(not(windows))]
+    {
+        path.is_absolute() && !automounted(path)
+    }
+}
+
+/// Whether `path`, as `followed` gives it back, is written in a way that cannot be
+/// compared with another: a device's name, which may lead anywhere.
+pub(crate) fn names_a_device(path: &Path) -> bool {
+    cfg!(windows) && path.to_str().is_some_and(|text| [r"\\?\", r"\\.\", r"\??\"].iter().any(|device| text.starts_with(device)))
+}
+
 fn placement_path(path: &Path) -> Option<PathBuf> {
     // Canonicalization on Windows supplies a verbatim spelling. Only a
     // verified drive prefix may return to the ordinary local path form.
@@ -1136,10 +1359,67 @@ pub(crate) fn short_spelling(path: &Path) -> PathBuf {
 pub(crate) fn short_alias(path: &Path) -> Option<PathBuf> {
     let short = short_spelling(path);
     if short.file_name() == path.file_name() {
-        eprintln!("skipped the 8.3 alias check: the volume assigned no short name to {}", path.display());
+        // Past the capture of a test's output, which shows a passing test's to nobody.
+        let said = format!("NOT CHECKED by short name: the volume gave none to {}\n", path.display());
+        let _ = io::Write::write_all(&mut io::stderr(), said.as_bytes());
         return None;
     }
     Some(short)
+}
+
+/// Registers `worktree` as `id` with the repository at `repo`, both made here if
+/// they are not there, as `git worktree add` does.
+#[cfg(test)]
+pub(crate) fn register_linked(repo: &Path, worktree: &Path, id: &str) {
+    let gitdir = repo.join(".git").join("worktrees").join(id);
+    std::fs::create_dir_all(&gitdir).unwrap();
+    std::fs::create_dir_all(worktree).unwrap();
+    std::fs::write(worktree.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+    std::fs::write(gitdir.join("gitdir"), format!("{}\n", worktree.join(".git").display())).unwrap();
+    std::fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+}
+
+/// Runs Git in `at` with no config but the repository's.
+#[cfg(test)]
+pub(crate) fn run_git(at: &Path, args: &[impl AsRef<OsStr>]) {
+    let mut c = git().unwrap();
+    c.env("HOME", at).env("XDG_CONFIG_HOME", at).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_ALLOW_PROTOCOL", "file");
+    let out = c.arg("-C").arg(at).args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// Has Git itself make the repository at `main` and a worktree of it, detached, at `tree`.
+/// Its store is at `store`: the Git folder of `main` (`--separate-git-dir`, which
+/// is also how a submodule has it, below its superproject's `.git/modules`), or a
+/// bare clone the worktree is of. False where there is no Git.
+#[cfg(test)]
+pub(crate) fn git_worktree(main: &Path, store: Option<(&Path, bool)>, tree: &Path) -> bool {
+    if git_executable().is_none() {
+        assert!(std::env::var_os("CI").is_none(), "CI requires Git on the absolute PATH");
+        let _ = io::Write::write_all(&mut io::stderr(), b"NOT CHECKED: no Git on the absolute PATH\n");
+        return false;
+    }
+    std::fs::create_dir_all(main).unwrap();
+    std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
+    let words = |args: &'static [&'static str]| args.iter().map(OsStr::new).collect::<Vec<_>>();
+    let mut init = words(&["init", "-q"]);
+    if let Some((store, _)) = store {
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    }
+    if let Some((store, false)) = store {
+        init.extend([OsStr::new("--separate-git-dir"), store.as_os_str()]);
+    }
+    run_git(main, &init);
+    run_git(main, &["commit", "-q", "--allow-empty", "-m", "i"]);
+    let mut from = main;
+    if let Some((store, true)) = store {
+        run_git(main, &[OsStr::new("clone"), OsStr::new("-q"), OsStr::new("--bare"), main.as_os_str(), store.as_os_str()]);
+        from = store;
+    }
+    let mut add = words(&["worktree", "add", "-q", "--detach"]);
+    add.push(tree.as_os_str());
+    run_git(from, &add);
+    true
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -1150,7 +1430,8 @@ pub(crate) fn link_dir(link: &Path, target: &Path) {
     {
         use std::os::windows::process::CommandExt;
         // mklink treats a forward slash in an unquoted path as a switch.
-        let made = Command::new("cmd").args(["/C", "mklink", "/J"]).args([link, target]).creation_flags(0x0800_0000).output().unwrap();
+        let paths = [link, target].map(|path| path.to_str().unwrap().replace('/', r"\"));
+        let made = Command::new("cmd").args(["/C", "mklink", "/J"]).args(paths).creation_flags(0x0800_0000).output().unwrap();
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     }
 }
@@ -1289,8 +1570,7 @@ mod tests {
     }
 
     /// A repository with one linked worktree where Codex puts them, under a
-    /// fake account (`<root>/account`, `root` taken for the accounts root's
-    /// Codex folder): (root, repo, worktree), spelled short where the volume
+    /// fake account (`<root>/account`): (root, repo, worktree), spelled short where the volume
     /// has short names. None where there is no git.
     fn codex_layout(tag: &str) -> Option<(PathBuf, String, String)> {
         test_git()?;
@@ -1298,7 +1578,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let root = short_spelling(&root);
-        TEST_CODEX_ACCOUNTS.lock().unwrap().push(root.to_string_lossy().into_owned());
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let repo_s = repo.to_string_lossy().into_owned();
@@ -1342,9 +1621,8 @@ mod tests {
         for found in [registered_repo_of_linked(wt), project_of(wt)] {
             assert!(same_place(&found.expect("the short checkout is registered"), repo));
         }
-        assert!(is_worktree_of(repo, long_wt.to_str().unwrap()));
-        let claude = long_repo.join(".claude/worktrees/topic");
-        assert!(is_worktree_of(repo, claude.to_str().unwrap()));
+        let (tree, home) = (checkout_at(&long_wt).unwrap(), checkout_at(&short_repo).unwrap());
+        assert_eq!((tree.proof, home.proof, tree.same_repository(&home)), (Proof::Holds, Proof::Own, Some(true)));
         assert!(rollout_matches_project(wt, repo, std::iter::empty()));
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -1555,8 +1833,6 @@ mod tests {
         assert_eq!(project_of(gone.to_str().unwrap()), None);
         let Some((root, repo, wt)) = codex_layout("project") else { return };
         assert_eq!(project_of(&wt).map(|p| place(&p)), Some(place(&repo)));
-        assert!(is_worktree_of(&repo, &wt));
-        assert!(!is_worktree_of(&root.to_string_lossy(), &wt), "another folder's");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2060,34 +2336,96 @@ mod tests {
         assert!(!codex_shaped(&native(r"E:\p\.codex\worktrees\codex-1a2b3c")));
     }
 
+    /// A link is followed on a disk of this computer and not off it.
     #[test]
-    fn claude_worktree_membership() {
-        let of = |candidate: &str| is_worktree_of(&native(r"E:\p"), &native(candidate));
-        assert!(of(r"E:\p\.claude\worktrees\x"));
-        assert!(!of(r"E:\p\.claude\worktrees"));
-        assert!(!of(r"E:\q\.claude\worktrees\x"));
-        assert!(!of(r"E:\p\.codex\worktrees\codex-abc"));
-        assert!(!of(r"E:\p\.claude\worktrees\..\.."), "leads back to the folder");
-        assert!(!of(r"E:\p\.claude\worktrees\x\..\..\.."));
-        assert!(!of(r"E:\p\.claude\worktrees\.\x"));
-        assert!(!of(r"E:\p\.claude\worktrees-old\x"));
-        assert!(!of(r"E:\p\.claude\worktrees\x\src"), "a part of one");
-        // Another spelling of it, on the one system where it certainly is one.
-        assert_eq!(is_worktree_of(r"E:\p", "e:/p/.claude/worktrees/x"), cfg!(windows));
+    fn a_link_is_followed_up_to_a_share_and_no_further() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = usual(&std::fs::canonicalize(temp.path()).unwrap());
+        std::fs::create_dir_all(base.join("real/sub")).unwrap();
+        link_dir(&base.join("one"), &base.join("real"));
+        link_dir(&base.join("two"), &base.join("one"));
+        for (path, real) in [("two/sub", "real/sub"), ("two/new/er", "real/new/er"), ("real/sub/../sub", "real/sub"), ("gone/x", "gone/x")]
+        {
+            assert_eq!(followed(&base.join(path)), Ok(base.join(real).components().collect()), "{path}");
+        }
+        link_dir(&base.join("loop"), &base.join("real/back"));
+        link_dir(&base.join("real/back"), &base.join("loop"));
+        assert!(followed(&base.join("loop/x")).is_err());
+
+        let share = if cfg!(windows) { r"\\tonarius-no-such-host\share" } else { "/net/tonarius-no-such-host" };
+        let share = Path::new(share);
+        assert_eq!(followed(&share.join("x")), Err(share.join("x")));
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(share, base.join("away"));
+        // Needs Developer Mode or an administrator.
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_dir(share, base.join("away"));
+        if made.is_err() {
+            let _ = io::Write::write_all(&mut io::stderr(), b"NOT CHECKED: a link to a share cannot be made here\n");
+            return;
+        }
+        link_dir(&base.join("by"), &base.join("away"));
+        for path in ["away/p/.git", "by/p/.git"] {
+            assert_eq!(followed(&base.join(path)), Err(share.join("p").join(".git")), "{path}");
+        }
+        // A worktree that names its repository by one.
+        let tree = base.join("tree");
+        std::fs::create_dir(&tree).unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", base.join("by/p/.git/worktrees/t").display())).unwrap();
+        let found = checkout_at(&tree).unwrap();
+        assert_eq!((found.proof, found.git), (Proof::Away, Some(share.join("p/.git/worktrees/t").components().collect())));
+        assert!(project_work_folder(&tree) == tree);
     }
 
+    #[cfg(windows)]
     #[test]
-    fn a_folder_that_differs_by_case_is_another_folders() {
-        // Only Windows is sure of it: on macOS that volume may be case-sensitive.
-        let wt = native(r"E:\p\.claude\worktrees\x");
-        assert_eq!(is_worktree_of(&native(r"E:\P"), &wt), cfg!(windows));
-        assert_eq!(is_worktree_of(&native(r"E:\p"), &native(r"E:\p\.CLAUDE\worktrees\x")), cfg!(windows));
-        let Some((root, repo, wt)) = codex_layout("case") else { return };
-        assert!(is_worktree_of(&repo, &wt));
-        // A real folder, so the disk says: a Mac's usually ignores case.
-        let upper = repo.to_uppercase();
-        let same = cfg!(windows) || (cfg!(target_os = "macos") && Path::new(&upper).exists());
-        assert_eq!(is_worktree_of(&upper, &wt), same, "by what its checkout points back at");
-        let _ = std::fs::remove_dir_all(&root);
+    fn a_path_is_told_however_windows_lets_it_be_written() {
+        for (written, as_usual) in [
+            (r"\\?\C:\p\.git", r"C:\p\.git"),
+            ("//?/C:/p/.git", r"C:\p\.git"),
+            (r"\\.\C:\p", r"C:\p"),
+            (r"\??\C:\p", r"C:\p"),
+            ("C:/p/x/../library./.git", r"C:\p\library\.git"),
+            (r"\\?\UNC\box\share\p", r"\\box\share\p"),
+            ("//box/share/p", r"\\box\share\p"),
+        ] {
+            assert_eq!(usual(Path::new(written)), Path::new(as_usual), "{written}");
+        }
+        for device in [r"\\?\GLOBALROOT\Device\HarddiskVolume1\p", r"\\.\GLOBALROOT\Device\Mup\box\share"] {
+            assert!(followed(Path::new(device)).is_err_and(|path| names_a_device(&path)), "{device}");
+        }
+    }
+
+    /// As Git reads them: no more is taken, and no less.
+    #[test]
+    fn a_git_file_is_read_as_git_reads_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("file");
+        let read = |bytes: &[u8]| {
+            std::fs::write(&file, bytes).unwrap();
+            named_in(&file, "gitdir: ").map(|path| path.map(|path| path.to_string_lossy().into_owned())).map_err(|e| e.kind())
+        };
+        let path = |path: &str| Ok(Some(path.to_owned()));
+        assert_eq!(read(b"gitdir: ../a b/.git\r\n\n"), path("../a b/.git"));
+        assert_eq!(read(b"gitdir: x\0y\n"), path("x"));
+        for none in [&b""[..], b"gitdir: ", b"gitdir: \n", b"gitdir:x\n", b"x gitdir: x\n", b"\xff"] {
+            assert_eq!(read(none), Ok(None), "{none:?}");
+        }
+        let unread = Err(io::ErrorKind::InvalidData);
+        let padded = |len: usize| [b"gitdir: x\0".as_slice(), &vec![b' '; len]].concat();
+        assert_eq!(read(&padded(1 << 19)), path("x"));
+        assert_eq!(read(&padded(1 << 20)), unread, "past the bound");
+        for whole in ["C:/p/.git", "//box/share/p", r"\\?\C:\p"] {
+            assert_eq!(read(format!("gitdir: {whole}\n").as_bytes()), path(whole));
+        }
+        for loose in [&b"gitdir: D:../x\n"[..], b"gitdir: D:x\n", b"gitdir: p\xff\n"] {
+            assert_eq!(read(loose).is_err(), cfg!(windows), "{loose:?}");
+        }
+        assert!(named_in(temp.path(), "").unwrap().is_none(), "a folder");
+        assert!(named_in(&temp.path().join("gone"), "").unwrap().is_none());
+        #[cfg(windows)]
+        for (named, at) in [("/mnt/d/x/../p/.git", r"\mnt\d\p\.git"), (r"\app\.git", r"\app\.git")] {
+            assert_eq!(onward(temp.path(), Path::new(named)), Err(at.into()), "{named}");
+        }
     }
 }

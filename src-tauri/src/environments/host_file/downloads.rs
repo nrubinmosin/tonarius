@@ -108,8 +108,8 @@ pub(crate) struct Saved {
 }
 
 /// Whether a file from an environment may go into the folder whose real path is
-/// `path`: not into Tonarius's data or a CLI account's folder. The core of This PC
-/// says so, as it is the one that knows where those are.
+/// `path`: not into Tonarius's data, a CLI account's folder or the Library. The core
+/// of This PC says so, as it is the one that knows where those are.
 pub(crate) fn judge(path: &Path) -> Result<bool, String> {
     Policy::current().map(|kept| kept.kept_back(path).is_none())
 }
@@ -438,7 +438,7 @@ mod tests {
         to.save(&look, hash(b"x")).unwrap().chunk(b"x").unwrap().finish().unwrap();
         assert_eq!((names(&real), names(&account)), (vec!["a.txt".to_owned()], vec!["Downloads".to_owned()]));
 
-        for folder in [ProtectedFolder::Accounts, ProtectedFolder::TonariusData] {
+        for folder in [ProtectedFolder::Accounts, ProtectedFolder::TonariusData, ProtectedFolder::Library] {
             let kept = Policy::new(vec![(protection_path(&account).unwrap(), folder)]);
             for path in [&link, &account.join("Downloads")] {
                 assert!(matches!(Downloads::open(path, by(&kept)), Err(NotSaved::Folder(_))));

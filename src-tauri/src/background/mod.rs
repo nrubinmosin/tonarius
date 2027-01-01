@@ -288,16 +288,19 @@ impl Entry {
     }
 }
 
+/// Where a helper's next turn runs: where its CLI last said it was, while that is
+/// still there, else the folder it was given. Looks at the disk.
+fn turn_folder<'a>(cwd: Option<&'a str>, folder: &'a str) -> &'a str {
+    cwd.filter(|cwd| !crate::pty::same_dir(cwd, folder) && std::path::Path::new(cwd).is_dir()).unwrap_or(folder)
+}
+
 impl Entry {
     fn sandbox_history_interrupted(&self) -> bool {
         self.cut_short || self.observed.stopped.as_ref().is_some_and(|(turn, why)| *turn == self.turns_ended && why == INTERRUPTED)
     }
 
     fn codex_turn_folder(&self) -> &str {
-        self.cwd
-            .as_deref()
-            .filter(|cwd| !crate::pty::same_dir(cwd, &self.spec.folder) && std::path::Path::new(cwd).is_dir())
-            .unwrap_or(&self.spec.folder)
+        turn_folder(self.cwd.as_deref(), &self.spec.folder)
     }
 
     /// A desktop app may be idle for power yet still be affected by
@@ -489,7 +492,6 @@ pub fn uses_account(account_path: &str) -> bool {
     lock().entries.values().any(|e| crate::pty::same_dir(&e.spec.account_path, account_path))
 }
 
-#[cfg(windows)]
 pub(crate) fn known_account_paths() -> Vec<std::path::PathBuf> {
     lock().entries.values().filter(|e| !e.spec.account_path.is_empty()).map(|e| e.spec.account_path.as_str().into()).collect()
 }

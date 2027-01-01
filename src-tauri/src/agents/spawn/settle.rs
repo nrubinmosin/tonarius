@@ -400,6 +400,40 @@ mod tests {
         forget(caller);
     }
 
+    /// Settings may have named other folders between the two cores.
+    #[test]
+    fn a_spawn_is_not_started_afresh_in_a_folder_closed_since() {
+        let own = crate::settings::OwnSettings::new("spawn-closed", None);
+        let place = tempfile::tempdir().unwrap();
+        let at = |name: &str| place.path().join(name);
+        for name in ["accounts/anthropic/mine", "project", "other/src"] {
+            std::fs::create_dir_all(at(name)).unwrap();
+        }
+        let keep = |library: &str| {
+            own.write(&serde_json::json!({ "accountsRoot": at("accounts"), "library": { "source": at(library) } }).to_string());
+        };
+        let text = |name: &str| at(name).to_string_lossy().into_owned();
+        let (caller, request) = ("afresh-closed", 9_000_710);
+        register(caller, Provider::Claude, &text("project"), &text("accounts/anthropic/mine"), None, true, serde_json::json!({}));
+        let mut s = SpawnTaken { left_by_core: true, ..spawn_taken(request, caller, None, true) };
+        s.params.account = Some(crate::agents::spawn::AccountAsk::One("mine".into()));
+        s.params.permission_mode = Some("plan".into());
+        s.params.folder = Some(text("other/src"));
+        s.account_path = text("accounts/anthropic/mine");
+        let told = || {
+            afresh_through(s.clone(), |_, _, _, _| Ok(Default::default()));
+            reg().lock().unwrap().spawns.remove(&request).unwrap()
+        };
+        keep("other");
+        let closed = told();
+        let news = closed.news.unwrap();
+        assert!(closed.helper.is_none() && news.contains("it failed too") && news.contains("Library folder"), "{news}");
+        keep("library");
+        let open = told();
+        forget(&open.helper.unwrap_or_else(|| panic!("{:?}", open.news)));
+        forget(caller);
+    }
+
     /// A spawn kept with a folder an agent could not name (one another
     /// build took) is not started afresh: its caller is told why, in the
     /// words of the MCP edge, before anything there is looked at. The

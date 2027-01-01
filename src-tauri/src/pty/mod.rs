@@ -420,7 +420,6 @@ impl Start {
 }
 
 impl PtyManager {
-    #[cfg(windows)]
     pub(crate) fn known_account_paths(&self) -> Vec<std::path::PathBuf> {
         let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         sessions.values().filter(|s| !s.account_path.is_empty()).map(|s| s.account_path.as_str().into()).collect()

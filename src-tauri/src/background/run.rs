@@ -885,6 +885,13 @@ fn spawn_turn(id: &str, prompt: &str, skipped: Option<&mut crate::codex::project
     // closed (`crate::starts`); asked again just before the process, below,
     // after the activity stamp a power-off's decision reads.
     crate::starts::open_or_refuse(id)?;
+    // The accounts or the Library may have been moved to where it works, or to its
+    // worktree's project, since its last turn. Asked again before the process:
+    // the wait below can be long. Off the registry's lock, as it looks at the disk.
+    let works_in = lock().entries.get(id).map(|e| (e.cwd.clone(), e.spec.folder.clone()));
+    if let Some((cwd, folder)) = works_in {
+        crate::agents::refuse_tonarius(turn_folder(cwd.as_deref(), &folder))?;
+    }
     // Nothing runs as administrator.
     crate::elevation::guard()?;
     // A turn asked for before Tonarius's first copy of its CLI is in waits for
@@ -976,6 +983,13 @@ fn spawn_turn(id: &str, prompt: &str, skipped: Option<&mut crate::codex::project
     if !std::path::Path::new(&dir).is_dir() {
         return Err(format!("{dir} does not exist"));
     }
+    #[cfg(test)]
+    if let Some(meanwhile) = tests::MEANWHILE.take() {
+        meanwhile();
+    }
+    // Once it is there, so that a drive just back is resolved and not taken as
+    // it is written.
+    crate::agents::refuse_tonarius(&dir)?;
     crate::account_blocks::check(provider, &account)?;
     if provider == Provider::Codex {
         let key = crate::codex::trust::override_key(&folder);
@@ -2028,6 +2042,134 @@ mod tests {
         }
         own.write("{}");
         assert!(!spawn_turn("unread-claude", "hi", None).unwrap_err().starts_with(UNREAD));
+    }
+
+    /// A helper spawned before the accounts or the Library were kept where it
+    /// works starts no turn there, on either CLI, and its senders are told.
+    #[test]
+    fn a_turn_does_not_start_where_the_accounts_or_the_library_are_by_now() {
+        let own = crate::settings::OwnSettings::new("turn-folder", None);
+        let project = tempfile::tempdir().unwrap();
+        let folder = project.path().to_str().unwrap();
+        let (within, elsewhere) = (project.path().join("accounts"), own.dir.join("elsewhere"));
+        for (id, provider) in [("kept-claude", Provider::Claude), ("kept-codex", Provider::Codex)] {
+            for (accounts, library, kind) in
+                [(within.as_path(), elsewhere.as_path(), "accounts folder"), (elsewhere.as_path(), project.path(), "Library folder")]
+            {
+                own.write(&serde_json::json!({ "accountsRoot": accounts, "library": { "source": library } }).to_string());
+                let mut e = entry(provider);
+                e.spec.folder = folder.to_owned();
+                e.turns_ended = 1;
+                e.run = Some(Run::claimed(None, 0));
+                e.in_flight = vec!["sent".into()];
+                lock().entries.insert(id.into(), e);
+                let why = run_turn(id, "sent").unwrap_err();
+                assert!(why.starts_with(folder) && why.contains(kind), "{why}");
+                {
+                    let r = lock();
+                    let e = &r.entries[id];
+                    assert!(e.run.is_none() && e.error.as_ref() == Some(&why), "{id}");
+                    assert_eq!(e.undelivered, ["sent"]);
+                }
+                gone_for_test(id);
+            }
+        }
+    }
+
+    /// Nor in a worktree whose repository is there, wherever the worktree lies: the
+    /// folder the helper was given, or the one its CLI went to.
+    #[test]
+    fn a_turn_does_not_start_in_a_worktree_of_a_project_in_the_accounts() {
+        let own = crate::settings::OwnSettings::new("turn-tree", None);
+        let place = tempfile::tempdir().unwrap();
+        let at = |name: &str| place.path().join(name);
+        own.write(&serde_json::json!({ "accountsRoot": at("cli-accounts"), "library": { "source": at("texts") } }).to_string());
+        crate::checkout::register_linked(&at("cli-accounts/anthropic/orchid/project"), &at("tree"), "t");
+        std::fs::create_dir(at("open")).unwrap();
+        let text = |name: &str| at(name).to_str().unwrap().to_owned();
+        for (id, provider) in [("tree-claude", Provider::Claude), ("tree-codex", Provider::Codex)] {
+            for (folder, cwd) in [("tree", None), ("open", Some(text("tree")))] {
+                let mut e = entry(provider);
+                e.spec.folder = text(folder);
+                e.cwd = cwd;
+                e.turns_ended = 1;
+                e.run = Some(Run::claimed(None, 0));
+                e.in_flight = vec!["sent".into()];
+                lock().entries.insert(id.into(), e);
+                let why = run_turn(id, "sent").unwrap_err();
+                assert!(why.starts_with(&text("tree")), "{why}");
+                assert!(why.contains(" belongs to a repository that ") && why.contains("accounts folder"), "{why}");
+                gone_for_test(id);
+            }
+        }
+    }
+
+    thread_local! {
+        /// What a test has happen between the two looks `spawn_turn` takes at its folder.
+        pub(super) static MEANWHILE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// The Library moved to where the helper works while its turn was made ready.
+    /// Tonarius starts nothing as root or an administrator, and the tests lift that no
+    /// more than anything else does: as root this runs itself again as a user who is none.
+    #[test]
+    fn a_turn_asks_about_its_folder_again_just_before_the_process() {
+        const AGAIN: &str = "TONARIUS_TEST_NOT_ROOT";
+        if crate::elevation::refusal().is_some() {
+            assert!(std::env::var_os(AGAIN).is_none(), "still refused: {:?}", crate::elevation::refusal());
+            #[cfg(unix)]
+            {
+                use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+                // Its data folder is beside it, and has to be that user's; its
+                // projects are elsewhere.
+                let (app, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+                for dir in [&app, &home] {
+                    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+                }
+                let exe = app.path().join("tests");
+                std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+                let out = std::process::Command::new(&exe)
+                    .args(["--exact", "background::run::tests::a_turn_asks_about_its_folder_again_just_before_the_process"])
+                    .envs([("HOME", home.path()), ("TMPDIR", home.path())])
+                    .env(AGAIN, "1")
+                    .current_dir(home.path())
+                    .uid(65534)
+                    .gid(65534)
+                    .output()
+                    .unwrap();
+                let said = String::from_utf8_lossy(&out.stdout);
+                assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+            }
+            #[cfg(not(unix))]
+            let _ = std::io::stderr().write_all(b"NOT CHECKED as an administrator: the last look at a turn's folder\n");
+            return;
+        }
+        let place = tempfile::tempdir().unwrap();
+        let at = |name: &str| place.path().join(name);
+        std::fs::create_dir(at("project")).unwrap();
+        for (id, provider) in [("again-claude", Provider::Claude), ("again-codex", Provider::Codex)] {
+            let own = std::rc::Rc::new(crate::settings::OwnSettings::new(id, None));
+            let settings = move |library: &std::path::Path, accounts: &std::path::Path| {
+                serde_json::json!({ "accountsRoot": accounts, "library": { "source": library } }).to_string()
+            };
+            own.write(&settings(&at("texts"), &at("cli-accounts")));
+            let mut e = entry(provider);
+            e.spec.folder = at("project").to_str().unwrap().to_owned();
+            e.turns_ended = 1;
+            e.run = Some(Run::claimed(None, 0));
+            e.in_flight = vec!["sent".into()];
+            lock().entries.insert(id.into(), e);
+            let moved = std::rc::Rc::new(std::cell::Cell::new(false));
+            let (then, now, writes) = (settings(&at("project"), &at("cli-accounts")), moved.clone(), own.clone());
+            MEANWHILE.set(Some(Box::new(move || {
+                writes.write(&then);
+                now.set(true);
+            })));
+            let why = run_turn(id, "sent").unwrap_err();
+            assert!(moved.get(), "the first look let it through, and it came to the second: {why}");
+            assert!(why.contains("Library folder"), "{why}");
+            gone_for_test(id);
+        }
     }
 
     /// A turn the gate refuses (a power-off being decided) is not an error to

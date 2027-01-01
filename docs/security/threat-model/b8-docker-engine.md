@@ -104,7 +104,7 @@ minutes. External engine clients retain the management races of [B8-S1](#b8-s1-r
 | Change | What it adds |
 | --- | --- |
 | Images shared, objects not | **Implemented.** Images are shared and writes require free or owned names. Object operations such as exec, attach, archive, stop and removal are restricted by ownership receipts. `volumes-from` and volume mounts cannot access another owner's objects. `container:` networking is limited to verified containers owned by the environment and refuses host networking and This PC network attachments along the donor chain. |
-| Host reads by grant | **Implemented.** The Windows host core resolves junctions, links and alternate spellings to the real path. Drive roots, the user profile, Tonarius's data folder and all known CLI account folders are refused, including `test-build/accounts`. A file saved in Downloads by the person's yes ([B2-S18](b2-environment-links.md#b2-s18-a-file-from-an-environment-into-downloads)) and one copied from This PC by such a yes ([B2-S19](b2-environment-links.md#b2-s19-a-file-of-this-pc-into-an-environment)) go through the window, not the engine, and open the profile to no bind. Other host binds are held unless the resolved source is inside a grant and the proxy forces the bind read-only. Only read-only approvals can be remembered. Writable overlap is refused across environments managed by the same core. Proxy-controlled starts and restarts recheck the resolved path and file identity. |
+| Host reads by grant | **Implemented.** The Windows host core resolves junctions, links and alternate spellings to the real path. Drive roots, the user profile, Tonarius's data folder, all known CLI account folders, including `test-build/accounts`, and the Library's folder are refused, in them, of them and above them, in a granted folder too ([B8-S7](#b8-s7-the-accounts-and-the-library-kept-outside-the-data-folder)). A file saved in Downloads by the person's yes ([B2-S18](b2-environment-links.md#b2-s18-a-file-from-an-environment-into-downloads)) and one copied from This PC by such a yes ([B2-S19](b2-environment-links.md#b2-s19-a-file-of-this-pc-into-an-environment)) go through the window, not the engine, and open the profile to no bind. Other host binds are held unless the resolved source is inside a grant and the proxy forces the bind read-only. Only read-only approvals can be remembered. Writable overlap is refused across environments managed by the same core. Proxy-controlled starts and restarts recheck the resolved path and file identity. |
 | Accepted risks | A granted folder's other files, such as `.env`, are readable by every session in that environment, and the environment can send them out over its internet access. |
 | Ports | **Implemented.** Omitted and wildcard publish addresses and automatically published ports use host loopback. An explicit non-loopback address is held. Existing bindings remain in effect when a container is restarted. |
 | This PC networks | **Implemented.** Creating or connecting a container on an eligible This PC bridge is held. [B8-S6, with a residual](#b8-s6-networks-of-this-pc) |
@@ -375,3 +375,38 @@ environments' networks, Tonarius infrastructure and the built-in host, none and
 default bridge networks are refused as join targets. Containers on an approved
 network can reach each other both ways, including unpublished services and
 workloads from other approved environments.
+
+### B8-S7. The accounts and the Library kept outside the data folder
+
+The accounts hold sign-ins, and the Library's texts reach every session of This PC,
+so neither is mounted into a container, whichever drive the person keeps them on. A bind
+is refused when its source is one of these folders, lies in one, holds one or has a link
+into one, by its written path and by the resolved one (`environments/host_read.rs`
+`Policy::current`, `keep_library`, `check_private`, `check_tree`). That comes before the
+person is asked, and before a granted folder counts: a grant of a project that holds the
+Library opens the project's other folders, not the project whole. The list is made anew
+from the settings for each check, the one before a container starts or restarts through the
+proxy included. A container that runs as the folder is chosen keeps its mount until then.
+
+An accounts folder that cannot be followed, one named through a `subst` letter included,
+refuses every bind. A Library named through such a letter counts by its real path
+(`desktop/volume.rs` `unaliased`). One that cannot be followed counts by its written path
+and by where the system says it leads, as what is on a share or an absent drive cannot be
+bound. **Residual**: a Library kept on a share of this computer's own, by its name or by a letter
+mapped to it, is not recognized in the local folder that is shared, and a bind of that
+folder by its local path is asked of the person as any other.
+
+Tonarius itself mounts only Docker volumes into an environment, and the engine's socket
+into the proxy (`driver.rs`, `sidecar.rs`). The accounts folder's and the Library's paths
+are not in the settings it sends (`seed.rs`). Library items go to an environment by the
+exchange ([B10](b10-guest-core.md)). A single file goes by [B2-S19](b2-environment-links.md#b2-s19-a-file-of-this-pc-into-an-environment):
+none of the accounts; one of the Library on the person's yes to that very file. None is
+saved into either ([B2-S18](b2-environment-links.md#b2-s18-a-file-from-an-environment-into-downloads)).
+
+Tests: `host_read_the_accounts_and_the_library_kept_elsewhere_are_closed_to_binds`,
+`host_read_the_settings_say_where_the_accounts_and_the_library_are`,
+`host_read_a_library_named_by_a_subst_letter_is_closed_by_its_real_path`,
+`host_read_the_time_a_bind_has_starts_after_the_library_was_looked_at`,
+`a_subst_letter_is_written_out_and_one_of_a_share_is_not`,
+`host_read_one_file_of_the_library_may_be_read_and_none_written`,
+`host_read_accounts_kept_in_onedrive_are_protected_and_other_folders_can_be_bound`.
