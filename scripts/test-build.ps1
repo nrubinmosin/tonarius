@@ -31,6 +31,11 @@
 #       test-build\test-hook.secret, written anew each run). -DevCaller
 #       implies it unless -Foreground is given.
 #
+# A test build started here installs the CLIs by itself, with nobody there to
+# say yes (TONARIUS_TEST_CLI_UPDATES, src-tauri/src/cli/consent.rs, which no
+# release reads); -AskForClis leaves it to its settings, which ask unless told
+# otherwise, for checking that.
+#
 # -Run -Notifications, for checking the test build's notifications: a "Tonarius
 # Test" shortcut in the Start menu carrying the test identifier, as the
 # installer makes one for Tonarius, since Windows drops the toasts of an app id no
@@ -41,6 +46,7 @@
 #
 # Same Docker toolchain as build-windows.ps1, with its own cargo target dir so
 # a test build never overwrites the release exe.
+[CmdletBinding()]
 param(
     [switch]$Run,
     [switch]$Test,
@@ -53,6 +59,7 @@ param(
     [switch]$Background,
     [switch]$Foreground,
     [switch]$Notifications,
+    [switch]$AskForClis,
     [string]$DevFolder = '',
     [string]$DevAccount = ''
 )
@@ -151,6 +158,11 @@ if ($Run) {
         $env:TONARIUS_TEST_WINDOW = 'background'
     } else {
         Remove-Item Env:TONARIUS_TEST_WINDOW -ErrorAction SilentlyContinue
+    }
+    if ($AskForClis) {
+        Remove-Item Env:TONARIUS_TEST_CLI_UPDATES -ErrorAction SilentlyContinue
+    } else {
+        $env:TONARIUS_TEST_CLI_UPDATES = 'automatic'
     }
     # The test build's identifier (src-tauri/src/identity.rs `TEST`; a test
     # there holds this line to it).

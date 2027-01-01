@@ -21,6 +21,7 @@
 # dependency's build scripts and proc-macros, any of which could read a key
 # in reach. scripts/release-sign.ps1 makes the setup's .sig afterwards, in a
 # container that runs nothing of the build's.
+[CmdletBinding()]
 param(
     [switch]$Installer,
     [string]$Source

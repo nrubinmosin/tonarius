@@ -223,6 +223,10 @@ pub struct Environments {
     pub(crate) status_error: Option<String>,
     #[serde(default)]
     pub(crate) update_busy: bool,
+    /// Why updates are looked for only by hand, where they are. Of an answer
+    /// to a look alone.
+    #[serde(default)]
+    pub(crate) updates_off: Option<String>,
     #[serde(default)]
     pub(crate) canceled_download: bool,
     pub(crate) work: Option<CoordinatorWork>,

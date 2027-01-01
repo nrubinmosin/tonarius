@@ -5,7 +5,9 @@
 //! tests alone, never into the core (fingerprint.rs `INPUTS`).
 
 use crate::account_blocks::{Observation, Reason, RecordedHealth};
-use crate::settings::{Audience, Audiences, CopyOnSelect, LibraryFolder, LibrarySettings, RunPlaces, RunsOn, Settings, SettingsParents};
+use crate::settings::{
+    AppUpdates, Audience, Audiences, CliUpdates, CopyOnSelect, LibraryFolder, LibrarySettings, RunPlaces, RunsOn, Settings, SettingsParents,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tonarius_window::dto::WaitingTexts;
 
@@ -71,7 +73,7 @@ macro_rules! values {
         }
     )*};
 }
-values!(bool, u32, u64, String, Option<String>, Option<Reason>, Vec<String>, CopyOnSelect);
+values!(bool, u32, u64, String, Option<String>, Option<Reason>, Vec<String>, CopyOnSelect, CliUpdates, AppUpdates);
 members!(WaitingTexts { on, texts });
 values!(BTreeMap<String, Vec<String>>, BTreeMap<String, Audience>, BTreeMap<String, RunsOn>);
 
@@ -103,6 +105,8 @@ members!(Settings {
     trust_codex_hooks,
     copy_on_select,
     waiting_texts,
+    cli_updates,
+    app_updates,
     library
 });
 members!(SettingsParents { claude, codex });

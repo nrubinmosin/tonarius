@@ -256,6 +256,7 @@ impl EnvironmentsPanel {
             control,
             accounts: guest.as_ref().and_then(|guest| guest.workspace.read(cx).accounts()).map(<[_]>::len),
             held: guest.as_ref().is_some_and(|guest| guest.workspace.read(cx).frozen()),
+            updates_off: store.updates_off().is_some(),
         });
         if let Some((_, why)) = store.error.as_ref().filter(|(id, _)| *id == row.id) {
             is.why.push(why.clone());
@@ -335,7 +336,7 @@ impl EnvironmentsPanel {
                 return;
             }
             Act::Drop => return self.store.update(cx, |store, cx| store.drop_making(name, cx)),
-            Act::Look => return self.store.update(cx, |store, cx| store.refresh(cx)),
+            Act::Look => return self.store.update(cx, |store, cx| store.look_again(id, cx)),
             _ => {}
         }
         let Some(id) = id else { return };
@@ -779,6 +780,11 @@ impl EnvironmentsPanel {
         }
         let Some(list) = &store.list else { return lines };
         let button = || again("environment-update-retry", "Check again", Store::check_offers);
+        if let Some(why) = store.updates_off().filter(|_| list.update_error.is_none() && !list.update_busy) {
+            let title = "Tonarius looks for updates of environments only when you ask:";
+            let button = again("environment-update-check", "Check now", Store::check_offers);
+            lines.push(self.over("environment-updates-off", title, &format!("{why}."), ui::Tone::Working, button, p));
+        }
         if let Some(why) = &list.update_error {
             let title = "Tonarius could not look for updates.";
             lines.push(self.over("environment-update-error", title, why, ui::Tone::Attention, button(), p));

@@ -66,7 +66,7 @@ pub fn valid_event(name: &str, value: &Value, max_output: usize) -> bool {
         event::FILE_COPY => crate::file_copy::wire::valid_event(value),
         event::MODEL_REFRESH => crate::dialogs::ModelRefresh::deserialize(value)
             .is_ok_and(|v| v.account_path.is_none_or(|path| !path.is_empty() && path.len() <= 4096)),
-        panels::event::CLI_STATUS => settings::CliStatus::deserialize(value).is_ok_and(|v| v.provider.is_some() && v.path.len() <= 4096),
+        panels::event::CLI_STATUS => settings::CliStatus::deserialize(value).is_ok_and(|v| v.provider.is_some() && cli_status(&v)),
         panels::event::CLI_CANARY => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -184,7 +184,7 @@ fn reply_shape(name: &str, value: &Value) -> Option<bool> {
             crate::guest_folders::absolute(&w.selected_path)
                 && value.get("overview").is_some_and(|o| if o.is_null() { w.layout_error.is_some() } else { library_folder_overview(o) })
         }),
-        "cli_status" => typed::<Option<settings::CliStatus>>(value),
+        "cli_status" => Option::<settings::CliStatus>::deserialize(value).is_ok_and(|v| v.as_ref().is_none_or(cli_status)),
         "cli_versions" => typed::<Option<settings::CliVersions>>(value),
         "orphan_sessions" => typed::<Vec<crate::status::dto::Orphan>>(value),
         "account_identity" | "edit_account_identity" => typed::<accounts::Identity>(value),
@@ -231,8 +231,8 @@ fn reply_shape(name: &str, value: &Value) -> Option<bool> {
         }
         "claude_defaults" => typed::<choice::ClaudeDefaults>(value),
         "codex_defaults" => typed::<choice::CodexDefaults>(value),
-        "claude_models" => typed::<Vec<choice::ClaudeModel>>(value),
-        "codex_models" => typed::<Vec<choice::CodexModel>>(value),
+        "claude_models" => typed::<dto::ModelList<choice::ClaudeModel>>(value),
+        "codex_models" => typed::<dto::ModelList<choice::CodexModel>>(value),
         "chat_folder_check" => typed::<dialogs::create::FolderCheck>(value),
         "saved_title" => typed::<Option<workspace::SavedTitle>>(value),
         "trust_codex_hooks" | "set_trust_codex_hooks" | "claude_untrust_folder" => value.is_boolean(),
@@ -263,14 +263,44 @@ fn reply_shape(name: &str, value: &Value) -> Option<bool> {
         | "delete_account_checked"
         | "claude_trust_folder"
         | "helper_approval_answer"
-        | "cli_update_now" => value.is_null(),
+        | "cli_update_now"
+        | "cli_install" => value.is_null(),
         _ => return None,
     })
+}
+
+/// What the guest says of a CLI is its claim; what of it stands on a button
+/// has to read as a version.
+fn cli_status(status: &settings::CliStatus) -> bool {
+    status.path.len() <= 4096 && status.offer.as_ref().is_none_or(crate::dto::CliOffer::plain)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guests_offer_has_to_read_as_a_version() {
+        let of =
+            |version: &str| serde_json::json!({ "provider": "codex", "phase": "idle", "offer": { "version": version, "why": "newer" } });
+        assert!(valid_reply("cli_status", &of("0.130.0")));
+        assert!(valid_reply("cli_install", &Value::Null));
+        for version in ["", "1.0.0 or anything", "1.0.0\n", &"1".repeat(65)] {
+            assert!(!valid_reply("cli_status", &of(version)), "{version:?}");
+        }
+    }
+
+    #[test]
+    fn a_guests_model_list_says_what_its_cli_lacks_in_known_words() {
+        let of = |lacks: Value| serde_json::json!({ "models": [], "lacks": lacks });
+        for name in ["claude_models", "codex_models"] {
+            for lacks in [Value::Null, "missing".into(), "belowFloor".into()] {
+                assert!(valid_reply(name, &of(lacks)));
+            }
+            assert!(!valid_reply(name, &of("Claude Code wants your password".into())));
+            assert!(!valid_reply(name, &serde_json::json!([])));
+        }
+    }
 
     #[test]
     fn model_refresh_has_only_a_provider_and_an_optional_bounded_account() {

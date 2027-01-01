@@ -581,6 +581,9 @@ impl Scene {
                 }),
             );
         }
+        if self.name == "dialog-new-chat-models-too-old" {
+            host.session_paths_as(crate::SessionPaths::GuestLinux(1));
+        }
         if self.name == "dialog-new-chat-codex-environment" {
             host.session_paths_as(crate::SessionPaths::GuestLinux(1));
             let mut defaults = crate::dialogs::demo::codex_defaults();
@@ -657,7 +660,9 @@ impl Scene {
             // The panels' scenes list the panels' accounts.
             host.answer(cmd::LIST_ACCOUNTS, crate::panels::demo::accounts());
         }
-        if self.name.starts_with("dialog-new-chat-guest-folder") || self.name == "dialog-new-chat-codex-environment" {
+        if self.name.starts_with("dialog-new-chat-guest-folder")
+            || matches!(self.name, "dialog-new-chat-codex-environment" | "dialog-new-chat-models-too-old")
+        {
             host.answer(cmd::LIST_ACCOUNTS, guest_chat_accounts());
         }
         crate::dialogs::demo::new_chat(&host, self.name);

@@ -20,6 +20,7 @@ pub use view::SettingsPanel;
 #[cfg(test)]
 pub(crate) use view::cli_line;
 
+use crate::dto::{CliOffer, CliOfferWhy};
 use crate::panels::Provider;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -132,6 +133,12 @@ pub struct CliStatus {
     /// Why the last pass left the version where it was on purpose.
     pub note: Option<String>,
     pub checked_at_ms: Option<f64>,
+    /// The version being installed; none while a pass only looks.
+    pub target: Option<String>,
+    /// What the person's yes would install.
+    pub offer: Option<CliOffer>,
+    /// `version` is older than this Tonarius runs.
+    pub below_floor: bool,
 }
 
 impl CliStatus {
@@ -146,13 +153,15 @@ impl CliStatus {
             "checking" => "Looking for a new version…".into(),
             "downloading" => {
                 let pct = self.total.filter(|t| *t > 0).map(|t| format!(": {}%", (self.got * 100 / t).min(100))).unwrap_or_default();
-                format!("Downloading {}{pct}", self.latest.as_deref().unwrap_or("the new version"))
+                format!("Downloading {}{pct}", self.target.as_deref().unwrap_or("the new version"))
             }
             "error" if self.version.is_none() => {
                 let why = self.error.as_deref().unwrap_or("the download failed");
                 format!("No working copy yet. Sessions can start once Tonarius has one: {why}")
             }
             "error" => format!("The update failed: {}", self.error.as_deref().unwrap_or("Tonarius does not know why")),
+            _ if self.offer.is_some() => self.offer.as_ref().map(offer_line).unwrap_or_default(),
+            _ if self.below_floor => "Too old for this Tonarius: no session starts on it. Check for a newer one.".into(),
             _ if self.version.is_none() => "No working copy yet. Sessions can start once Tonarius has one.".into(),
             _ => match (&self.note, self.checked_at_ms) {
                 (Some(n), _) => n.clone(),
@@ -163,6 +172,14 @@ impl CliStatus {
                 (None, None) => "Not checked since Tonarius started.".into(),
             },
         }
+    }
+}
+
+fn offer_line(CliOffer { version, why }: &CliOffer) -> String {
+    match why {
+        CliOfferWhy::Missing => format!("Not installed. {version} is out, and is downloaded once you install it."),
+        CliOfferWhy::Required => format!("Too old for this Tonarius: no session starts on it until you install {version}."),
+        CliOfferWhy::Newer => format!("{version} is out, and is downloaded once you install it."),
     }
 }
 
@@ -296,7 +313,11 @@ mod tests {
     fn a_clis_status_says_where_its_pass_is() {
         let s = |v: serde_json::Value| serde_json::from_value::<CliStatus>(v).unwrap().line();
         assert_eq!(s(json!({ "phase": "checking", "version": "1.0.0" })), "Looking for a new version…");
-        assert_eq!(s(json!({ "phase": "downloading", "latest": "1.1.0", "got": 50, "total": 200 })), "Downloading 1.1.0: 25%");
+        // The version the yes was for, whatever is newest by now.
+        assert_eq!(
+            s(json!({ "phase": "downloading", "target": "1.1.0", "latest": "1.2.0", "got": 50, "total": 200 })),
+            "Downloading 1.1.0: 25%"
+        );
         assert_eq!(
             s(json!({ "phase": "error", "error": "offline" })),
             "No working copy yet. Sessions can start once Tonarius has one: offline"

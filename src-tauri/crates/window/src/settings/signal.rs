@@ -32,7 +32,7 @@ pub(crate) const VERSIONS_AGAIN: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Fault {
-    /// There is no copy of it that works. By CLI: the second to go stops
+    /// There is no copy of it that a chat starts on. By CLI: the second to go stops
     /// chats that the first did not.
     Missing(Provider),
     /// Its last update failed, and the one before runs on.
@@ -244,7 +244,7 @@ impl Signal {
                     // Not said yet, or under way: what was told stands.
                     None => [Fault::Missing(provider), Fault::Failed].into_iter().for_each(&mut hold),
                     Some(status) => {
-                        let (missing, failed) = (status.version.is_none(), status.version.is_some() && status.phase == "error");
+                        let (missing, failed) = (!status.runs(), status.runs() && status.phase == "error");
                         clis.set(Fault::Missing(provider), i, missing, now);
                         clis.set(Fault::Failed, i, failed, now);
                     }
@@ -403,13 +403,13 @@ fn cli(environment: Option<String>, what: Fault, of: &[usize], versions: &[Optio
     let thing = Thing::Cli { environment, what };
     match what {
         Fault::Missing(_) => {
-            let says = format!("No copy of it there works, so no {names} chat starts.");
+            let says = format!("No copy of it there works, so no {names} chat starts. Install one in Settings, Updates.");
             wait(thing, Tier::Notify, Tone::Trouble, "No working CLI", format!("{names} does not work {at}"), says)
         }
         Fault::Failed => {
             let (was, says) = match one {
-                true => ("was", "It goes on with the version it has. Tonarius tries again by itself."),
-                false => ("were", "They go on with the versions they have. Tonarius tries again by itself."),
+                true => ("was", "It goes on with the version it has. Try again in Settings, Updates."),
+                false => ("were", "They go on with the versions they have. Try again in Settings, Updates."),
             };
             wait(thing, Tier::Mark, Tone::Attention, "CLI not updated", format!("{names} {was} not updated {at}"), says.into())
         }

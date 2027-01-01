@@ -134,9 +134,13 @@ pub const COMMANDS: &[(&str, Lane)] = &[
     ("set_copy_on_select", Lane::Call),
     ("waiting_texts", Lane::Call),
     ("set_waiting_texts", Lane::Call),
+    ("update_settings", Lane::Call),
+    ("set_cli_updates", Lane::Call),
+    ("set_app_updates", Lane::Call),
     ("cli_status", Lane::Call),
     ("cli_versions", Lane::Call),
     ("cli_update_now", Lane::Call),
+    ("cli_install", Lane::Call),
     ("cli_roll_back", Lane::Call),
     ("create_account", Lane::Call),
     ("account_identity", Lane::Call),
@@ -186,6 +190,12 @@ pub fn lane(cmd: &str) -> Option<Lane> {
 
 pub(crate) fn diagnostic_name(cmd: &str) -> &'static str {
     COMMANDS.iter().find(|(name, _)| *name == cmd).map_or("other-command", |&(name, _)| name)
+}
+
+/// For what only the person decides about updates: it came over a window's
+/// connection.
+fn by_the_person(asker: Option<crate::agents::Window>) -> Result<(), String> {
+    asker.map(drop).ok_or_else(|| "What is updated, and when, is said in a Tonarius window alone.".into())
 }
 
 /// Shared account policy has a single writer.
@@ -518,6 +528,25 @@ pub fn dispatch_as(
         "set_copy_on_select" => call!(res args, crate::settings::set_copy_on_select, value: crate::settings::CopyOnSelect),
         "waiting_texts" => call!(res args, crate::settings::waiting_texts),
         "set_waiting_texts" => call!(res args, crate::settings::set_waiting_texts, value: tonarius_window::dto::WaitingTexts),
+        "update_settings" => call!(res args, crate::settings::update_settings),
+        // The person's alone: no tool of a session's comes this way, and one
+        // that found it would be refused here.
+        "set_cli_updates" => {
+            let a = call!(@args args, value: crate::settings::CliUpdates);
+            by_the_person(asker)?;
+            answer(crate::cli::set_cli_updates(a.value)?)
+        }
+        "set_app_updates" => {
+            let a = call!(@args args, value: crate::settings::AppUpdates);
+            by_the_person(asker)?;
+            answer(crate::settings::set_app_updates(a.value)?)
+        }
+        "cli_install" => {
+            let a = call!(@args args, provider: Provider, version: String);
+            by_the_person(asker)?;
+            crate::cli::cli_install(a.provider, a.version)?;
+            Ok(Value::Null)
+        }
         "cli_status" => call!(ok args, crate::cli::cli_status, provider: Provider),
         "cli_versions" => call!(ok args, crate::cli::cli_versions, provider: Provider),
         "cli_update_now" => call!(ok args, crate::cli::cli_update_now, provider: Provider),
@@ -924,8 +953,8 @@ mod tests {
         let r = dispatch("codex_defaults", json!({ "accountPath": "", "folder": up }));
         assert!(r.is_err_and(|e| e.starts_with("bad arguments")));
         // None given: nothing to read or run, and an answer all the same.
-        assert_eq!(dispatch("codex_models", json!({ "accountPath": "" })), Ok(json!([])));
-        assert_eq!(dispatch("claude_models", json!({ "accountPath": "" })), Ok(json!([])));
+        assert_eq!(dispatch("codex_models", json!({ "accountPath": "" })), Ok(json!({ "models": [], "lacks": null })));
+        assert_eq!(dispatch("claude_models", json!({ "accountPath": "" })), Ok(json!({ "models": [], "lacks": null })));
         assert!(dispatch("codex_defaults", json!({ "accountPath": "", "folder": "" })).is_ok());
         assert_eq!(dispatch("saved_title", json!({ "provider": "codex", "accountPath": "", "sessionId": "x" })), Ok(Value::Null));
     }
@@ -1072,6 +1101,28 @@ mod tests {
             let e = dispatch_as(cmd, args, window, 0, None, &AtomicBool::new(true)).unwrap_err();
             assert!(e.contains("no longer open"), "{cmd}, of a request nobody made: {e}");
         }
+    }
+
+    #[test]
+    fn what_is_updated_and_when_is_said_by_a_window_alone() {
+        let own = crate::settings::OwnSettings::new("corecmd-updates", None);
+        let window = || Some(crate::agents::Window::of(std::process::id()));
+        let said = |cmd: &str, args: Value| dispatch_as(cmd, args, window(), 0, None, &AtomicBool::new(true));
+        for (cmd, args) in [
+            ("set_cli_updates", json!({ "value": "automatic" })),
+            ("set_app_updates", json!({ "value": "never" })),
+            ("cli_install", json!({ "provider": "codex", "version": "99.0.0" })),
+        ] {
+            assert!(dispatch(cmd, args.clone()).unwrap_err().contains("in a Tonarius window alone"), "{cmd}");
+            // Nor by one of an environment, which has This PC's.
+            assert!(crate::core_volume::as_guest(&own.dir, || said(cmd, args.clone())).is_err(), "{cmd}");
+        }
+        assert!(!own.path().exists(), "nothing was saved");
+        assert!(said("cli_install", json!({ "provider": "codex", "version": "99.0.0" })).unwrap_err().contains("not on offer"));
+        assert!(said("set_cli_updates", json!({ "value": "always" })).is_err());
+        assert_eq!(said("set_cli_updates", json!({ "value": "automatic" })), Ok(json!("automatic")));
+        assert_eq!(said("set_app_updates", json!({ "value": "never" })), Ok(json!("never")));
+        assert_eq!(dispatch("update_settings", Value::Null), Ok(json!({ "cli": "automatic", "app": "never" })));
     }
 
     #[test]

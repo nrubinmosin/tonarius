@@ -64,7 +64,7 @@
 | [0009](adr/0009-modules-now-crates-later.md) | Modules now, crates later | Accepted |
 | [0011](adr/0011-private-data-dir-beside-the-exe.md) | Tonarius's data lives in one private folder beside the exe | Superseded in part by 0030 |
 | [0012](adr/0012-agents-over-mcp-with-notices.md) | Agents drive sessions over MCP; answers come back as notices | Accepted, reach narrowed by 0025 |
-| [0013](adr/0013-own-cli-binaries.md) | Tonarius ships and updates its own copies of the CLIs | Accepted |
+| [0013](adr/0013-own-cli-binaries.md) | Tonarius ships and updates its own copies of the CLIs | Accepted, amended by 0054 |
 | [0014](adr/0014-core-credential-behind-a-read-deny.md) | The core credential stays a bearer token behind a read deny | Superseded by 0021 |
 | [0015](adr/0015-the-page-gets-only-what-it-calls.md) | The page gets only the commands it calls | Superseded by 0030 |
 | [0016](adr/0016-tonarius-is-a-runtime.md) | Tonarius is a runtime, not a provider configurator | Accepted |
@@ -81,7 +81,7 @@
 | [0027](adr/0027-auto-handoff-for-leads.md) | Hand a lead off to a fresh conversation of its own at its turn's end | Superseded by 0030 |
 | [0028](adr/0028-writes-into-a-helper-come-from-above.md) | Only the sessions above a helper write into it; the person moves it | Accepted, amended by 0030 |
 | [0029](adr/0029-dependencies-move-by-hand.md) | Move every pin in the project's own commits; Dependabot only alerts | Superseded in part by 0030 |
-| [0030](adr/0030-scope-of-the-native-window.md) | A smaller Tonarius in a native GPUI window | Accepted, amended by 0036, 0038, 0046 and 0052 |
+| [0030](adr/0030-scope-of-the-native-window.md) | A smaller Tonarius in a native GPUI window | Accepted, amended by 0036, 0038, 0046, 0052 and 0054 |
 | [0031](adr/0031-one-lifecycle-record-per-session.md) | Keep one lifecycle record per session, from the CLIs' own signals | Accepted, amended by 0044 |
 | [0032](adr/0032-codex-helpers-on-app-server.md) | Run each Codex helper turn as one `codex app-server`, steered and stopped through it | Accepted |
 | [0033](adr/0033-helper-role-layers-appended.md) | Give leads and helpers their role layers in the system prompt, not as memory | Rejected |
@@ -101,10 +101,11 @@
 | [0047](adr/0047-where-library-entries-run.md) | This PC decides where a library entry runs, and every core holds to it | Accepted |
 | [0048](adr/0048-chats-run-on-the-clis-own-settings.md) | Start a chat with the settings a person picked, and nothing else | Accepted |
 | [0049](adr/0049-shared-hooks-run-only-what-the-person-approved.md) | A shared hook runs only what the person approved in the window | Accepted |
-| [0050](adr/0050-a-chat-gives-nothing-without-a-click.md) | A chat reads Tonarius's settings, and gives nothing without a click | Accepted, amended by 0053 |
+| [0050](adr/0050-a-chat-gives-nothing-without-a-click.md) | A chat reads Tonarius's settings, and gives nothing without a click | Accepted, amended by 0053 and 0054 |
 | [0051](adr/0051-files-between-an-environment-and-this-pc.md) | One file goes between an environment and This PC on the person's yes | Accepted |
 | [0052](adr/0052-windows-first-macos-experimental.md) | Windows comes first; macOS is experimental, built on GitHub alone | Accepted |
 | [0053](adr/0053-a-request-outlives-its-call.md) | A request to the person outlives its call, and a notice brings the outcome | Accepted |
+| [0054](adr/0054-a-cli-is-installed-on-the-persons-yes.md) | A CLI is installed on the person's yes, or by a setting they chose | Accepted |
 
 New decisions start from the [template](adr/0000-template.md).
 

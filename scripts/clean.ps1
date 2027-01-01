@@ -12,6 +12,7 @@
 # test-build/accounts, a git checkout or a folder holding one, notes, text or
 # patches by name, a set of shots holding anything else, anything in use or through a link; never `docker prune`
 # (docs/development.md, "What is kept where").
+[CmdletBinding()]
 param([switch]$Apply)
 . "$PSScriptRoot/clean-lib.ps1"
 

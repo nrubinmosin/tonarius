@@ -230,9 +230,19 @@ fn every_button_of_updates_asks_for_its_own_cli_and_place(cx: &mut TestAppContex
     hit(&mut f, &format!("settings-cli-check-claude-{id}"));
     assert_eq!((updates(&f.host).len(), updates(&guest)), (1, vec![json!({ "provider": "claude" })]));
 
+    // A version on offer: the button names it, and its click is for that one
+    // in that place.
+    let offer = json!({ "provider": "claude", "phase": "idle", "version": "2.1.330", "offer": { "version": "2.1.331", "why": "newer" } });
+    guest_tells(&mut f, &guest, super::super::event::CLI_STATUS, offer);
+    let say = s.read_with(f.cx, |v, cx| v.updates_say(cx));
+    assert!(say.contains("**Claude Code 2.1.331** is out for dev-box."), "{say}");
+    hit(&mut f, &format!("settings-cli-check-claude-{id}"));
+    assert_eq!(guest.calls_of(cmd::CLI_INSTALL), [json!({ "provider": "claude", "version": "2.1.331" })]);
+    assert!(f.host.calls_of(cmd::CLI_INSTALL).is_empty() && updates(&guest).len() == 1);
+
     demo::update_out(&f.host);
     let checks = f.host.calls_of(crate::desktop::cmd::UPDATE_CHECK).len();
-    assert!(drawn(&mut f, "settings-check-all-says"), "that it installs is said beside it");
+    assert!(drawn(&mut f, "settings-check-all-says"), "that it asks for the CLIs too is said beside it");
     hit(&mut f, "settings-check-all");
     assert_eq!(f.host.calls_of(crate::desktop::cmd::UPDATE_CHECK).len(), checks + 1);
     assert_eq!((updates(&f.host).len(), updates(&guest).len()), (3, 3));

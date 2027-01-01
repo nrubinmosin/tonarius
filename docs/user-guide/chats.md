@@ -252,7 +252,9 @@ The model and effort controls dim while the catalog says **Asking…**.
 Settings the CLI has saved, including Codex's model and effort, can appear
 while the list is still loading. **Start chat** can go ahead during the ask.
 If the catalog is unavailable, the dialog says so and asks again after the
-CLI is installed or you finish signing in. Clicking a checked setting
+CLI is installed or you finish signing in. It gives the reason where the CLI is
+not installed on this PC or in the environment, or is too old to run: a list
+Tonarius still had from before is shown then and may be out of date. Clicking a checked setting
 keeps it as it was.
 
 A model your files name that the CLI no longer lists is said to be **not in**

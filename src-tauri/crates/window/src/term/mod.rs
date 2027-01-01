@@ -556,7 +556,7 @@ impl TermPane {
             }),
         ];
         models.panes.borrow_mut().push(cx.weak_entity());
-        let cli_installed = models.status.read(cx).clis().iter().find(|s| s.provider == Some(spec.provider)).map(|s| s.version.is_some());
+        let cli_installed = models.status.read(cx).clis().iter().find(|s| s.provider == Some(spec.provider)).map(CliStatus::runs);
         let events = cx.spawn_in(window, async move |this, cx| pump(this, rx, cx).await);
         let (retry_tx, retry_rx) = futures::channel::mpsc::unbounded();
         cx.spawn(async move |this, cx| retry_sizes(this, retry_rx, cx).await).detach();
@@ -984,8 +984,8 @@ impl TermPane {
     }
 
     /// Start `asked` was refused (`why`): the CLI's status is asked afresh,
-    /// the pane still starting meanwhile. With no copy of the CLI it waits
-    /// for one (`Phase::ForCli`); one that came since the start was asked
+    /// the pane still starting meanwhile. With no copy of the CLI that can
+    /// start, none at all or one too old for this Tonarius, it waits for one (`Phase::ForCli`); one that came since the start was asked
     /// starts it again; otherwise, or with no status to go by, the start
     /// failed and the pane says why.
     fn refused(&mut self, asked: u64, why: String, cx: &mut Context<Self>) {
@@ -1005,21 +1005,21 @@ impl TermPane {
                     return;
                 }
                 if let Some(status) = status {
-                    let installed = status.version.is_some();
+                    let installed = status.runs();
                     // The answer may be older than an event the status bar
                     // took meanwhile: it goes in only where the bar knows
                     // nothing of this CLI, or no version where the answer has
                     // one (a first copy, once in, stays).
-                    let newer = this.cli(cx).is_none_or(|known| known.version.is_none() && installed);
+                    let newer = this.cli(cx).is_none_or(|known| !known.runs() && installed);
                     if newer {
                         this.models.status.update(cx, |v, cx| v.take_cli(status, cx));
                     }
                     // No copy, or one in since the start was asked: either
                     // way `on_cli` starts it once the bar has a version, the
                     // pane is shown and the core up; at once if all are so.
-                    let looping = this.cli(cx).is_some_and(|s| s.version.is_some()) && this.cli_restarts >= CLI_RESTARTS;
+                    let looping = this.cli(cx).is_some_and(CliStatus::runs) && this.cli_restarts >= CLI_RESTARTS;
                     if (!installed || this.cli_absent) && !looping {
-                        log::info!("{} {}: waits for Tonarius's first copy of the CLI", this.spec.start, this.spec.id);
+                        log::info!("{} {}: waits for a copy of the CLI that can start", this.spec.start, this.spec.id);
                         this.phase = Phase::ForCli;
                         this.on_cli(cx);
                         return;
@@ -1096,12 +1096,12 @@ impl TermPane {
     /// starts once it is, `set_shown`), and says how far the download has
     /// got otherwise.
     fn on_cli(&mut self, cx: &mut Context<Self>) {
-        self.cli_installed = self.cli(cx).map(|s| s.version.is_some());
+        self.cli_installed = self.cli(cx).map(CliStatus::runs);
         if self.phase != Phase::ForCli || self.adopt_gone {
             return;
         }
         let up = self.models.core.read(cx).link().state == LinkState::Up;
-        if self.shown && up && self.cli(cx).is_some_and(|s| s.version.is_some()) {
+        if self.shown && up && self.cli(cx).is_some_and(CliStatus::runs) {
             self.cli_restarts = self.cli_restarts.saturating_add(1);
             self.start(cx);
         } else {
@@ -1149,14 +1149,23 @@ impl TermPane {
         self.io.hold(on);
     }
 
-    /// Retry on the failed download's strip: the CLI's update pass, again.
-    fn retry_cli(&mut self, cx: &mut Context<Self>) {
+    /// The button of the strip (`cli_wait`): the person's yes to `install`, the
+    /// version it named, or with none on offer another look.
+    fn retry_cli(&mut self, install: Option<String>, cx: &mut Context<Self>) {
         let provider = self.spec.provider;
-        self.models.status.update(cx, |v, cx| v.retry_cli(provider, cx));
+        self.models.status.update(cx, |v, cx| match install {
+            Some(version) => v.install_cli(provider, version, cx),
+            None => v.retry_cli(provider, cx),
+        });
     }
 
-    /// What the pane says while it waits for its CLI, and whether that is a
-    /// failure, which offers Retry.
+    /// The version the strip's button would install.
+    fn cli_offer(&self, cx: &App) -> Option<String> {
+        Some(self.cli(cx)?.offer.as_ref()?.version.clone())
+    }
+
+    /// What the pane says while it waits for its CLI, and whether it waits for
+    /// the person: nothing comes before they click its button.
     pub(crate) fn cli_wait(&self, cx: &App) -> Option<(String, bool)> {
         if self.phase != Phase::ForCli {
             return None;
@@ -1166,6 +1175,12 @@ impl TermPane {
         let failed = status.and_then(|s| match (s.phase.as_str(), &s.error, &s.note) {
             ("error", Some(e), _) => Some(format!("Tonarius could not download {name}, which this chat runs: {e}")),
             ("error", None, _) => Some(format!("Tonarius could not download {name}, which this chat runs.")),
+            ("idle", _, _) if s.offer.is_some() => Some(match s.version.as_deref() {
+                Some(old) => {
+                    format!("{name} {old} is too old for this Tonarius, so this chat does not start until you download a newer one.")
+                }
+                None => format!("{name}, which this chat runs, is not installed here. It is downloaded once you say so."),
+            }),
             ("idle", _, Some(note)) => Some(format!("Tonarius has not installed {name}, which this chat runs: {note}")),
             _ => None,
         });
@@ -1178,7 +1193,8 @@ impl TermPane {
                 None if s.got > 0 => format!("{} MB so far", s.got >> 20),
                 None => "starting".to_owned(),
             },
-            None => "looking up its latest version".to_owned(),
+            None if status.is_some_and(|s| s.target.is_some()) => "starting".to_owned(),
+            None => return Some((format!("Looking up the newest version of {name}, which this chat runs."), false)),
         };
         Some((format!("Waiting for Tonarius to download {name} ({far}): the chat starts once it is in."), false))
     }
@@ -2709,15 +2725,17 @@ impl Render for TermPane {
                 .flex_col()
                 .children(said.lines().map(|line| div().child(SharedString::from(line.to_owned()))))
         });
-        // Waiting for the CLI's first download, or told it failed, with Retry.
+        // Waiting for a CLI that can start, or for the click that gets it one.
         let for_cli = self.cli_wait(cx).map(|(said, failed)| {
             let retry = failed.then(|| {
+                let install = self.cli_offer(cx);
+                let label = install.as_ref().map_or_else(|| "Retry".to_owned(), |version| format!("Download {version}"));
                 div()
                     .id("term-cli-retry")
                     .selector(|| "term-cli-retry".into())
                     .flex_none()
-                    .on_click(cx.listener(|this, _, _, cx| this.retry_cli(cx)))
-                    .child(crate::kit::face(&shell, "Retry"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.retry_cli(install.clone(), cx)))
+                    .child(crate::kit::face(&shell, label))
             });
             div()
                 .id("term-cli-wait")

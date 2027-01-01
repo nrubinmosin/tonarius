@@ -20,9 +20,9 @@
 //! names, read afresh once the folder is held, and every one an in-use hold
 //! covers.
 //!
-//! A record lost or garbled is rebuilt from the versions on disk whose files
-//! still match their sha256 (`cli.rs` `recover_in`); its marks are lost with
-//! it.
+//! A record lost or garbled is rebuilt from the versions on disk that passed
+//! their probe here and whose files still match their sha256 (`cli.rs`
+//! `recover_in`); its marks are lost with it.
 
 use super::canary::Canary;
 use serde::{Deserialize, Serialize};

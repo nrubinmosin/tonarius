@@ -28,9 +28,9 @@ it from running.
 - **The binary.** The test build's managed copy is the one to look at:
   `test-build/claude-cli/versions/<v>/claude.exe`,
   `test-build/codex-cli/versions/<v>/bin/codex.exe` (`state.json` there
-  names the current one). The test build installs the newest release like
-  any Tonarius: start it with `-Background` (or **Check** in Settings → Updates)
-  and it fetches the new version. A version the probe found wrong is in
+  names the current one). Started by `test-build.ps1`, the test build
+  installs the newest release by itself: start it with `-Background` (or click
+  **Check** in Settings → Updates) and it fetches the new version. A version the probe found wrong is in
   `state.json`'s `bad`, by `probe`, with the check it failed: that is already
   a finding. One rolled back from is there too, by `rollback`; the log names
   the sessions that failed and when they exited, not why, so to find what

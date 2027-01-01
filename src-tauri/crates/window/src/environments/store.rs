@@ -47,9 +47,12 @@ pub(crate) struct Store {
     /// The registry entry an offer was last asked for, by environment, as its
     /// fingerprint: an offer goes with the entry it was made for.
     offers_for: HashMap<String, String>,
-    /// The last look for updates was answered in full. Until then a row without
-    /// an offer says nothing.
+    /// The last look for updates was answered in full, or none is made by
+    /// itself. Until then a row without an offer says nothing.
     offers_known: bool,
+    /// What the last look answered in full found. It stands where none is
+    /// made by itself: the rows are read anew more often than a person asks.
+    offers_kept: Option<Environments>,
     guest_links: HashMap<String, (gpui::EntityId, [Subscription; 2])>,
     /// The one being made, and that it has been made: it has no row before
     /// the list is read again.
@@ -122,6 +125,7 @@ impl Store {
             offers_asked: HashMap::new(),
             offers_for: HashMap::new(),
             offers_known: false,
+            offers_kept: None,
             guest_links: HashMap::new(),
             last_making: None,
             made: None,
@@ -141,6 +145,7 @@ impl Store {
             self.list = None;
             self.checked = false;
             self.offers_known = false;
+            self.offers_kept = None;
             self.refresh(cx);
         }
     }
@@ -496,7 +501,7 @@ impl Store {
         };
         if self.offers && local.available && !local.environments.is_empty() && !self.offers_requested {
             self.offers_requested = true;
-            self.ask_offers(scope.clone(), cx);
+            self.ask_offers(scope.clone(), false, cx);
         }
         self.watch_guest_links(cx);
         self.ask_missing_offers(cx);
@@ -525,23 +530,42 @@ impl Store {
         });
     }
 
-    /// Looks for updates where there may be some and Docker answers. False:
-    /// it did not.
+    /// Looks for updates by itself, where there may be some and Docker
+    /// answers. False: it did not.
     pub(super) fn look_for_updates(&mut self, cx: &mut Context<Self>) -> bool {
         let up = self.models.core.read(cx).link().state == LinkState::Up;
         let looks = up && self.list.as_ref().is_some_and(|list| list.available && !list.environments.is_empty());
         if looks {
-            self.check_offers(cx);
+            self.ask_offers(Attachment::capture(&self.models.host), false, cx);
         }
         looks
     }
 
-    /// Looks for updates again.
+    /// The person's click: looks for updates, whatever the setting says.
     pub(super) fn check_offers(&mut self, cx: &mut Context<Self>) {
-        self.ask_offers(Attachment::capture(&self.models.host), cx);
+        self.ask_offers(Attachment::capture(&self.models.host), true, cx);
     }
 
-    fn ask_offers(&mut self, scope: Attachment, cx: &mut Context<Self>) {
+    /// Check again on an environment's page. One of another version waits for
+    /// its update, so that is what the click looks for.
+    pub(super) fn look_again(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        match id.filter(|id| self.mismatches(cx).iter().any(|(other, _)| other.as_str() == *id)) {
+            Some(id) => {
+                self.check_offers(cx);
+                self.check_status(Some(id.to_owned()), Attachment::capture(&self.models.host), cx);
+            }
+            None => self.refresh(cx),
+        }
+    }
+
+    /// Why updates are looked for only by hand, where they are.
+    pub(super) fn updates_off(&self) -> Option<&str> {
+        self.list.as_ref()?.updates_off.as_deref()
+    }
+
+    /// `by_hand`: the person clicked for it. Otherwise the host goes by the
+    /// setting, and may ask nobody.
+    fn ask_offers(&mut self, scope: Attachment, by_hand: bool, cx: &mut Context<Self>) {
         let epoch = self.epoch;
         // The core works out a mismatch's offer as it answers, so this
         // question covers every link that is one now.
@@ -551,16 +575,31 @@ impl Store {
         self.offers_for = self.rows().iter().map(|row| (row.id.clone(), row.fingerprint.clone())).collect();
         self.offers_known = false;
         cx.spawn(async move |this, cx| {
-            let result = ask::<Environments>(&scope, cmd::ENVIRONMENT_LIST, json!({"checkUpdates":true})).await;
+            let result = ask::<Environments>(&scope, cmd::ENVIRONMENT_LIST, json!({"checkUpdates":true,"manual":by_hand})).await;
             let _ = this.update(cx, |v, cx| {
-                if scope.ensure_current().is_err() || epoch != v.epoch {
+                // A click is not lost to a list read meanwhile: an offer is
+                // taken for the entry it was made for alone.
+                if scope.ensure_current().is_err() || (!by_hand && epoch != v.epoch) {
                     return;
                 }
                 if let Some(rows) = v.list.as_mut() {
                     let (answered, changed) = match result {
                         Ok(offers) if offers.revision == rows.revision => {
-                            let changed = rows.merge_offers(offers);
-                            (rows.update_error.is_none() && !rows.update_busy, changed)
+                            rows.updates_off.clone_from(&offers.updates_off);
+                            if !by_hand && offers.updates_off.is_some() {
+                                // Nobody was asked. What a click found or failed at stands.
+                                if let Some(kept) = v.offers_kept.clone().filter(|_| rows.update_error.is_none()) {
+                                    rows.merge_offers(kept);
+                                }
+                                (true, Vec::new())
+                            } else {
+                                let changed = rows.merge_offers(offers.clone());
+                                let answered = rows.update_error.is_none() && !rows.update_busy;
+                                if answered {
+                                    v.offers_kept = Some(offers);
+                                }
+                                (answered, changed)
+                            }
                         }
                         // Of another list: nothing of it was taken.
                         Ok(_) => (false, Vec::new()),
@@ -599,7 +638,7 @@ impl Store {
         });
         let changed = |row: &Environment| self.offers_for.get(&row.id) != Some(&row.fingerprint) && self.pending(&row.id, cx).is_none();
         if missing || self.rows().iter().any(changed) {
-            self.ask_offers(Attachment::capture(&self.models.host), cx);
+            self.ask_offers(Attachment::capture(&self.models.host), false, cx);
         }
     }
 

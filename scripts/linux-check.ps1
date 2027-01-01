@@ -17,6 +17,7 @@
 # The checkout goes in read-only, so the check leaves nothing behind in it. Runs
 # under pwsh on any host with Docker. scripts/gate.ps1 runs these tests too, with
 # the formatter and clippy before them.
+[CmdletBinding()]
 param(
     [string[]]$Filter = @(),
     [string[]]$Package = @(),

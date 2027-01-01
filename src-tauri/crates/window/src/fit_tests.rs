@@ -409,6 +409,7 @@ const OPENS: &[Opens] = &[
     popup("dialog-new-chat-asking", "newchat-create", "newchat"),
     popup("dialog-new-chat-codex-asking", "newchat-create", "newchat"),
     popup("dialog-new-chat-models-unavailable", "newchat-create", "newchat"),
+    popup("dialog-new-chat-models-too-old", "newchat-create", "newchat"),
     popup("dialog-new-chat-targets", "newchat-target-2", "newchat"),
     popup("dialog-new-chat-places", "newchat-target-0", "newchat-target-list"),
     popup("dialog-new-chat-stopped", "newchat-start", "newchat"),

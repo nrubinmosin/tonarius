@@ -73,7 +73,8 @@ Docker environments.
 
 - An Anthropic account for Claude Code and/or a ChatGPT account for Codex.
 - Git, for the worktree box.
-- No global `claude` or `codex` install is needed: Tonarius downloads its own.
+- No global `claude` or `codex` install is needed: Tonarius downloads its own, once you
+  say yes to it.
 
 ## Quick start
 
@@ -155,13 +156,13 @@ is passed at each start, not saved in the account.
 
 | Host | What for |
 | --- | --- |
-| `github.com` | checking for a newer Tonarius |
+| `github.com` | checking for a newer Tonarius, unless you turned that off |
 | `downloads.claude.ai` | downloading Claude Code and checking for a newer version |
 | `api.github.com`, `github.com` | the same for Codex, from `openai/codex` |
 | `api.anthropic.com` | a Claude account's usage limits, and the list of models with their context sizes |
 | `platform.claude.com` | renewing a Claude account's expired access token |
 | `chatgpt.com` | a Codex account's usage limits |
-| `raw.githubusercontent.com`, `github.com` | for Docker environments: which environment image is current, and Tonarius's Linux core |
+| `raw.githubusercontent.com`, `github.com` | for Docker environments: which environment image is current (only as you ask, if you turned the check for a newer Tonarius off), and Tonarius's Linux core |
 | `ghcr.io` | for Docker environments: the environment image |
 
 An update's setup is downloaded from the address that the release's
@@ -170,7 +171,8 @@ An update's setup is downloaded from the address that the release's
 For environments, the desktop app fetches the image details and the Linux core.
 Docker pulls the environment image, and any other image that you or a session
 ask for, from that image's registry. The core inside an environment downloads
-the CLIs and reads usage limits itself, from the hosts above.
+the CLIs, once you say yes there or chose automatic updates, and reads usage
+limits itself, from the hosts above.
 
 A web link you choose to open goes to your own browser. What Claude Code and Codex connect to is
 up to them, including when Tonarius runs them to list models.

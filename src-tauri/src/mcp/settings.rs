@@ -281,6 +281,8 @@ fn rows(settings: Settings, around: Around) -> Vec<Row> {
         trust_codex_hooks,
         copy_on_select,
         waiting_texts,
+        cli_updates,
+        app_updates,
         library,
     } = &settings;
     let LibrarySettings { source, instructions, no_instructions, skills, folders, audience, runs_on } = library;
@@ -298,6 +300,8 @@ fn rows(settings: Settings, around: Around) -> Vec<Row> {
         now("delegateAutoCompactTokens", json!(helpers.delegate_auto_compact_tokens)),
         now("copyOnSelect", json!(copy_word(*copy_on_select))),
         window("waitingTexts", json!({ "on": waiting, "texts": texts })),
+        window("cliUpdates", json!(cli_updates)),
+        window("appUpdates", json!(app_updates)),
         window("agentSettings", json!(agent_settings)),
         window("accountsRoot", json!(around.accounts_root)),
         window("settingsParents", json!({ "claude": claude, "codex": codex })),

@@ -1618,14 +1618,14 @@ fn new_chat_retries_models_after_install_and_sign_in(cx: &mut TestAppContext) {
     assert_eq!(d.calls(cmd::CLAUDE_MODELS).len(), 1);
     refresh(&mut d, Value::Null);
     assert!(!d.drawn("newchat-effort-0"));
-    assert!(d.host.resolve(cmd::CLAUDE_MODELS, Ok(json!([]))));
+    assert!(d.host.resolve(cmd::CLAUDE_MODELS, Ok(demo::listed(json!([])))));
     d.settle();
     assert!(d.drawn("newchat-effort-0"), "the installed CLI still needs a login");
     refresh(&mut d, json!("C:\\accounts\\anthropic\\work"));
     assert!(!d.drawn("newchat-effort-0"), "sign-in retries the failed ask");
     refresh(&mut d, Value::Null);
     assert_eq!(d.calls(cmd::CLAUDE_MODELS).len(), 4);
-    assert!(d.host.resolve(cmd::CLAUDE_MODELS, Ok(json!([]))));
+    assert!(d.host.resolve(cmd::CLAUDE_MODELS, Ok(demo::listed(json!([])))));
     d.settle();
     assert!(!d.drawn("newchat-effort-0"), "the older answer is obsolete");
     assert!(d.host.resolve(cmd::CLAUDE_MODELS, Ok(demo::claude_models())));
@@ -1636,7 +1636,7 @@ fn new_chat_retries_models_after_install_and_sign_in(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn new_chat_retries_models_when_usage_observes_a_sign_in(cx: &mut TestAppContext) {
-    let mut d = open_as(cx, |host| host.answer(cmd::CLAUDE_MODELS, json!([])));
+    let mut d = open_as(cx, |host| host.answer(cmd::CLAUDE_MODELS, demo::listed(json!([]))));
     let v = d.new_chat();
     let path = v.read_with(d.cx, |v, _| v.account.as_ref().unwrap().path.clone());
     let limits = |d: &mut D<'_>, signed_in| {
@@ -1656,9 +1656,33 @@ fn new_chat_retries_models_when_usage_observes_a_sign_in(cx: &mut TestAppContext
     assert_eq!(d.calls(cmd::CLAUDE_MODELS).len(), 2);
 }
 
+/// A list the CLI could not be asked for says why, with the models known from
+/// before too, and the next one that comes takes it back.
+#[gpui::test]
+fn new_chat_says_which_cli_a_model_list_lacks(cx: &mut TestAppContext) {
+    let mut d = open_as(cx, |host| {
+        host.answer(cmd::CLAUDE_MODELS, json!({ "models": [], "lacks": "missing" }));
+        let mut codex = demo::codex_models();
+        codex["lacks"] = json!("belowFloor");
+        host.answer(cmd::CODEX_MODELS, codex);
+    });
+    let v = d.new_chat();
+    let note = |d: &mut D<'_>| v.read_with(d.cx, |v, _| v.list_note());
+    assert_eq!(note(&mut d).as_deref(), Some("No model list: Claude Code is not installed on this PC."));
+    assert!(v.read_with(d.cx, |v, _| v.can_create()), "the chat itself offers the CLI");
+    d.host.answer(cmd::CLAUDE_MODELS, demo::claude_models());
+    d.mailbox.local(crate::identity::Target::ThisPc, crate::event::MODEL_REFRESH, json!({ "provider": "claude" }));
+    d.settle();
+    assert_eq!(note(&mut d), None, "installed meanwhile");
+    d.drive("newchat", "account 2");
+    d.settle();
+    assert_eq!(note(&mut d).as_deref(), Some("This list may be old: Codex on this PC is too old to run."));
+    assert!(v.read_with(d.cx, |v, _| v.model_entries().len() > 1));
+}
+
 #[gpui::test]
 fn new_chat_loads_a_successful_prefetch_after_an_unavailable_reply(cx: &mut TestAppContext) {
-    let mut d = open_as(cx, |host| host.answer(cmd::CLAUDE_MODELS, json!([])));
+    let mut d = open_as(cx, |host| host.answer(cmd::CLAUDE_MODELS, demo::listed(json!([]))));
     let v = d.new_chat();
     let path = v.read_with(d.cx, |v, _| v.account.as_ref().unwrap().path.clone());
     let ready = json!({ "provider": "claude", "accountPath": path, "catalogReady": true });
@@ -2021,7 +2045,7 @@ fn the_sentence_asks_for_a_model_only_past_the_clis_own_list(cx: &mut TestAppCon
     d.escape();
     // The core's stand-in where the CLI gave no list.
     let aliases = json!([{ "slug": "opus", "modelId": null, "displayName": "Opus", "efforts": ["low"], "more": false }]);
-    d.host.answer(cmd::CLAUDE_MODELS, aliases);
+    d.host.answer(cmd::CLAUDE_MODELS, demo::listed(aliases));
     d.host.answer(cmd::CLAUDE_DEFAULTS, model("claude-opus-5-6"));
     let v = d.new_chat();
     assert!(said(&mut d, &v).contains("It runs claude-opus-5-6 "), "{}", said(&mut d, &v));
@@ -2704,6 +2728,12 @@ fn sidebar_guest_creation_waits_for_a_readable_board_and_selects_only_one_row(cx
     d.mailbox.local(guest.binding().target, crate::event::MODEL_REFRESH, installed);
     d.settle();
     assert_eq!(guest.calls_of(cmd::CLAUDE_MODELS).len(), 2);
+    for _ in 0..2 {
+        assert!(guest.resolve(cmd::CLAUDE_MODELS, Ok(json!({ "models": [], "lacks": "missing" }))));
+    }
+    d.settle();
+    let note = dialog.read_with(d.cx, |v, _| v.list_note());
+    assert_eq!(note.as_deref(), Some("No model list: Claude Code is not installed in this environment."));
     d.click("newchat-create");
     assert_eq!(d.name(), None);
     let state = d.state();
@@ -3587,7 +3617,7 @@ fn a_model_the_cli_no_longer_lists_is_said_to_be_one(cx: &mut TestAppContext) {
         { "slug": "gpt-6", "displayName": "GPT-6", "efforts": ["low"] },
         { "slug": "gpt-5.5", "displayName": "GPT-5.5", "efforts": ["low"], "upgrade": "gpt-6" },
     ]);
-    assert!(d.host.resolve(cmd::CODEX_MODELS, Ok(list)));
+    assert!(d.host.resolve(cmd::CODEX_MODELS, Ok(demo::listed(list))));
     d.settle();
     assert!(d.drawn("newchat-model-unlisted") && !d.drawn("newchat-model-note"));
     // One it lists and means to replace: Codex asks as the chat starts.
@@ -4844,7 +4874,7 @@ fn the_accounts_models_are_not_waited_for(cx: &mut TestAppContext) {
     assert_eq!(v.read_with(d.cx, |v, _| v.model_entries().len()), 1, "no model is made up");
     assert!(d.host.resolve(
         cmd::CLAUDE_MODELS,
-        Ok(json!([{ "slug": "opus", "displayName": "Opus", "efforts": ["low", "high"], "defaultEffort": "low" }]))
+        Ok(demo::listed(json!([{ "slug": "opus", "displayName": "Opus", "efforts": ["low", "high"], "defaultEffort": "low" }])))
     ));
     d.settle();
     assert_eq!(v.read_with(d.cx, |v, _| v.model_entries().len()), 2);

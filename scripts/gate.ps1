@@ -18,6 +18,7 @@
 # nothing against the steps after it, so they run, and the gate still fails.
 # Ends on a summary of every step. The Windows unit tests are scripts/windows-tests.ps1: they run on a Windows host,
 # not in a container.
+[CmdletBinding()]
 param(
     [switch]$Windows,
     [ValidateSet('scripts', 'rust', 'windows', 'release', 'lint')]

@@ -40,6 +40,29 @@ try {
         }
     }
 
+    Check 'a script refuses a switch it does not know, before it does anything' {
+        # Without [CmdletBinding()], or a [Parameter()], which does the same, it
+        # would be dropped without a word, and the rest done.
+        $swallows = foreach ($file in Get-ChildItem -LiteralPath $PSScriptRoot -Filter *.ps1) {
+            $block = [Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$null).ParamBlock
+            # These two take none, and start a container.
+            if (-not $block -and $file.Name -cnotin 'fmt.ps1', 'docker-proxy-build-test.ps1') { continue }
+            $says = @($block.Attributes.TypeName.Name) + @($block.Parameters.Attributes.TypeName.Name)
+            if (-not ($says -ceq 'CmdletBinding' -or $says -ceq 'Parameter')) { $file.Name }
+        }
+        Assert-Equal ($swallows -join ', ') ''
+
+        # A copy, beside a lib.ps1 that only says it was reached: nothing here can build.
+        $alone = (New-Item -ItemType Directory 'alone').FullName
+        $script = Join-Path $alone 'test-build.ps1'
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'test-build.ps1') -Destination $script
+        Set-Content -LiteralPath (Join-Path $alone 'lib.ps1') -Value "throw 'reached lib.ps1'"
+        $said = & $pwsh -NoProfile -File $script -Run -AskForClis 2>&1 | Out-String
+        if ($said -notmatch 'reached lib.ps1') { throw "a switch it has: $said" }
+        $said = & $pwsh -NoProfile -File $script -Run -AskForCli5 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0 -or $said -match 'reached' -or $said -notmatch 'AskForCli5') { throw "exit ${LASTEXITCODE}: $said" }
+    }
+
     Check 'sh is found under strict mode: on PATH, else the one of the git there, else it says what is missing' {
         $was = $env:PATH
         $try = {

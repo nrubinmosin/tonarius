@@ -357,8 +357,9 @@ readers take off only a note Tonarius served (`without_note`,
 
 ### B4-S11. The Claude Code of the model ask
 
-The core prefetches on signed-in accounts. It uses the managed probe
-executable and existing argv. Both providers share a probe slot, held for
+The core prefetches on signed-in accounts. It uses the managed version current
+there, never one below the floor or one not agreed to, and existing argv; it
+downloads nothing ([B7-S3](b7-cli-downloads.md#b7-s3-the-permit)). Both providers share a probe slot, held for
 Claude Code through its exit and account-config lock. Both recheck sign-in
 at the background prefetch entry. Codex's process tree and output read
 have a shared deadline, including where a descendant inherits stdout.

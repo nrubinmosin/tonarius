@@ -1,5 +1,7 @@
 #Requires -Version 7.4
 # A second label scopes cleanup to this invocation.
+[CmdletBinding()]
+param()
 . "$PSScriptRoot/lib.ps1"
 # The environment image's plugins source, with buildx 0.39.1 and Compose 5.8.1.
 $client = 'docker:29.10.2-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439'

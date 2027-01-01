@@ -109,6 +109,8 @@ pub(super) struct Seen<'a> {
     pub accounts: Option<usize>,
     /// Its chat list is being written or held.
     pub held: bool,
+    /// Updates are looked for only as the person asks.
+    pub updates_off: bool,
 }
 
 impl Seen<'_> {
@@ -463,6 +465,8 @@ fn running(seen: &Seen<'_>, link: Option<LinkState>) -> Standing {
             let hint = if update {
                 // No window of this version can open those chats to end them.
                 "Its accounts and projects stay. If chats are open in it, stop its container in Docker Desktop first."
+            } else if seen.updates_off {
+                "Tonarius looks for its update only when you ask: choose Check again. What runs in it goes on."
             } else {
                 "Tonarius has found no update for it yet. What runs in it goes on."
             };

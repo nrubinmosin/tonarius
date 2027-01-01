@@ -8,14 +8,19 @@ use crate::demo::FakeHost;
 use crate::term::paste::Provider;
 use serde_json::{Value, json};
 
+/// The core's answer where it could ask the CLI, or had its list.
+pub fn listed(models: Value) -> Value {
+    json!({ "models": models, "lacks": null })
+}
+
 pub fn claude_models() -> Value {
-    json!([
+    listed(json!([
         { "slug": "opus", "modelId": "claude-opus-5-6", "displayName": "Opus 5.6", "defaultEffort": "high", "efforts": ["low", "medium", "high", "xhigh", "max"], "more": false,
           "effortHints": { "high": "deeper thinking" } },
         { "slug": "sonnet", "modelId": "claude-sonnet-5-6", "displayName": "Sonnet 5.6", "defaultEffort": "medium", "efforts": ["low", "medium", "high"], "more": false },
         { "slug": "claude-haiku-4-5", "modelId": "claude-haiku-4-5", "displayName": "Haiku 4.5", "defaultEffort": null, "efforts": [], "more": true },
         { "slug": "claude-opus-4-7", "modelId": "claude-opus-4-7", "displayName": "Opus 4.7", "defaultEffort": "high", "efforts": ["low", "medium", "high"], "more": true },
-    ])
+    ]))
 }
 
 pub fn claude_defaults() -> Value {
@@ -33,11 +38,11 @@ pub fn claude_defaults() -> Value {
 }
 
 pub fn codex_models() -> Value {
-    json!([
+    listed(json!([
         { "slug": "gpt-6", "displayName": "GPT-6", "defaultEffort": "medium", "efforts": ["low", "medium", "high"],
           "effortHints": { "low": "Fast responses with lighter reasoning", "high": "Greater reasoning depth for complex problems" } },
         { "slug": "gpt-6-mini", "displayName": "GPT-6 mini", "defaultEffort": "low", "efforts": ["low", "medium"] },
-    ])
+    ]))
 }
 
 pub fn codex_defaults() -> Value {
@@ -87,7 +92,13 @@ pub fn new_chat(host: &FakeHost, scene: &str) {
         }
         "dialog-new-chat-models-unavailable" => {
             host.answer(cmd::CLAUDE_DEFAULTS, nothing_set(Provider::Claude));
-            host.answer(cmd::CLAUDE_MODELS, json!([]));
+            host.answer(cmd::CLAUDE_MODELS, listed(json!([])));
+        }
+        // In an environment, with a list from before: the longest the line gets.
+        "dialog-new-chat-models-too-old" => {
+            let mut models = claude_models();
+            models["lacks"] = json!("belowFloor");
+            host.answer(cmd::CLAUDE_MODELS, models);
         }
         "dialog-new-chat-unread" => {
             let mut defaults = nothing_set(Provider::Claude);
@@ -151,7 +162,7 @@ pub fn new_chat(host: &FakeHost, scene: &str) {
             host.answer(cmd::CODEX_DEFAULTS, defaults);
             let mut models = codex_models();
             let older = json!({ "slug": "gpt-5.5", "displayName": "GPT-5.5", "defaultEffort": "medium", "efforts": ["low", "medium", "high"], "upgrade": "gpt-6" });
-            models.as_array_mut().unwrap().push(older);
+            models["models"].as_array_mut().unwrap().push(older);
             host.answer(cmd::CODEX_MODELS, models);
         }
         _ => {}
@@ -302,6 +313,7 @@ pub fn scenes() -> Vec<(&'static str, Vec<&'static str>)> {
         ("dialog-new-chat-asking", vec!["dialog new-chat"]),
         ("dialog-new-chat-codex-asking", vec!["dialog new-chat", "newchat account 3"]),
         ("dialog-new-chat-models-unavailable", vec!["dialog new-chat"]),
+        ("dialog-new-chat-models-too-old", vec!["dialog new-chat"]),
         ("dialog-new-chat-targets", vec!["dialog new-chat"]),
         ("dialog-new-chat-places", vec!["dialog new-chat", "newchat menu target"]),
         ("dialog-new-chat-stopped", vec!["dialog new-chat", "newchat target staging"]),

@@ -15,6 +15,8 @@
 //!                               turned away, the canary (`state`)
 //!   versions/<ver>/claude.exe   one directory per installed version
 //!   versions/<ver>/tonarius-install.json   its completion record
+//!   versions/<ver>/tonarius-passed.json    that it passed its probe here and was let be made
+//!                               current (`Proof`)
 //!   staging/<ver>-<random>/     a download in progress
 //!   in-use/<dir>                held (shared) by each process started from <dir>, and by a
 //!                               promotion until its flip (`in_use`)
@@ -34,11 +36,16 @@
 //! more; the one before stays, for the canary to roll back to when the new
 //! one's first sessions fail.
 //! A directory counts as installed by its record alone, so a crash
-//! mid-download or mid-unpack leaves nothing that passes for one.
+//! mid-download or mid-unpack leaves nothing that passes for one. With
+//! `state.json` lost or not to be read it is started or made current only
+//! with its proof: one that waits for its probe has none.
 //!
 //! Which version: always the newest the release pointer names, never below
 //! the floor compiled into this Tonarius (`floor`), never a step down from what
-//! runs, never one turned away (`choice`, ADR-0030).
+//! runs, never one turned away (`choice`, ADR-0030). When: on the person's yes
+//! to that exact version, or as soon as it is out where the setting says
+//! Automatic (`consent`, ADR-0054). Nothing is fetched, run or made current
+//! without the one or the other; going back to a version kept here asks nobody.
 //!
 //! This module is the machinery — layout, download, checksum, status, the
 //! periodic check, the rollback. Where a version comes from is each
@@ -47,6 +54,7 @@
 pub(crate) mod authenticode;
 mod canary;
 mod choice;
+pub(crate) mod consent;
 mod in_use;
 pub(crate) mod probe;
 pub(crate) use probe::Tree as ProbeTree;
@@ -64,15 +72,18 @@ pub(crate) use probe::covers as probe_covers;
 
 use crate::http;
 use crate::provider::Provider;
+use crate::settings::CliUpdates;
+pub(crate) use consent::Permit;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+use tonarius_window::dto::{CliLacks, CliOffer as Offer, CliOfferWhy as OfferWhy};
 
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 const EVENT: &str = "cli://status";
@@ -84,10 +95,14 @@ pub struct Source {
     /// The executable, relative to a version directory, `/`-separated.
     pub bin_rel: &'static str,
     pub latest: fn(&http::Agent) -> Result<String, String>,
-    /// Puts `version` into `dir`, an empty staging directory, and says what
-    /// it put there. What it leaves on failure goes with the directory.
-    pub fetch: fn(&http::Agent, &str, &Path, &mut dyn FnMut(u64, Option<u64>)) -> Result<Package, String>,
+    /// Puts the version permitted into `dir`, an empty staging directory, and
+    /// says what it put there. What it leaves on failure goes with the
+    /// directory.
+    pub(crate) fetch: fn(&http::Agent, &Permit, &Path, &mut Progress<'_>) -> Result<Package, String>,
 }
+
+/// Told how far a download has got; its Err ends the download.
+pub(crate) type Progress<'a> = dyn FnMut(u64, Option<u64>) -> Result<(), String> + 'a;
 
 /// What a fetch vouches for, from the release's own account of it: every
 /// file of the package. `validate` holds the staged directory to it.
@@ -124,7 +139,60 @@ struct RecordFile {
     sha256: Option<String>,
 }
 
+/// Beside the completion record: this version passed its probe here, and there
+/// was a permit to make it current. `state.json` names only such ones, but it can
+/// be lost, or not read, while another waits in `versions/` for its probe; what is
+/// taken from there without it (`recover_in`, `launch_unread`) is taken by this.
+const PROOF: &str = "tonarius-passed.json";
+
+#[derive(Serialize, Deserialize)]
+struct Proof {
+    /// The sha256 of the completion record it was given for.
+    record: String,
+}
+
+fn record_sha256(dir: &Path) -> std::io::Result<String> {
+    Ok(format!("{:x}", Sha256::digest(fs::read(dir.join(RECORD))?)))
+}
+
+fn proven(dir: &Path) -> bool {
+    let proof = || -> std::io::Result<bool> {
+        let path = dir.join(PROOF);
+        let meta = fs::symlink_metadata(&path)?;
+        let proof: Proof = serde_json::from_slice(&fs::read(&path)?)?;
+        Ok(meta.is_file() && !is_link(&meta) && proof.record == record_sha256(dir)?)
+    };
+    proof().unwrap_or(false)
+}
+
+/// Gives `dir` its proof, on disk before this returns. Whether it had none.
+fn prove(dir: &Path) -> Result<bool, String> {
+    if proven(dir) {
+        return Ok(false);
+    }
+    let write = || -> std::io::Result<()> {
+        let proof = serde_json::to_vec_pretty(&Proof { record: record_sha256(dir)? })?;
+        crate::secret::write_private_synced(&dir.join(PROOF), &proof)
+    };
+    write().map_err(|e| format!("write {PROOF}: {e}"))?;
+    Ok(true)
+}
+
+/// Takes it back: the version was turned away, or is not made current after all.
+fn unprove(dir: &Path) {
+    match fs::remove_file(dir.join(PROOF)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            crate::log::warn("cli", &format!("{}: {e}", dir.join(PROOF).display()));
+        }
+        _ => {}
+    }
+}
+
 fn source(provider: Provider) -> &'static Source {
+    #[cfg(test)]
+    if let Some(stand_in) = stand_in::get() {
+        return stand_in.source;
+    }
     match provider {
         Provider::Claude => &crate::claude::cli::SOURCE,
         Provider::Codex => &crate::codex::cli::SOURCE,
@@ -151,6 +219,14 @@ pub struct CliStatus {
     /// purpose rather than for want of anything newer.
     pub note: Option<String>,
     pub checked_at_ms: Option<u64>,
+    /// The version being installed now; a pass that only looks has none.
+    pub target: Option<String>,
+    /// What the person's yes (`cli_install`) would install.
+    pub offer: Option<Offer>,
+    /// `version` is older than the floor: nothing starts on it.
+    pub below_floor: bool,
+    /// Who says when a new version is installed here (`consent::setting`).
+    pub updates: CliUpdates,
 }
 
 fn state() -> &'static Mutex<HashMap<Provider, CliStatus>> {
@@ -158,16 +234,9 @@ fn state() -> &'static Mutex<HashMap<Provider, CliStatus>> {
     S.get_or_init(|| {
         let mut map = HashMap::new();
         for p in Provider::ALL {
-            map.insert(
-                p,
-                CliStatus {
-                    provider: Some(p),
-                    phase: "idle".into(),
-                    version: current_version(p),
-                    path: binary(p).map(|b| b.to_string_lossy().into_owned()).unwrap_or_default(),
-                    ..Default::default()
-                },
-            );
+            let mut status = CliStatus { provider: Some(p), phase: "idle".into(), ..Default::default() };
+            reread(p, &mut status);
+            map.insert(p, status);
         }
         Mutex::new(map)
     })
@@ -184,6 +253,10 @@ fn now_ms() -> u64 {
 // ---------------------------------------------------------------- layout --
 
 pub fn root(provider: Provider) -> PathBuf {
+    #[cfg(test)]
+    if let Some(stand_in) = stand_in::get() {
+        return stand_in.root;
+    }
     crate::paths::data_dir().join(source(provider).root_name)
 }
 
@@ -297,8 +370,9 @@ pub(crate) fn current_version(provider: Provider) -> Option<String> {
     current_in(&root(provider), source(provider).bin_rel).map(|c| c.version)
 }
 
-/// The managed copy the record names current, for Settings to show; None
-/// while there is none to start.
+/// The managed copy the record names current, for the live suite; None while
+/// there is none to start.
+#[cfg(test)]
 pub fn binary(provider: Provider) -> Option<PathBuf> {
     let src = source(provider);
     let root = root(provider);
@@ -314,10 +388,10 @@ pub fn binary(provider: Provider) -> Option<PathBuf> {
 /// Nothing else is started, the CLI on PATH included: only a managed copy has
 /// been through the checks a version passes before it runs (its signature or
 /// checksums, the probe, the floor), and a bare name
-/// is found wherever the process's search looks first. Tonarius installs its copy
-/// at its first start, so only that first download is waited for. The live
-/// suite's test executables, which keep no managed copy, take the one its
-/// script names (`live_cli`).
+/// is found wherever the process's search looks first. A start downloads
+/// nothing either: without a copy it is refused. The live suite's test
+/// executables, which keep no managed copy, take the one its script names
+/// (`live_cli`).
 fn launch(provider: Provider, session: Option<&str>) -> Result<(PathBuf, Option<InUse>), String> {
     let src = source(provider);
     let root = root(provider);
@@ -371,8 +445,8 @@ const HOLD_TRIES: u32 = 5;
 /// has been installed yet or what is there is damaged; an Err rather than a
 /// start without the hold: the sweep could later take the folder from under
 /// the process. An Err too for a current version below `floor`: a Tonarius
-/// release that raised its floor runs nothing older until the next pass
-/// moves it. With the record there and not to be read, see `launch_unread`.
+/// release that raised its floor runs nothing older, and waits for the word
+/// that moves it (`consent`). With the record there and not to be read, see `launch_unread`.
 fn launch_in(root: &Path, bin_rel: &str, floor: &str) -> Result<(PathBuf, String, InUse), String> {
     let mut why = String::new();
     let mut unread = false;
@@ -395,8 +469,8 @@ fn launch_in(root: &Path, bin_rel: &str, floor: &str) -> Result<(PathBuf, String
             }
             Err(NoCurrent::NotInstalled) => {
                 return Err(format!(
-                    "not started: Tonarius has not installed this CLI in {} yet; it downloads it at its start, and Settings → Updates \
-                     shows how far it has got",
+                    "not started: Tonarius has not installed this CLI in {} yet; the person installs it in Tonarius's window, \
+                     Settings → Updates",
                     root.display()
                 ))
             }
@@ -409,7 +483,8 @@ fn launch_in(root: &Path, bin_rel: &str, floor: &str) -> Result<(PathBuf, String
         };
         if version_cmp(&c.version, floor).is_lt() {
             return Err(format!(
-                "not started: version {} is older than {floor}, the oldest this Tonarius lets run; Settings → Updates installs a newer one",
+                "not started: version {} is older than {floor}, the oldest this Tonarius lets run; the person installs a newer one in \
+                 Tonarius's window, Settings → Updates",
                 c.version
             ));
         }
@@ -431,11 +506,10 @@ fn launch_in(root: &Path, bin_rel: &str, floor: &str) -> Result<(PathBuf, String
 /// A start with the record there and not to be read, which may last: the access
 /// rights may refuse it. It goes by what the record named when this process last
 /// read it, and else by the versions on disk, as `recover_in` would had the
-/// record been lost: the newest at or above `floor`, either only where its every
-/// file verifies. The newest may be one a pass has yet to probe, or one rolled
-/// back from; only the record tells. It is left as it is, and nothing is swept
-/// while it does not read (`prune_in`), so what it says holds again as soon as
-/// it does.
+/// record been lost: the newest at or above `floor`, either only where it has its
+/// proof (`proven`) and its every file verifies. The record is left as it is, and
+/// nothing is swept while it does not read (`prune_in`), so what it says holds
+/// again as soon as it does.
 fn launch_unread(root: &Path, bin_rel: &str, floor: &str, why: &str) -> Result<(PathBuf, String, InUse), String> {
     let last = state::last_current(root);
     let mut versions = installed_all(root, bin_rel);
@@ -448,6 +522,10 @@ fn launch_unread(root: &Path, bin_rel: &str, floor: &str, why: &str) -> Result<(
         // and a sweep with it.
         let Some(held) = in_use::hold(root, &dir) else { continue };
         let path = root.join("versions").join(&dir);
+        if !proven(&path) {
+            crate::log::info("cli", &format!("not starting versions/{dir}: it has not passed its probe here"));
+            continue;
+        }
         match reverify(&path, &record) {
             Ok(()) => {
                 crate::log::warn("cli", &format!("{why}; starting versions/{dir}, which is whole"));
@@ -457,54 +535,85 @@ fn launch_unread(root: &Path, bin_rel: &str, floor: &str, why: &str) -> Result<(
         }
     }
     Err(format!(
-        "not started: {why}. It says which version of this CLI to start, and no version beside it is whole. Another program may hold the \
+        "not started: {why}. It says which version of this CLI to start, and no version beside it is whole and has passed its checks here. Another program may hold the \
          file, or your account may not be allowed to open it. Once it is moved out of that folder, Settings → Updates installs the CLI again"
     ))
 }
 
 // ------------------------------------------------------- first install --
 
-/// Update passes finished, per provider: a wait for the first install tells
-/// by it that a pass has ended since it began.
-static PASSES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+/// Whether a pass has ended in this process, per provider.
+static LOOKED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 
 /// How often a wait for the first install looks again.
 const AWAIT_EVERY: Duration = Duration::from_millis(250);
 
-/// For a start that came before Tonarius's first copy of the CLI: waits, at
-/// most `at_most`, for the update pass that installs it, and starts one if
-/// none is under way (a first download that failed is not tried again for
-/// hours otherwise). Ok at once where a copy is current, or the record is
-/// damaged rather than empty: `launch` says what is wrong then. An Err
-/// saying why where the pass ended with nothing installed, or `go_on` (asked
-/// at every look) says the start is off. A chat's pane does its waiting
-/// itself, on the status the window has (term/ `Phase::ForCli`); this is for
-/// a helper's turn, whose caller would otherwise be refused at once.
+/// What of a CLI keeps a start waiting, or has it refused.
+#[derive(Debug, PartialEq)]
+enum Lacks {
+    /// None is installed.
+    Copy,
+    /// The one current is this version, below the floor.
+    Newer(String),
+}
+
+/// Why `provider`'s CLI cannot be asked anything, for the window to say: there is
+/// none here, or one below the floor. None for a damaged one too, which a launch
+/// says.
+pub(crate) fn lacks(provider: Provider) -> Option<CliLacks> {
+    lacks_in(&root(provider), source(provider).bin_rel, floor(provider)).map(|lacks| match lacks {
+        Lacks::Copy => CliLacks::Missing,
+        Lacks::Newer(_) => CliLacks::BelowFloor,
+    })
+}
+
+/// The version sessions start from, where it may run.
+pub(crate) fn runnable_version(provider: Provider) -> Option<String> {
+    runnable_in(&root(provider), source(provider).bin_rel, floor(provider))
+}
+
+fn lacks_in(root: &Path, bin_rel: &str, floor: &str) -> Option<Lacks> {
+    match current_or_why(root, bin_rel) {
+        Err(NoCurrent::NotInstalled) => Some(Lacks::Copy),
+        Ok(c) if version_cmp(&c.version, floor).is_lt() => Some(Lacks::Newer(c.version)),
+        _ => None,
+    }
+}
+
+/// For a helper's turn that came before Tonarius's first copy of its CLI, or
+/// before one at the floor. It
+/// starts no download: whoever asked for the turn is no person who could say
+/// yes to one. An install already agreed to and on its way is waited for, at
+/// most `at_most`; without one the turn is refused at once, saying where the
+/// person says yes. Ok where a copy that may run is current, or the record is damaged
+/// rather than empty: `launch` says what is wrong then. An Err too once
+/// `go_on` (asked at every look) says the start is off. A chat's pane waits by
+/// itself, on the status the window has (term/ `Phase::ForCli`).
 pub fn await_install(provider: Provider, at_most: Duration, go_on: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
-    // A unit test's helper waits for no download, nor starts one: it finds
-    // no CLI as it would before, or takes the live suite's (`launch`). Its
-    // tests stand in for the pass (`await_in`).
-    if cfg!(test) {
+    // A unit test's helper waits for nothing: it finds no CLI as it would
+    // before, or takes the live suite's (`launch`). Its tests stand in for
+    // the pass (`await_in`), or for its source (`stand_in`).
+    #[cfg(test)]
+    if stand_in::get().is_none() {
         return Ok(());
     }
     let src = source(provider);
     let root = root(provider);
     let name = canary::name_of(provider);
-    let missing = || matches!(current_or_why(&root, src.bin_rel), Err(NoCurrent::NotInstalled));
-    // A record lost is rebuilt from the versions on disk, as `launch` does;
-    // once only: mid-pass, a version promoted and not yet probed is there too.
-    if missing() && recover_in(&root, src.bin_rel, floor(provider)) {
+    let floor = floor(provider);
+    let lacks = || lacks_in(&root, src.bin_rel, floor);
+    let missing = || lacks().is_some();
+    // A record lost is rebuilt from the versions on disk, as `launch` does.
+    if missing() && recover_in(&root, src.bin_rel, floor) {
         return Ok(());
     }
-    let passes = || (PASSES[provider.index()].load(Ordering::SeqCst), BUSY[provider.index()].load(Ordering::SeqCst));
-    let mut kick = || cli_update_now(provider);
     let why_not = || {
         let s = cli_status(provider);
-        match (s.error, s.note) {
-            (Some(e), _) => format!("Tonarius could not download {name}: {e}"),
-            (None, Some(note)) => format!("Tonarius has not installed {name}: {note}"),
-            (None, None) => format!("Tonarius has not installed {name}"),
-        }
+        let has = match lacks() {
+            Some(Lacks::Newer(version)) => Some((version, floor)),
+            _ => None,
+        };
+        not_installed(name, has, crate::core_volume::root().is_some(), s.error.or(s.note))
     };
     let progress = || {
         let s = cli_status(provider);
@@ -514,18 +623,46 @@ pub fn await_install(provider: Provider, at_most: Duration, go_on: &dyn Fn() -> 
             _ => "looking up its version".into(),
         }
     };
-    let waits = Waits { missing: &missing, passes: &passes, why_not: &why_not, progress: &progress, go_on, at_most, every: AWAIT_EVERY };
-    await_in(name, waits, &mut kick)
+    let coming = || coming(provider);
+    await_in(name, Waits { missing: &missing, coming: &coming, why_not: &why_not, progress: &progress, go_on, at_most, every: AWAIT_EVERY })
+}
+
+/// Why a helper does not start without its CLI, for the session that asked:
+/// the way on is the person's. `has`: the version there, and the floor it is
+/// below.
+fn not_installed(name: &str, has: Option<(String, &str)>, guest: bool, last: Option<String>) -> String {
+    let place = if guest { "in this environment" } else { "on this PC" };
+    let is = match has {
+        Some((version, floor)) => format!("{version} {place}, older than {floor}, the oldest this Tonarius lets run"),
+        None => format!("not installed {place}"),
+    };
+    let last = last.map(|why| format!(" The last try: {why}.")).unwrap_or_default();
+    format!(
+        "{name} is {is}, and a helper's start downloads nothing.{last} Only the person can have it installed, in \
+         Tonarius's window, Settings → Updates; no tool does it. Tell them, and start the helper again once it is in"
+    )
+}
+
+/// Whether a version somebody agreed to is on its way in: a yes not taken up
+/// yet, the install under way, or with Automatic the pass that would find it.
+fn coming(provider: Provider) -> bool {
+    // In this order: a pass takes the yes and names its target in one hold of
+    // the status (`update_inner`).
+    if consent::yes_waits(provider) || state().lock().is_ok_and(|all| all.get(&provider).is_some_and(|s| s.target.is_some())) {
+        return true;
+    }
+    let (busy, looked) = (&BUSY[provider.index()], &LOOKED[provider.index()]);
+    consent::setting() == CliUpdates::Automatic && (busy.load(Ordering::SeqCst) || !looked.load(Ordering::SeqCst))
 }
 
 /// What `await_in` looks at, as closures so a test can stand in for the
 /// update pass.
 struct Waits<'a> {
-    /// Nothing is current yet.
+    /// Nothing that may run is current yet.
     missing: &'a dyn Fn() -> bool,
-    /// Passes finished so far, and whether one is under way.
-    passes: &'a dyn Fn() -> (u64, bool),
-    /// What the last pass said, for a pass that ended with nothing installed.
+    /// An install that was agreed to is on its way (`coming`).
+    coming: &'a dyn Fn() -> bool,
+    /// Why there is no copy and none to wait for.
     why_not: &'a dyn Fn() -> String,
     /// How far the download has got, for a wait past `at_most`.
     progress: &'a dyn Fn() -> String,
@@ -534,45 +671,27 @@ struct Waits<'a> {
     every: Duration,
 }
 
-fn await_in(name: &str, w: Waits, kick: &mut dyn FnMut()) -> Result<(), String> {
-    if !(w.missing)() {
-        return Ok(());
-    }
-    // One already off starts no download.
-    (w.go_on)()?;
-    let (seen, busy) = (w.passes)();
-    let mut kicked = !busy;
-    if kicked {
-        kick();
-    }
-    crate::log::info("cli", &format!("a start waits for Tonarius's first copy of {name}"));
+fn await_in(name: &str, w: Waits) -> Result<(), String> {
     let since = std::time::Instant::now();
-    loop {
+    let mut told = false;
+    while (w.missing)() {
         (w.go_on)()?;
-        if !(w.missing)() {
-            return Ok(());
-        }
-        let (done, busy) = (w.passes)();
-        // The pass seen under way ended and was counted before this wait
-        // read the count: none is left to wait for, so one is started.
-        if done == seen && !busy && !kicked {
-            kicked = true;
-            kick();
-        }
-        if done > seen && !busy {
-            return Err(format!(
-                "not started: {}; Retry on the status bar's {name} chip, or Settings → Updates, tries again",
-                (w.why_not)()
-            ));
+        // One that ended may have put the copy in since the look above.
+        if !(w.coming)() {
+            return if (w.missing)() { Err(format!("not started: {}", (w.why_not)())) } else { Ok(()) };
         }
         if since.elapsed() >= w.at_most {
             return Err(format!(
-                "not started: Tonarius is still downloading {name}, its first copy ({}); start it again once the download is in",
+                "not started: Tonarius is still installing {name} ({}); start it again once the download is in",
                 (w.progress)()
             ));
         }
+        if !std::mem::replace(&mut told, true) {
+            crate::log::info("cli", &format!("a start waits for {name} to be installed"));
+        }
         std::thread::sleep(w.every);
     }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- status --
@@ -587,18 +706,109 @@ fn publish(provider: Provider, f: impl FnOnce(&mut CliStatus)) {
     crate::emit::to_ui(EVENT, snapshot);
 }
 
-/// The status as this process last published it, with the version read
+/// The status as this process last published it, with what the tree says read
 /// afresh: the core's rollback moves `current` without this process's pass.
 pub fn cli_status(provider: Provider) -> CliStatus {
     let mut s = state().lock().ok().and_then(|m| m.get(&provider).cloned()).unwrap_or_default();
-    s.version = current_version(provider);
-    s.path = binary(provider).map(|b| b.to_string_lossy().into_owned()).unwrap_or_default();
+    reread(provider, &mut s);
     s
 }
 
-/// A click on the status-bar field: check now, install if newer.
+/// What of `s` the tree and the settings say: the version and what a yes would
+/// put in its place, by the newest version the last look found.
+fn reread(provider: Provider, s: &mut CliStatus) {
+    let (root, bin_rel, floor) = (root(provider), source(provider).bin_rel, floor(provider));
+    let record = state::read_in(&root).unwrap_or_default();
+    let current = current_of(&root, bin_rel, record.clone()).ok();
+    s.path = current.as_ref().map(|c| root.join("versions").join(&c.dir).join(bin_rel).to_string_lossy().into_owned()).unwrap_or_default();
+    s.version = current.map(|c| c.version);
+    s.below_floor = s.version.as_deref().is_some_and(|v| version_cmp(v, floor).is_lt());
+    s.offer = s.latest.as_deref().and_then(|latest| offer_of(s.version.as_deref(), floor, &record.bad_whys(), latest));
+    s.updates = consent::setting();
+    if let Some(offer) = &s.offer {
+        consent::show(provider, &offer.version);
+    }
+}
+
+/// What a yes would install, `latest` being the newest the last look found:
+/// what the pass would take (`choice::plan`), unless it runs already.
+fn offer_of(current: Option<&str>, floor: &str, bad: &std::collections::BTreeMap<String, String>, latest: &str) -> Option<Offer> {
+    let runs = current.filter(|c| version_cmp(c, floor).is_ge());
+    match choice::plan(runs, floor, bad, Ok(latest)) {
+        Ok(choice::Plan::Install(version)) if runs != Some(version.as_str()) => {
+            let why = match (current, runs) {
+                (None, _) => OfferWhy::Missing,
+                (Some(_), None) => OfferWhy::Required,
+                _ => OfferWhy::Newer,
+            };
+            Some(Offer { version, why })
+        }
+        _ => None,
+    }
+}
+
+/// Check, in the window: looks up the newest version now. It is installed
+/// where the setting says Automatic, and is on offer otherwise.
 pub fn cli_update_now(provider: Provider) {
-    std::thread::spawn(move || update(provider));
+    #[cfg(test)]
+    let stand_in = stand_in::get();
+    std::thread::spawn(move || {
+        #[cfg(test)]
+        stand_in::set(stand_in);
+        update(provider);
+    });
+}
+
+/// The person's yes, from the window: `version`, as it was shown to them, is
+/// installed and made current, and no other, whatever is newest by then. What
+/// comes of it is told by the status. An Err where it is not to be had: it was
+/// not on offer in this process, or Tonarius runs as administrator.
+pub fn cli_install(provider: Provider, version: String) -> Result<(), String> {
+    let version = sane_version(&version, "the window")?;
+    // The second of two yeses, the first one done.
+    if current_version(provider).as_deref() == Some(version.as_str()) {
+        return Ok(());
+    }
+    consent::on_offer(provider, &version)?;
+    if let Some(why) = held_for_elevation() {
+        return Err(why);
+    }
+    #[cfg(tonarius_test)]
+    if crate::fake_cli::offline_requested() {
+        return Err("no CLI is installed with the fake ones".into());
+    }
+    consent::say_yes(provider, &version)?;
+    crate::log::info("cli", &format!("{} {version}: the person said yes to installing it", provider.as_str()));
+    cli_update_now(provider);
+    Ok(())
+}
+
+/// Settings → Updates: who says when a new CLI version is installed. This PC's
+/// holds in its environments too, which take it from there alone.
+pub fn set_cli_updates(value: CliUpdates) -> Result<CliUpdates, String> {
+    if crate::core_volume::root().is_some() {
+        return Err("An environment's CLI updates follow This PC's setting.".into());
+    }
+    let was = consent::setting();
+    crate::settings::update(|s| s.cli_updates = value)?;
+    crate::log::info("cli", &format!("CLI updates: {value:?}"));
+    setting_changed(value == CliUpdates::Automatic && was != value);
+    Ok(value)
+}
+
+/// The services of this core run: a changed setting may start a pass.
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+/// The window is told of the setting with each CLI's status, and where `due` a
+/// pass goes by it at once. Before the core's own first pass nothing is
+/// started: an environment is told its setting before anything of it runs.
+pub(crate) fn setting_changed(due: bool) {
+    for provider in Provider::ALL {
+        publish(provider, |s| reread(provider, s));
+        if due && STARTED.load(Ordering::SeqCst) {
+            cli_update_now(provider);
+        }
+    }
 }
 
 /// What a manual rollback did.
@@ -628,10 +838,7 @@ pub fn cli_roll_back(provider: Provider, from: String) -> Result<RolledBack, Str
     crate::log::info("cli", &format!("{} rolled back by hand from {} to {}", provider.as_str(), done.from, done.to));
     // Read afresh inside the publish: a pass that has moved on since is not
     // shown the version rolled back to, and the path goes with the version.
-    publish(provider, |s| {
-        s.version = current_version(provider);
-        s.path = binary(provider).map(|b| b.to_string_lossy().into_owned()).unwrap_or_default();
-    });
+    publish(provider, |s| reread(provider, s));
     crate::emit::to_ui("cli://canary", serde_json::json!({ "provider": provider, "version": done.from }));
     Ok(done)
 }
@@ -797,8 +1004,8 @@ pub(crate) fn at_or_above(floor: &str, version: &str) -> Result<(), String> {
 
 /// Every file of an install held again to the sha256 its record kept, for a
 /// version rolled back to, reused or taken back after a lost record: it has
-/// sat on disk unwatched since it ran. Nothing but those files and the record
-/// may be in its folder either: one added since would run unchecked. A record
+/// sat on disk unwatched since it ran. Nothing but those files, the record and
+/// its proof may be in its folder either: one added since would run unchecked. A record
 /// without a hash for each file cannot be held so and is refused.
 fn reverify(dir: &Path, record: &Record) -> Result<(), String> {
     for f in &record.files {
@@ -815,7 +1022,7 @@ fn reverify(dir: &Path, record: &Record) -> Result<(), String> {
             return Err(format!("{} no longer matches its sha256", f.path));
         }
     }
-    let listed: std::collections::HashSet<&str> = record.files.iter().map(|f| f.path.as_str()).chain([RECORD]).collect();
+    let listed: std::collections::HashSet<&str> = record.files.iter().map(|f| f.path.as_str()).chain([RECORD, PROOF]).collect();
     match unlisted(dir, "", &listed)? {
         Some(stray) => Err(format!("{stray:?} is in its folder but not in its record")),
         None => Ok(()),
@@ -823,8 +1030,9 @@ fn reverify(dir: &Path, record: &Record) -> Result<(), String> {
 }
 
 /// Startup: one update pass right away, then one every few hours. The first
-/// pass is what installs the CLIs on a fresh machine, so it is not delayed.
+/// is not delayed: on a fresh machine it finds what there is to say yes to.
 pub fn refresh_periodically() {
+    STARTED.store(true, Ordering::SeqCst);
     for provider in Provider::ALL {
         std::thread::spawn(move || loop {
             update(provider);
@@ -901,11 +1109,12 @@ pub(crate) fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 /// Streams `url` into `part`, hashing as it goes, and returns the sha256 hex.
-/// The caller compares it and decides what the file becomes.
-pub fn download_to(agent: &http::Agent, url: &str, part: &Path, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<String, String> {
+/// The caller compares it and decides what the file becomes. An Err of
+/// `progress` ends it, what was written so far left in `part`.
+pub(crate) fn download_to(agent: &http::Agent, url: &str, part: &Path, progress: &mut Progress<'_>) -> Result<String, String> {
     let resp = agent.get(url).call().map_err(|e| format!("download: {e}"))?;
     let total = resp.header("Content-Length").and_then(|s| s.parse::<u64>().ok());
-    progress(0, total);
+    progress(0, total)?;
 
     let mut file = fs::File::create(part).map_err(|e| format!("create {}: {e}", part.display()))?;
     let mut hasher = Sha256::new();
@@ -923,7 +1132,10 @@ pub fn download_to(agent: &http::Agent, url: &str, part: &Path, progress: &mut d
         // 200ms is plenty for a progress label.
         if last_report.elapsed() > Duration::from_millis(200) {
             last_report = std::time::Instant::now();
-            progress(got, total);
+            if let Err(why) = progress(got, total) {
+                write_err = Some(why);
+                return Err(String::new());
+            }
         }
         Ok(())
     })
@@ -955,10 +1167,8 @@ fn update_with(provider: Provider, pass: impl Fn(Provider)) {
     loop {
         again.store(false, Ordering::SeqCst);
         pass(provider);
+        LOOKED[provider.index()].store(true, Ordering::SeqCst);
         busy.store(false, Ordering::SeqCst);
-        // Counted once the flag is down: a wait that saw this pass under way
-        // sees it ended before it sees it counted (`await_in`).
-        PASSES[provider.index()].fetch_add(1, Ordering::SeqCst);
         // Asked again meanwhile, and nobody else took the pass up since.
         if !again.load(Ordering::SeqCst) || busy.swap(true, Ordering::SeqCst) {
             break;
@@ -1011,11 +1221,11 @@ pub(crate) fn fake_smoke_assert_no_update(provider: Provider) {
 fn pass(provider: Provider) {
     let before = current_version(provider);
     let result = update_inner(provider);
-    let version = current_version(provider);
     publish(provider, |s| {
         s.checked_at_ms = Some(now_ms());
         s.got = 0;
         s.total = None;
+        s.target = None;
         match &result {
             Ok(note) => {
                 s.phase = "idle".into();
@@ -1028,11 +1238,13 @@ fn pass(provider: Provider) {
                 s.note = None;
             }
         }
-        s.version.clone_from(&version);
-        s.path = binary(provider).map(|b| b.to_string_lossy().into_owned()).unwrap_or_default();
+        reread(provider, s);
     });
-    if version.is_some() && version != before {
-        crate::chat_models::cli_installed(provider);
+    // Another version is there to be asked for its models: one switched to on its
+    // permit, or taken back with a lost record. A look alone, and one below the
+    // floor, tell nobody.
+    if let Some(version) = runnable_version(provider).filter(|now| Some(now) != before.as_ref()) {
+        lists_due(provider, &version);
     }
     match result {
         Err(e) => crate::log::warn("cli", &format!("{} update failed: {e}", provider.as_str())),
@@ -1041,14 +1253,33 @@ fn pass(provider: Provider) {
     }
 }
 
-/// One pass: what the release pointer names, made current. Ok with a note
-/// where `current` was left where it is on purpose.
+/// The model lists are asked for again, of the version current now.
+fn lists_due(provider: Provider, version: &str) {
+    #[cfg(test)]
+    if let Some(stand_in) = stand_in::get() {
+        return stand_in.steps.at("lists", version);
+    }
+    crate::log::info("cli", &format!("asking {} {version} for its models", provider.as_str()));
+    crate::chat_models::cli_installed(provider);
+}
+
+/// One pass: the version a yes waits for, made current; without one, what the
+/// release pointer names, where the setting permits it (`consent`). Ok with a
+/// note where `current` was left where it is on purpose.
 fn update_inner(provider: Provider) -> Result<Option<String>, String> {
     let root = root(provider);
+    let mut yes = None;
     publish(provider, |s| {
+        yes = consent::take_yes(provider);
+        s.target = yes.as_ref().map(|permit| permit.version().to_string());
         s.phase = "checking".into();
         s.error = None;
     });
+    // Before the pass drops their marks: one shown before it was turned away
+    // is not to be had by a yes given on that old screen.
+    if let Ok(record) = state::read_in(&root) {
+        consent::withdraw(provider, record.bad.keys());
+    }
     if let Some(why) = held_for_elevation() {
         return Ok(Some(why));
     }
@@ -1056,29 +1287,46 @@ fn update_inner(provider: Provider) -> Result<Option<String>, String> {
     // A client that cannot be made fails the lookup and the download as an
     // unreachable server would.
     let agent = http().map_err(|e| format!("no HTTP client: {e}"));
-    let latest = agent.as_ref().map_err(String::clone).and_then(|a| (src.latest)(a));
-    if let Ok(l) = &latest {
-        publish(provider, |s| s.latest = Some(l.clone()));
-    }
-    let probe = |exe: &Path, version: &str| probe_in(&root, provider, exe, version);
-    let mut progress = |got: u64, total: Option<u64>| {
-        publish(provider, |s| {
-            s.got = got;
-            s.total = total;
-        });
+    let look = || {
+        let latest = agent.as_ref().map_err(String::clone).and_then(|a| (src.latest)(a));
+        if let Ok(l) = &latest {
+            publish(provider, |s| s.latest = Some(l.clone()));
+        }
+        latest
     };
-    let mut fetch = |version: &str, dir: &Path| {
+    let probe = |exe: &Path, version: &str| probe_in(&root, provider, exe, version);
+    let mut fetch = |permit: &Permit, dir: &Path| {
+        let version = permit.version();
         crate::log::info("cli", &format!("downloading {} {version}", provider.as_str()));
         publish(provider, |s| {
             s.phase = "downloading".into();
+            s.target = Some(version.to_string());
             s.got = 0;
             s.total = None;
         });
+        let mut progress = |got: u64, total: Option<u64>| {
+            permit.stands()?;
+            publish(provider, |s| {
+                s.got = got;
+                s.total = total;
+            });
+            Ok(())
+        };
         let agent = agent.as_ref().map_err(String::clone)?;
-        (src.fetch)(agent, version, dir, &mut progress)
+        (src.fetch)(agent, permit, dir, &mut progress)
     };
+    if let Some(permit) = yes {
+        let done = take_in(&root, src.bin_rel, floor(provider), &permit, &probe, &mut fetch);
+        // It may be gone from the release: what is on offer then is what there
+        // is now, and the failure is told beside it.
+        if done.is_err() {
+            let _ = look();
+        }
+        return done;
+    }
+    let latest = look();
     let latest = latest.as_ref().map(String::as_str).map_err(String::as_str);
-    pass_in(&root, src.bin_rel, floor(provider), latest, &probe, &mut fetch)
+    pass_in(&root, src.bin_rel, floor(provider), latest, &consent::by_setting, &probe, &mut fetch)
 }
 
 /// Why the pass changes nothing in a process that runs as administrator: a
@@ -1086,6 +1334,9 @@ fn update_inner(provider: Provider) -> Result<Option<String>, String> {
 /// nothing of Tonarius's runs a CLI elevated (elevation.rs, F11). Nothing is
 /// fetched or turned away meanwhile; the next pass of a Tonarius not run so goes on.
 fn held_for_elevation() -> Option<String> {
+    // It runs no CLI.
+    #[cfg(test)]
+    stand_in::get().is_none().then_some(())?;
     crate::elevation::refusal().map(|why| format!("no CLI update while Tonarius runs as administrator: {why}"))
 }
 
@@ -1093,6 +1344,11 @@ fn held_for_elevation() -> Option<String> {
 /// pass sweeps if this one cannot. A scratch home not to be had is Tonarius's
 /// fault, not the version's.
 fn probe_in(root: &Path, provider: Provider, exe: &Path, version: &str) -> Result<(), probe::Failed> {
+    #[cfg(test)]
+    if let Some(stand_in) = stand_in::get() {
+        stand_in.steps.at("probe", version);
+        return Ok(());
+    }
     let home = clean_staging(root).map_err(probe::Failed::Unasked)?.join(format!("probe-{}", crate::secret::random_hex(4)));
     fs::create_dir(&home).map_err(|e| probe::Failed::Unasked(format!("mkdir {}: {e}", home.display())))?;
     crate::log::info("cli", &format!("probing {} {version}", provider.as_str()));
@@ -1101,18 +1357,26 @@ fn probe_in(root: &Path, provider: Provider, exe: &Path, version: &str) -> Resul
     probed
 }
 
+/// Gives the permit for a version the pass would take, or why there is none:
+/// None where it is the person's to give (`consent::by_setting`).
+type Permits<'a> = &'a dyn Fn(&str) -> Result<Permit, Option<String>>;
+type Probes<'a> = &'a dyn Fn(&Path, &str) -> Result<(), probe::Failed>;
+type Fetches<'a> = &'a mut dyn FnMut(&Permit, &Path) -> Result<Package, String>;
+
 /// The pass on one provider's tree once the release pointer has been asked
 /// (`latest`, an error where it could not be read). The pointer read, every
 /// mark of another version goes from the record; `choice::plan` names the
-/// version, `update_in` makes it current. `probe` and `fetch` take the version they
-/// are for.
+/// version, and with a permit for it `make_current` takes it. Without one
+/// nothing is fetched, run or changed but the sweep: it is on offer
+/// (`offer_of`).
 fn pass_in(
     root: &Path,
     bin_rel: &str,
     floor: &str,
     latest: Result<&str, &str>,
-    probe: &dyn Fn(&Path, &str) -> Result<(), probe::Failed>,
-    fetch: &mut dyn FnMut(&str, &Path) -> Result<Package, String>,
+    permits: Permits,
+    probe: Probes,
+    fetch: Fetches,
 ) -> Result<Option<String>, String> {
     recover_in(root, bin_rel, floor);
     let record = state::change(root, |s| {
@@ -1121,13 +1385,11 @@ fn pass_in(
         }
         s.clone()
     })?;
-    // No step down from what runs. One below the floor runs nothing, and
-    // holds nothing back.
-    let current = current_in(root, bin_rel).filter(|c| version_cmp(&c.version, floor).is_ge());
+    let current = runnable_in(root, bin_rel, floor);
     // A pass that installs nothing still sweeps: a version rolled away from
     // while a session held it goes once that session is over, though the
     // pointer has not moved.
-    let version = match choice::plan(current.as_ref().map(|c| c.version.as_str()), floor, &record.bad_whys(), latest) {
+    let version = match choice::plan(current.as_deref(), floor, &record.bad_whys(), latest) {
         Ok(choice::Plan::Stay(why)) => {
             prune_in(root, bin_rel);
             return Ok(Some(why));
@@ -1138,19 +1400,65 @@ fn pass_in(
             return Err(e);
         }
     };
-    let probe = |exe: &Path| probe(exe, &version);
-    let target = Target { version: &version, floor, probe: &probe };
-    let (dir, flipped) = update_in(root, bin_rel, target, &mut |dir: &Path| fetch(&version, dir))?;
-    if flipped {
-        crate::log::info("cli", &format!("{version} is now current ({})", root.join("versions").join(dir).display()));
+    if current.as_deref() == Some(version.as_str()) {
+        prune_in(root, bin_rel);
+        return Ok(None);
     }
-    Ok(None)
+    match permits(&version) {
+        Ok(permit) => make_current(root, bin_rel, floor, &permit, probe, fetch),
+        Err(why) => {
+            prune_in(root, bin_rel);
+            Ok(why)
+        }
+    }
+}
+
+/// The person's yes carried out: the version it names, whatever the release
+/// pointer says by now, unless the floor, a mark or a newer version here
+/// stands against it since.
+fn take_in(root: &Path, bin_rel: &str, floor: &str, permit: &Permit, probe: Probes, fetch: Fetches) -> Result<Option<String>, String> {
+    recover_in(root, bin_rel, floor);
+    let record = state::read_in(root).map_err(|bad| bad.to_string())?;
+    let current = runnable_in(root, bin_rel, floor);
+    if let Some(why) = choice::refusal(current.as_deref(), floor, &record.bad_whys(), permit.version()) {
+        return Err(why);
+    }
+    make_current(root, bin_rel, floor, permit, probe, fetch)
+}
+
+/// The version current, unless it is below the floor: that one runs nothing,
+/// and holds nothing back.
+fn runnable_in(root: &Path, bin_rel: &str, floor: &str) -> Option<String> {
+    current_in(root, bin_rel).map(|c| c.version).filter(|v| version_cmp(v, floor).is_ge())
+}
+
+/// `update_in` on `permit`. One that ends on the way is no failure: the
+/// version is on offer, and the note says so.
+fn make_current(root: &Path, bin_rel: &str, floor: &str, permit: &Permit, probe: Probes, fetch: Fetches) -> Result<Option<String>, String> {
+    let version = permit.version();
+    let probe = |exe: &Path| probe(exe, version);
+    match update_in(root, bin_rel, Target { permit, floor, probe: &probe }, &mut |dir: &Path| fetch(permit, dir)) {
+        Ok((dir, flipped)) => {
+            if flipped {
+                crate::log::info("cli", &format!("{version} is now current ({})", root.join("versions").join(dir).display()));
+            }
+            Ok(None)
+        }
+        Err(e) => match permit.stands() {
+            Err(why) => {
+                prune_in(root, bin_rel);
+                Ok(Some(why))
+            }
+            Ok(()) => Err(e),
+        },
+    }
 }
 
 /// What an update pass is to make current.
 #[derive(Clone, Copy)]
 struct Target<'a> {
-    version: &'a str,
+    /// The word for the version, without which there is no target.
+    permit: &'a Permit,
     /// Nothing older is taken however it is named.
     floor: &'a str,
     /// The offline probe (`probe`) of the exe at the path given, which a
@@ -1158,14 +1466,16 @@ struct Target<'a> {
     probe: &'a dyn Fn(&Path) -> Result<(), probe::Failed>,
 }
 
-/// The update pass on one provider's tree once `choice::plan` has named its
-/// version. Nothing to fetch when the record names an install of it
-/// current, or when one already in `versions/` still matches its record's
-/// sha256; otherwise `fetch` stages a fresh one. Nothing below the floor is
+/// The one way a version is fetched, run for its probe and made current: on a
+/// `Permit`, looked at again before each of the three, the last time with the
+/// record's lock held (`activate`). Nothing to fetch when
+/// the record names an install of it current, or when one already in
+/// `versions/` still matches its record's sha256; otherwise `fetch` stages a
+/// fresh one. Nothing below the floor is
 /// fetched or made current. From its promotion to its flip the version is
 /// held (`in_use`), so no sweep takes it meanwhile. One the probe finds wrong
 /// is turned away; one it could not ask is left for the next pass. Then the
-/// flip, one write of the record (`flip_in`), and the sweep. Returns the
+/// flip, one write of the record (`activate`), and the sweep. Returns the
 /// directory now current and whether it moved.
 fn update_in(
     root: &Path,
@@ -1173,12 +1483,13 @@ fn update_in(
     target: Target,
     fetch: &mut dyn FnMut(&Path) -> Result<Package, String>,
 ) -> Result<(String, bool), String> {
-    let version = target.version;
+    let version = target.permit.version();
     if let Some(c) = current_in(root, bin_rel).filter(|c| c.version == version) {
         prune_in(root, bin_rel);
         return Ok((c.dir, false));
     }
     at_or_above(target.floor, version)?;
+    target.permit.stands()?;
     // One a pass left between its promotion and its flip has sat there
     // unwatched: held first, then held to every sha256 its record kept, or
     // fetched afresh beside it.
@@ -1197,12 +1508,14 @@ fn update_in(
         Some(found) => found,
         None => install_in(root, bin_rel, version, fetch)?,
     };
+    target.permit.stands()?;
     // Whole and where it will run from, before anything runs it as a
     // session.
     match (target.probe)(&root.join("versions").join(&dir).join(bin_rel)) {
         Ok(()) => {}
         // Not offered again while the pointer names it; the sweep takes it.
         Err(probe::Failed::Wrong(e)) => {
+            unprove(&root.join("versions").join(&dir));
             drop(being_made_current);
             let why = format!("failed the offline probe: {e}");
             state::change(root, |s| s.bad.insert(version.to_string(), state::Mark::new(short(&why), state::By::Probe)))?;
@@ -1212,7 +1525,7 @@ fn update_in(
         }
         Err(probe::Failed::Unasked(e)) => return Err(format!("{version} could not be probed ({e}); the next pass tries again")),
     }
-    if let Err(e) = flip_in(root, &dir, version) {
+    if let Err(e) = activate(root, &dir, target.permit) {
         drop(being_made_current);
         prune_in(root, bin_rel);
         return Err(e);
@@ -1246,36 +1559,64 @@ fn step(name: &'static str) -> Result<(), String> {
     Ok(())
 }
 
-/// Makes the installed directory `dir`, of `version`, current: one write of
-/// the record. What ran until now becomes the one to go back to, unless it
+#[cfg(test)]
+thread_local! {
+    /// For this test thread: called just before `activate` or `recover_in` takes
+    /// the record's lock.
+    static BEFORE_LOCK: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Makes `dir`, whose version passed its probe, current (`flip`). The permit is
+/// asked once more with `state.lock` held, right before the write: another change
+/// of the record may have kept it waiting for that lock. The proof goes before
+/// the write, so there is no version current without one, and is taken back where
+/// the write does not come: what was not made current then is not by a lost
+/// record either.
+fn activate(root: &Path, dir: &str, permit: &Permit) -> Result<(), String> {
+    permit.stands()?;
+    #[cfg(test)]
+    BEFORE_LOCK.with(|hook| hook.borrow_mut().as_mut().map(|f| f()));
+    let held = state::lock_in(root)?;
+    permit.stands()?;
+    let mut record = held.load()?;
+    flip(&mut record, dir, permit.version())?;
+    let folder = root.join("versions").join(dir);
+    let new = prove(&folder)?;
+    let written = permit.stands().and_then(|()| held.save(&record));
+    if written.is_err() && new {
+        unprove(&folder);
+    }
+    written
+}
+
+/// Makes the installed directory `dir`, of `version`, current in the record.
+/// What ran until now becomes the one to go back to, unless it
 /// was on its way out itself (turned away, or its canary tripped): then the
 /// one before it stays. A version not current before gets a fresh canary in
 /// the same write, so no session on it starts unwatched. A folder the record
 /// names already keeps its slot, with what this build does not know of it.
 /// Refused for a version turned away since the pass chose it (the core's
 /// rollback from it).
-fn flip_in(root: &Path, dir: &str, version: &str) -> Result<(), String> {
-    state::change(root, |s| {
-        if let Some(mark) = s.bad.get(version) {
-            return Err(format!("{version} was turned away meanwhile ({})", mark.why));
-        }
-        let named = [&s.current, &s.previous].into_iter().flatten().find(|o| o.dir == dir && o.version == version).cloned();
-        let slot = named.unwrap_or_else(|| state::Slot { dir: dir.to_string(), version: version.to_string(), extra: Default::default() });
-        let old = s.current.take();
-        let leaving = old
-            .as_ref()
-            .is_some_and(|o| s.bad.contains_key(&o.version) || s.canary.as_ref().is_some_and(|c| c.version == o.version && c.warned));
-        if old.as_ref().is_none_or(|o| o.version != version) {
-            s.canary = Some(canary::fresh(version));
-        }
-        match old {
-            Some(o) if o.dir == dir => {}
-            Some(o) if !leaving => s.previous = Some(o),
-            _ => {}
-        }
-        s.current = Some(slot);
-        Ok(())
-    })?
+fn flip(s: &mut state::State, dir: &str, version: &str) -> Result<(), String> {
+    if let Some(mark) = s.bad.get(version) {
+        return Err(format!("{version} was turned away meanwhile ({})", mark.why));
+    }
+    let named = [&s.current, &s.previous].into_iter().flatten().find(|o| o.dir == dir && o.version == version).cloned();
+    let slot = named.unwrap_or_else(|| state::Slot { dir: dir.to_string(), version: version.to_string(), extra: Default::default() });
+    let old = s.current.take();
+    let leaving = old
+        .as_ref()
+        .is_some_and(|o| s.bad.contains_key(&o.version) || s.canary.as_ref().is_some_and(|c| c.version == o.version && c.warned));
+    if old.as_ref().is_none_or(|o| o.version != version) {
+        s.canary = Some(canary::fresh(version));
+    }
+    match old {
+        Some(o) if o.dir == dir => {}
+        Some(o) if !leaving => s.previous = Some(o),
+        _ => {}
+    }
+    s.current = Some(slot);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1376,6 +1717,9 @@ fn roll_back_by(root: &Path, bin_rel: &str, floor: &str, version: &str, why: &st
         Ok(())
     })
     .map_err(NoRollback::Failed)??;
+    // It may stay in `versions/` while a session runs it, and its mark would be
+    // lost with the record.
+    unprove(&root.join("versions").join(&current.dir));
     step("sweep").map_err(NoRollback::Failed)?;
     prune_in(root, bin_rel);
     Ok(to)
@@ -1413,10 +1757,12 @@ pub fn finish_rollbacks() {
 
 /// A tree with no record to go by (`state::lost_in`: lost, or not parsing)
 /// rebuilt from what is on disk: the newest installed version at or above
-/// the floor whose every file still matches the sha256 its completion
-/// record kept made current, the next such version the one to go back to.
+/// the floor that has its proof (`proven`) and whose every file still matches
+/// the sha256 its completion record kept made current, the next such version the one to go back to.
 /// Hashed outside the lock, written only from what verified and only while
-/// the record is still lost; where nothing verifies nothing is written, and
+/// the record is still lost. The proof is asked for again under the lock: an
+/// activation that held it may have taken its own back meanwhile (`activate`).
+/// Where nothing is left nothing is written, and
 /// the pass goes on as on a fresh install. Marks and the canary are lost
 /// with the record. Returns whether a record was written.
 fn recover_in(root: &Path, bin_rel: &str, floor: &str) -> bool {
@@ -1431,17 +1777,30 @@ fn recover_in(root: &Path, bin_rel: &str, floor: &str) -> bool {
         if version_cmp(&record.version, floor).is_lt() || verified.iter().any(|v| v.version == record.version) {
             continue;
         }
-        match reverify(&root.join("versions").join(&dir), &record) {
+        let path = root.join("versions").join(&dir);
+        if !proven(&path) {
+            crate::log::info("cli", &format!("not taking versions/{dir} back: it has not passed its probe here"));
+            continue;
+        }
+        match reverify(&path, &record) {
             Ok(()) => verified.push(state::Slot { dir, version: record.version, extra: Default::default() }),
             Err(e) => crate::log::info("cli", &format!("not taking versions/{dir} back: {e}")),
         }
     }
-    let mut verified = verified.into_iter();
-    let Some(current) = verified.next() else { return false };
-    let rebuilt = state::State { current: Some(current), previous: verified.next(), ..Default::default() };
-    let written = state::lock_in(root).and_then(|held| match state::lost_in(root) {
-        true => held.save(&rebuilt).map(|()| true),
-        false => Ok(false),
+    if verified.is_empty() {
+        return false;
+    }
+    #[cfg(test)]
+    BEFORE_LOCK.with(|hook| hook.borrow_mut().as_mut().map(|f| f()));
+    let written = state::lock_in(root).and_then(|held| {
+        let mut left = verified.into_iter().filter(|slot| proven(&root.join("versions").join(&slot.dir)));
+        match left.next() {
+            Some(current) if state::lost_in(root) => {
+                let rebuilt = state::State { current: Some(current), previous: left.next(), ..Default::default() };
+                held.save(&rebuilt).map(|()| true)
+            }
+            _ => Ok(false),
+        }
     });
     match written {
         Ok(true) => {
@@ -1550,7 +1909,7 @@ pub(crate) fn validate(dir: &Path, version: &str, bin_rel: &str, package: Packag
     }
     let mut files = Vec::with_capacity(package.files.len());
     for f in package.files {
-        if !plain_rel(&f.rel) || f.rel == RECORD {
+        if !plain_rel(&f.rel) || f.rel == RECORD || f.rel == PROOF {
             return Err(format!("{version}: unexpected file {:?} in the package", f.rel));
         }
         let path = dir.join(&f.rel);
@@ -1820,6 +2179,84 @@ fn sweep(root: &Path, bin_rel: &str, path: &Path) {
     }
 }
 
+/// For a test that goes through the commands and the pass: a tree, a release
+/// source and a probe in the place of `provider`'s, for its thread and the
+/// passes started from it.
+#[cfg(test)]
+mod stand_in {
+    use super::{Duration, Mutex, PathBuf, Source};
+    use std::sync::{Arc, Condvar};
+
+    #[derive(Clone)]
+    pub(super) struct StandIn {
+        pub root: PathBuf,
+        pub source: &'static Source,
+        pub steps: Arc<Steps>,
+    }
+
+    thread_local! {
+        static HERE: std::cell::RefCell<Option<StandIn>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn get() -> Option<StandIn> {
+        HERE.with_borrow(Clone::clone)
+    }
+
+    pub(super) fn set(stand_in: Option<StandIn>) {
+        HERE.set(stand_in);
+    }
+
+    /// What its source and its probe were asked, in order.
+    #[derive(Default)]
+    pub(super) struct Steps {
+        now: Mutex<Now>,
+        moved: Condvar,
+    }
+
+    #[derive(Default)]
+    struct Now {
+        taken: Vec<String>,
+        held: Option<&'static str>,
+        latest: String,
+    }
+
+    const LONGEST: Duration = Duration::from_secs(20);
+
+    impl Steps {
+        /// `step` is taken, and goes on once it is not held.
+        pub fn at(&self, step: &'static str, version: &str) {
+            let mut now = self.now.lock().unwrap();
+            now.taken.push(format!("{step} {version}").trim_end().to_owned());
+            self.moved.notify_all();
+            drop(self.moved.wait_timeout_while(now, LONGEST, |now| now.held == Some(step)).unwrap());
+        }
+
+        pub fn hold(&self, step: Option<&'static str>) {
+            self.now.lock().unwrap().held = step;
+            self.moved.notify_all();
+        }
+
+        pub fn names(&self, latest: &str) {
+            self.now.lock().unwrap().latest = latest.into();
+        }
+
+        pub fn latest(&self) -> String {
+            self.now.lock().unwrap().latest.clone()
+        }
+
+        /// Waits until `steps` of them were taken.
+        pub fn wait_for(&self, steps: usize) {
+            let now = self.now.lock().unwrap();
+            let (now, late) = self.moved.wait_timeout_while(now, LONGEST, |now| now.taken.len() < steps).unwrap();
+            assert!(!late.timed_out(), "{:?}", now.taken);
+        }
+
+        pub fn taken(&self) -> Vec<String> {
+            self.now.lock().unwrap().taken.clone()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1868,7 +2305,7 @@ mod tests {
 
     /// What the release pointer names, with no floor of its own.
     fn pointer(version: &str) -> Target<'_> {
-        Target { version, floor: "0", probe: &passes }
+        Target { permit: Box::leak(Box::new(Permit::of_person(version))), floor: "0", probe: &passes }
     }
 
     /// `whole`, vouched for by sha256 as well, as Claude Code's manifest does.
@@ -1881,9 +2318,21 @@ mod tests {
         Ok(Package { files, verified: "test".into() })
     }
 
+    /// A pass that is let take what it finds.
+    fn passed(
+        root: &Path,
+        bin_rel: &str,
+        floor: &str,
+        latest: Result<&str, &str>,
+        probe: Probes,
+        fetch: Fetches,
+    ) -> Result<Option<String>, String> {
+        pass_in(root, bin_rel, floor, latest, &|version| Ok(Permit::of_person(version)), probe, fetch)
+    }
+
     /// A pass with the pointer at `latest`, fetching `hashed`.
     fn pass_at(root: &Path, floor: &str, latest: &str) -> Result<Option<String>, String> {
-        pass_in(root, BIN, floor, Ok(latest), &passes_any, &mut |_: &str, dir: &Path| hashed(dir))
+        passed(root, BIN, floor, Ok(latest), &passes_any, &mut |_: &Permit, dir: &Path| hashed(dir))
     }
 
     fn entries(dir: &Path) -> usize {
@@ -1948,6 +2397,11 @@ mod tests {
         }
         out.sort();
         out
+    }
+
+    /// The flip alone, as it leaves the record.
+    fn flip_in(root: &Path, dir: &str, version: &str) -> Result<(), String> {
+        state::change(root, |s| flip(s, dir, version))?
     }
 
     fn link_dir(link: &Path, target: &Path) {
@@ -2314,8 +2768,8 @@ mod tests {
         let _ = remove_tree(&root);
     }
 
-    /// One promoted and not probed is the newest there: not started where this
-    /// process knows better.
+    /// One promoted and not probed is the newest there: it is not started, by
+    /// this process or the next.
     #[test]
     fn a_record_that_cannot_be_read_leaves_the_last_known_version_in_use() {
         let root = scratch("record-unread-unprobed");
@@ -2327,14 +2781,13 @@ mod tests {
         let _held = crate::records::Unreadable::hold(&root.join("state.json"));
         let started = || launch_in(&root, BIN, "0").unwrap().1;
         assert_eq!(started(), "1.0.0");
-        // Not whole, it is no choice either.
-        let exe = root.join("versions").join("1.0.0").join(FILES[1].0);
-        fs::write(&exe, b"THE SANDBOX HELPER").unwrap();
-        assert_eq!(started(), "2.0.0");
-        fs::write(&exe, FILES[1].1).unwrap();
         // The next process has nothing but what is on disk.
         state::forget_current(&root);
-        assert_eq!(started(), "2.0.0");
+        assert_eq!(started(), "1.0.0");
+        // With that one not whole there is none to start.
+        fs::write(root.join("versions").join("1.0.0").join(FILES[1].0), b"THE SANDBOX HELPER").unwrap();
+        let refused = launch_in(&root, BIN, "0").unwrap_err();
+        assert!(refused.contains("has passed its checks here"), "{refused}");
     }
 
     #[test]
@@ -2383,17 +2836,17 @@ mod tests {
         assert_eq!(pass_at(&root, "1.0.0", "2.0.0"), Ok(None));
         assert_eq!(current_version_in(&root).as_deref(), Some("2.0.0"));
         // The pointer back at 1.2.0, installed as it is: no step down.
-        let stayed = pass_in(&root, BIN, "1.0.0", Ok("1.2.0"), &passes_any, &mut |_: &str, _: &Path| panic!("fetched")).unwrap();
+        let stayed = passed(&root, BIN, "1.0.0", Ok("1.2.0"), &passes_any, &mut |_: &Permit, _: &Path| panic!("fetched")).unwrap();
         assert!(stayed.unwrap().contains("older than 2.0.0, which runs here"));
         // Below the floor, on a fresh tree too: nothing fetched.
         let fresh = scratch("newest-fresh");
-        let stayed = pass_in(&fresh, BIN, "1.0.0", Ok("0.9.0"), &passes_any, &mut |_: &str, _: &Path| panic!("fetched")).unwrap();
+        let stayed = passed(&fresh, BIN, "1.0.0", Ok("0.9.0"), &passes_any, &mut |_: &Permit, _: &Path| panic!("fetched")).unwrap();
         assert!(stayed.unwrap().contains("older than 1.0.0, the oldest this Tonarius runs"));
         let refused = update_in(&fresh, BIN, Target { floor: "1.0.0", ..pointer("0.9.0") }, &mut |_: &Path| panic!("fetched")).unwrap_err();
         assert!(refused.contains("refusing 0.9.0: older than 1.0.0"), "{refused}");
         // No pointer: an error, and `current` stays.
         assert_eq!(
-            pass_in(&root, BIN, "1.0.0", Err("offline"), &passes_any, &mut |_: &str, _: &Path| panic!("fetched")),
+            passed(&root, BIN, "1.0.0", Err("offline"), &passes_any, &mut |_: &Permit, _: &Path| panic!("fetched")),
             Err("offline".into())
         );
         assert_eq!(current_version_in(&root).as_deref(), Some("2.0.0"));
@@ -2426,14 +2879,14 @@ mod tests {
             probed.borrow_mut().push(exe.to_path_buf());
             Err(probe::Failed::Wrong("`exec` no longer lists --json".to_string()))
         };
-        let e = pass_in(&root, BIN, "0", Ok("2.0.0"), &refuse, &mut |_: &str, dir: &Path| hashed(dir)).unwrap_err();
+        let e = passed(&root, BIN, "0", Ok("2.0.0"), &refuse, &mut |_: &Permit, dir: &Path| hashed(dir)).unwrap_err();
         assert!(e.contains("2.0.0 failed the offline probe: `exec` no longer lists --json"), "{e}");
         assert_eq!(*probed.borrow(), [root.join("versions").join("2.0.0").join(BIN)], "the exe where it would run from");
         assert_eq!(current_version_in(&root).as_deref(), Some("1.0.0"));
         assert_eq!(dirs(&root), ["1.0.0"], "the refused version went");
         assert!(bad_of(&root)["2.0.0"].contains("failed the offline probe"));
 
-        let stayed = pass_in(&root, BIN, "0", Ok("2.0.0"), &refuse, &mut |_: &str, _: &Path| panic!("fetched again")).unwrap();
+        let stayed = passed(&root, BIN, "0", Ok("2.0.0"), &refuse, &mut |_: &Permit, _: &Path| panic!("fetched again")).unwrap();
         assert!(stayed.unwrap().contains("2.0.0, the newest release, was turned away (failed the offline probe"));
         assert_eq!(probed.borrow().len(), 1, "nor probed again");
         assert_eq!(pass_at(&root, "0", "2.1.0"), Ok(None), "a newer one is taken");
@@ -2482,7 +2935,7 @@ mod tests {
         assert!(launch_in(&root, BIN, "0").is_ok_and(|(_, v, _)| v == "1.0.0"));
 
         // The pointer still at 2.0.0: not taken again.
-        let stayed = pass_in(&root, BIN, "0", Ok("2.0.0"), &passes_any, &mut |_: &str, _: &Path| panic!("fetched")).unwrap();
+        let stayed = passed(&root, BIN, "0", Ok("2.0.0"), &passes_any, &mut |_: &Permit, _: &Path| panic!("fetched")).unwrap();
         assert!(stayed.unwrap().contains("was turned away (rolled back"));
 
         // 1.0.0's first sessions fail too: nothing to go back to, so it stays.
@@ -2572,7 +3025,7 @@ mod tests {
         assert_eq!(written["bad"]["2.0.0"], serde_json::json!({"why": "rolled back by hand", "by": "rollback", "person": true}));
 
         // The pointer still on 2.0.0: not fetched, not taken again.
-        let stayed = pass_in(&root, BIN, "0", Ok("2.0.0"), &passes_any, &mut |_: &str, _: &Path| panic!("fetched")).unwrap();
+        let stayed = passed(&root, BIN, "0", Ok("2.0.0"), &passes_any, &mut |_: &Permit, _: &Path| panic!("fetched")).unwrap();
         assert!(stayed.unwrap().contains("was turned away (rolled back by hand"));
         assert_eq!(current_version_in(&root).as_deref(), Some("1.0.0"));
         // A different release is taken, and the mark forgotten.
@@ -2640,7 +3093,7 @@ mod tests {
         let session = in_use::hold(&root, "2.0.0").unwrap();
         roll_back_by_hand_in(&root, BIN, "0", "2.0.0").unwrap();
         assert_eq!(dirs(&root), ["1.0.0", "2.0.0"], "held: spared");
-        let stay = |root: &Path| pass_in(root, BIN, "0", Ok("2.0.0"), &passes_any, &mut |_: &str, _: &Path| panic!("fetched"));
+        let stay = |root: &Path| passed(root, BIN, "0", Ok("2.0.0"), &passes_any, &mut |_: &Permit, _: &Path| panic!("fetched"));
         assert!(stay(&root).unwrap().is_some());
         assert_eq!(dirs(&root), ["1.0.0", "2.0.0"], "still held");
         drop(session);
@@ -2652,7 +3105,7 @@ mod tests {
         roll_back_by_hand_in(&root, BIN, "0", "3.0.0").unwrap();
         assert_eq!(dirs(&root), ["1.0.0", "3.0.0"]);
         drop(session);
-        let _ = pass_in(&root, BIN, "0", Err("offline"), &passes_any, &mut |_: &str, _: &Path| panic!("fetched"));
+        let _ = passed(&root, BIN, "0", Err("offline"), &passes_any, &mut |_: &Permit, _: &Path| panic!("fetched"));
         assert_eq!(dirs(&root), ["1.0.0"]);
         let _ = remove_tree(&root);
     }
@@ -2834,10 +3287,10 @@ mod tests {
         let late = |_: &Path, _: &str| -> Result<(), probe::Failed> {
             Err(probe::Failed::Unasked("codex --version did not finish within 30s".into()))
         };
-        let e = pass_in(&root, BIN, "0", Ok("2.0.0"), &late, &mut |_: &str, dir: &Path| hashed(dir)).unwrap_err();
+        let e = passed(&root, BIN, "0", Ok("2.0.0"), &late, &mut |_: &Permit, dir: &Path| hashed(dir)).unwrap_err();
         assert!(e.contains("2.0.0 could not be probed") && e.contains("the next pass tries again"), "{e}");
         assert!(bad_of(&root).is_empty());
-        assert_eq!(pass_in(&root, BIN, "0", Ok("2.0.0"), &passes_any, &mut |_: &str, _: &Path| panic!("fetched again")), Ok(None));
+        assert_eq!(passed(&root, BIN, "0", Ok("2.0.0"), &passes_any, &mut |_: &Permit, _: &Path| panic!("fetched again")), Ok(None));
         assert_eq!(current_version_in(&root).as_deref(), Some("2.0.0"));
         let _ = remove_tree(&root);
     }
@@ -2892,7 +3345,7 @@ mod tests {
                 false => Err(probe::Failed::Unasked("gone from under the probe".into())),
             }
         };
-        assert_eq!(pass_in(&root, BIN, "0", Ok("3.0.0"), &probe, &mut |_: &str, dir: &Path| hashed(dir)), Ok(None));
+        assert_eq!(passed(&root, BIN, "0", Ok("3.0.0"), &probe, &mut |_: &Permit, dir: &Path| hashed(dir)), Ok(None));
         assert_eq!(current_version_in(&root).as_deref(), Some("3.0.0"));
         assert_eq!(previous_of(&root).as_deref(), Some("1.0.0"), "back to what the rollback left current");
         assert_eq!(bad_of(&root).keys().collect::<Vec<_>>(), ["2.0.0"], "until the next pointer read names another");
@@ -2911,7 +3364,7 @@ mod tests {
             mark(&root, version, "rolled back in the core");
             Ok(())
         };
-        let e = pass_in(&root, BIN, "0", Ok("2.0.0"), &probe, &mut |_: &str, dir: &Path| hashed(dir)).unwrap_err();
+        let e = passed(&root, BIN, "0", Ok("2.0.0"), &probe, &mut |_: &Permit, dir: &Path| hashed(dir)).unwrap_err();
         assert!(e.contains("2.0.0 was turned away meanwhile (rolled back in the core)"), "{e}");
         assert_eq!(current_version_in(&root).as_deref(), Some("1.0.0"));
         assert_eq!(dirs(&root), ["1.0.0"], "and swept");
@@ -3002,7 +3455,7 @@ mod tests {
         assert!(!recover_in(&root, BIN, "1.5.0"), "nothing at or above the floor verifies");
         assert!(!root.join("state.json").exists(), "and nothing is written");
         // Offline, nothing written either; online, the pass installs afresh.
-        let offline = pass_in(&root, BIN, "1.5.0", Err("offline"), &passes_any, &mut |_: &str, _: &Path| panic!("fetched"));
+        let offline = passed(&root, BIN, "1.5.0", Err("offline"), &passes_any, &mut |_: &Permit, _: &Path| panic!("fetched"));
         assert_eq!(offline, Err("offline".into()));
         assert!(!root.join("state.json").exists());
         assert_eq!(pass_at(&root, "1.5.0", "3.0.0"), Ok(None));
@@ -3070,108 +3523,56 @@ mod tests {
         let _ = remove_tree(&outside);
     }
 
-    /// `await_in` over a stand-in pass: `installs_at` the look on which the
-    /// copy is there (None: never), `ends_at` the look on which the pass is
-    /// over (None: it runs on), `stops_at` the look on which `go_on` says
-    /// the start is off. Returns what it came to, the kicks and the looks.
-    fn awaited(
-        busy_at_first: bool,
-        installs_at: Option<u32>,
-        ends_at: Option<u32>,
-        stops_at: Option<u32>,
-    ) -> (Result<(), String>, u32, u32) {
-        use std::cell::Cell;
-        let (looks, kicks) = (Cell::new(0u32), Cell::new(0u32));
+    /// `await_in` over a stand-in install: `installs_at` the look on which the
+    /// copy is there (None: never), `ends_at` the look from which none is on
+    /// its way (None: it goes on), `stops_at` the look on which `go_on` says
+    /// the start is off. Returns what it came to and the looks.
+    fn awaited(installs_at: Option<u32>, ends_at: Option<u32>, stops_at: Option<u32>) -> (Result<(), String>, u32) {
+        let looks = Cell::new(0u32);
         let reached = |at: Option<u32>| at.is_some_and(|at| looks.get() >= at);
         let missing = || {
             looks.set(looks.get() + 1);
             !reached(installs_at)
         };
-        let passes = || match reached(ends_at) {
-            true => (1, false),
-            false => (0, busy_at_first || kicks.get() > 0),
-        };
-        let why_not = || "download: connection reset".to_string();
+        let coming = || !reached(ends_at);
+        let why_not = || not_installed("Codex", None, false, Some("download: connection reset".into()));
         let progress = || "45% of 120 MB".to_string();
         let go_on = || if reached(stops_at) { Err("it was stopped before it started".to_string()) } else { Ok(()) };
         let waits = Waits {
             missing: &missing,
-            passes: &passes,
+            coming: &coming,
             why_not: &why_not,
             progress: &progress,
             go_on: &go_on,
             at_most: Duration::from_millis(300),
             every: Duration::from_millis(1),
         };
-        let got = await_in("Codex", waits, &mut || kicks.set(kicks.get() + 1));
-        (got, kicks.get(), looks.get())
+        let got = await_in("Codex", waits);
+        (got, looks.get())
     }
 
     #[test]
-    fn a_start_before_the_first_install_waits_for_it_and_goes_on() {
-        // Installed already: nothing waited for, nothing started.
-        assert_eq!(awaited(false, Some(1), None, None), (Ok(()), 0, 1));
-        // The pass at start under way: waited for, and no second one asked.
-        let (got, kicks, looks) = awaited(true, Some(5), None, None);
-        assert_eq!((got, kicks), (Ok(()), 0));
-        assert_eq!(looks, 5);
-        // None under way (a first download that failed hours ago): one is
-        // started, and its install waited for.
-        assert_eq!(awaited(false, Some(3), None, None).0, Ok(()));
-        assert_eq!(awaited(false, Some(3), None, None).1, 1);
-    }
-
-    #[test]
-    fn a_first_download_that_fails_or_drags_on_is_said_and_a_stop_ends_the_wait() {
-        // The pass ended with nothing installed: its error, and how to try again.
-        let (got, kicks, _) = awaited(false, None, Some(4), None);
+    fn a_helper_waits_only_for_an_install_that_was_agreed_to() {
+        assert_eq!(awaited(Some(1), None, None), (Ok(()), 1), "installed already");
+        assert_eq!(awaited(Some(5), None, None), (Ok(()), 5), "on its way: waited for");
+        assert_eq!(awaited(Some(4), Some(3), None).0, Ok(()), "in by the time it ended");
+        // None on its way: refused at once, saying whose word is missing.
+        let (got, looks) = awaited(None, Some(0), None);
         let why = got.unwrap_err();
-        assert!(why.starts_with("not started: download: connection reset; Retry"), "{why}");
-        assert_eq!(kicks, 1);
-        // Still downloading past the wait: how far it has got.
-        let why = awaited(true, None, None, None).0.unwrap_err();
-        assert!(why.contains("still downloading Codex") && why.contains("45% of 120 MB"), "{why}");
-        // Stopped, or the gate closed, meanwhile: that, at once.
-        let (got, _, looks) = awaited(true, None, None, Some(3));
-        assert_eq!(got, Err("it was stopped before it started".into()));
-        assert_eq!(looks, 3);
-        // Off before it waits: no download started for it.
-        assert_eq!(awaited(false, None, None, Some(1)).1, 0);
+        assert!(why.starts_with("not started: Codex is not installed on this PC"), "{why}");
+        assert!(why.contains("Only the person") && why.contains("no tool does it") && why.contains("connection reset"), "{why}");
+        assert_eq!(looks, 2, "no wait");
+        assert!(not_installed("Codex", None, true, None).contains("in this environment"));
     }
 
-    /// The pass the wait saw under way had already been counted when the
-    /// wait read the count: with no pass left to wait for, it starts one,
-    /// and fails on that one's end rather than wait out its ten minutes.
     #[test]
-    fn a_wait_that_read_the_count_late_starts_a_pass_and_ends_on_it() {
-        use std::cell::Cell;
-        let (reads, kicks) = (Cell::new(0u32), Cell::new(0u32));
-        // Read first under way, already counted; then over; then the kicked
-        // one counted.
-        let passes = || {
-            reads.set(reads.get() + 1);
-            match (reads.get(), kicks.get()) {
-                (1, _) => (1, true),
-                (_, 0) => (1, false),
-                _ => (2, false),
-            }
-        };
-        let why_not = || "download: connection reset".to_string();
-        let progress = String::new;
-        let waits = Waits {
-            missing: &|| true,
-            passes: &passes,
-            why_not: &why_not,
-            progress: &progress,
-            go_on: &|| Ok(()),
-            at_most: Duration::from_secs(30),
-            every: Duration::from_millis(1),
-        };
-        let started = std::time::Instant::now();
-        let got = await_in("Codex", waits, &mut || kicks.set(kicks.get() + 1));
-        assert!(got.unwrap_err().contains("connection reset"));
-        assert_eq!(kicks.get(), 1);
-        assert!(started.elapsed() < Duration::from_secs(5));
+    fn an_install_that_ends_or_drags_on_is_said_and_a_stop_ends_the_wait() {
+        assert!(awaited(None, Some(4), None).0.unwrap_err().contains("connection reset"));
+        // Still downloading past the wait: how far it has got.
+        let why = awaited(None, None, None).0.unwrap_err();
+        assert!(why.contains("still installing Codex") && why.contains("45% of 120 MB"), "{why}");
+        // Stopped, or the gate closed, meanwhile: that, at once.
+        assert_eq!(awaited(None, None, Some(3)), (Err("it was stopped before it started".into()), 3));
     }
 
     /// Whatever of them comes first makes the CLI's folder: the record's lock,
@@ -3195,5 +3596,579 @@ mod tests {
             assert!(crate::secret::is_private_for_test(&root), "{name}");
         }
         fs::remove_dir_all(data).unwrap();
+    }
+
+    /// What nobody gave a word for.
+    fn asks(_: &str) -> Result<Permit, Option<String>> {
+        Err(None)
+    }
+
+    fn no_probe(_: &Path, _: &str) -> Result<(), probe::Failed> {
+        panic!("run")
+    }
+
+    /// The offer as the window would be told it, by the tree as it is.
+    fn offered(root: &Path, floor: &str, latest: &str) -> Option<(String, OfferWhy)> {
+        let bad = bad_of(root);
+        offer_of(current_version_in(root).as_deref(), floor, &bad, latest).map(|o| (o.version, o.why))
+    }
+
+    /// With no yes and no Automatic a pass looks, and that is all: on a fresh
+    /// machine, with an older version here and with one below the floor.
+    #[test]
+    fn without_a_word_a_pass_fetches_runs_and_switches_nothing() {
+        let root = scratch("asks");
+        let look = |floor: &str, latest: &str| {
+            pass_in(&root, BIN, floor, Ok(latest), &asks, &no_probe, &mut |_: &Permit, _: &Path| panic!("fetched"))
+        };
+        assert_eq!(look("1.0.0", "1.5.0"), Ok(None));
+        assert!(current_version_in(&root).is_none());
+        assert_eq!(entries(&root.join("versions")) + entries(&root.join("staging")), 0);
+        assert_eq!(offered(&root, "1.0.0", "1.5.0"), Some(("1.5.0".into(), OfferWhy::Missing)));
+
+        update_in(&root, BIN, pointer("1.2.0"), &mut hashed).unwrap();
+        let before = snapshot(&root.join("versions"));
+        assert_eq!(look("1.0.0", "1.5.0"), Ok(None));
+        assert_eq!(snapshot(&root.join("versions")), before);
+        assert_eq!(offered(&root, "1.0.0", "1.5.0"), Some(("1.5.0".into(), OfferWhy::Newer)));
+        // A Tonarius whose floor rose above it is no yes either.
+        assert_eq!(look("1.3.0", "1.5.0"), Ok(None));
+        assert_eq!(current_version_in(&root).as_deref(), Some("1.2.0"));
+        assert!(launch_in(&root, BIN, "1.3.0").is_err());
+        assert_eq!(offered(&root, "1.3.0", "1.5.0"), Some(("1.5.0".into(), OfferWhy::Required)));
+        // What runs already, and what would not be taken, is not on offer.
+        assert_eq!(offered(&root, "1.0.0", "1.2.0"), None);
+        assert_eq!(offered(&root, "1.0.0", "1.1.0"), None);
+        mark(&root, "1.5.0", "rolled back: x");
+        assert_eq!(offered(&root, "1.0.0", "1.5.0"), None);
+        let _ = remove_tree(&root);
+    }
+
+    /// One a pass left whole in `versions/` before it was made current is not
+    /// taken up without a word, though nothing is left to download.
+    #[test]
+    fn a_version_left_by_a_restart_in_the_middle_waits_for_a_yes_again() {
+        let root = scratch("asks-left");
+        update_in(&root, BIN, pointer("1.0.0"), &mut hashed).unwrap();
+        // Promoted, then gone before its flip.
+        drop(install_in(&root, BIN, "2.0.0", &mut hashed).unwrap());
+        assert_eq!(pass_in(&root, BIN, "0", Ok("2.0.0"), &asks, &no_probe, &mut |_: &Permit, _: &Path| panic!("fetched")), Ok(None));
+        assert_eq!(current_version_in(&root).as_deref(), Some("1.0.0"));
+        assert_eq!(offered(&root, "0", "2.0.0"), Some(("2.0.0".into(), OfferWhy::Newer)));
+        let _ = remove_tree(&root);
+    }
+
+    fn yes(root: &Path, floor: &str, version: &str, fetch: Fetches) -> Result<Option<String>, String> {
+        take_in(root, BIN, floor, &Permit::of_person(version), &passes_any, fetch)
+    }
+
+    /// The yes installs the version it names, once, and never one the floor,
+    /// a mark or what runs here stands against.
+    #[test]
+    fn a_yes_installs_that_version_and_no_other() {
+        let root = scratch("yes");
+        update_in(&root, BIN, pointer("1.0.0"), &mut hashed).unwrap();
+        let fetched = std::cell::RefCell::new(Vec::new());
+        let mut fetch = |permit: &Permit, dir: &Path| {
+            fetched.borrow_mut().push(permit.version().to_string());
+            hashed(dir)
+        };
+        // 1.2.0 is out by then; the yes was to 1.1.0.
+        assert_eq!(yes(&root, "0", "1.1.0", &mut fetch), Ok(None));
+        assert_eq!(current_version_in(&root).as_deref(), Some("1.1.0"));
+        assert_eq!(offered(&root, "0", "1.2.0"), Some(("1.2.0".into(), OfferWhy::Newer)));
+        // The second of two at once finds it done.
+        assert_eq!(yes(&root, "0", "1.1.0", &mut fetch), Ok(None));
+        assert_eq!(*fetched.borrow(), ["1.1.0"]);
+
+        mark(&root, "1.3.0", "failed the offline probe");
+        for (floor, version, says) in
+            [("0", "1.3.0", "turned away"), ("0", "1.0.5", "newer than 1.0.5"), ("2.0.0", "1.4.0", "older than 2.0.0")]
+        {
+            let why = yes(&root, floor, version, &mut |_: &Permit, _: &Path| panic!("fetched")).unwrap_err();
+            assert!(why.contains(says), "{why}");
+        }
+        assert_eq!(current_version_in(&root).as_deref(), Some("1.1.0"));
+        let _ = remove_tree(&root);
+    }
+
+    /// The release gone, or no network: the yes fails, and nothing is
+    /// installed in its place.
+    #[test]
+    fn a_yes_for_a_version_that_cannot_be_had_changes_nothing() {
+        let root = scratch("yes-gone");
+        update_in(&root, BIN, pointer("1.0.0"), &mut hashed).unwrap();
+        for why in ["download: HTTP 404", "download: offline"] {
+            assert_eq!(yes(&root, "0", "1.1.0", &mut |_: &Permit, _: &Path| Err(why.into())), Err(why.into()));
+            assert_eq!(current_version_in(&root).as_deref(), Some("1.0.0"));
+            assert_eq!((entries(&root.join("versions")), entries(&root.join("staging"))), (1, 0));
+        }
+        let _ = remove_tree(&root);
+    }
+
+    /// Turned from Automatic to Ask while a version is on its way: it stops
+    /// where it is, in the download and after it, and is on offer. One the
+    /// person said yes to goes on.
+    #[test]
+    fn a_setting_changed_on_the_way_stops_what_it_alone_permitted() {
+        const AUTOMATIC: &str = r#"{"cliUpdates":"automatic"}"#;
+        const ASK: &str = r#"{"cliUpdates":"ask"}"#;
+        let own = crate::settings::OwnSettings::new("cli-changed", Some(AUTOMATIC));
+        let root = scratch("changed");
+        update_in(&root, BIN, pointer("1.0.0"), &mut hashed).unwrap();
+        let says = |got: Result<Option<String>, String>| assert!(got.clone().unwrap().unwrap().contains("wait for a yes"), "{got:?}");
+        let unchanged = || {
+            assert_eq!(current_version_in(&root).as_deref(), Some("1.0.0"));
+            assert_eq!((entries(&root.join("versions")), entries(&root.join("staging"))), (1, 0), "what was fetched is gone");
+        };
+        // In the download: its next word on how far it is ends it.
+        says(pass_in(&root, BIN, "0", Ok("2.0.0"), &consent::by_setting, &no_probe, &mut |permit: &Permit, dir: &Path| {
+            write_files(dir, &FILES[..1]);
+            own.write(ASK);
+            permit.stands()?;
+            panic!("went on")
+        }));
+        unchanged();
+        // Just after it: not run.
+        own.write(AUTOMATIC);
+        says(pass_in(&root, BIN, "0", Ok("2.0.0"), &consent::by_setting, &no_probe, &mut |_: &Permit, dir: &Path| {
+            own.write(ASK);
+            hashed(dir)
+        }));
+        unchanged();
+        // In the probe: not made current.
+        own.write(AUTOMATIC);
+        let probe = |_: &Path, _: &str| {
+            own.write(ASK);
+            Ok(())
+        };
+        says(pass_in(&root, BIN, "0", Ok("2.0.0"), &consent::by_setting, &probe, &mut |_: &Permit, dir: &Path| hashed(dir)));
+        unchanged();
+        assert_eq!(offered(&root, "0", "2.0.0"), Some(("2.0.0".into(), OfferWhy::Newer)));
+        assert_eq!(yes(&root, "0", "2.0.0", &mut |_: &Permit, dir: &Path| hashed(dir)), Ok(None));
+        assert_eq!(current_version_in(&root).as_deref(), Some("2.0.0"));
+        let _ = remove_tree(&root);
+    }
+
+    /// On a tree with nothing installed there is no `state.json` until the first
+    /// version is made current, and a lost one is rebuilt from `versions/`, where
+    /// that version waits for its probe meanwhile. Nothing takes it from there: not
+    /// the next core, a helper's or a chat's start, or a pass without a word.
+    #[test]
+    fn a_first_install_is_taken_up_by_nothing_before_it_has_passed_its_probe() {
+        let untouched = |root: &Path| {
+            assert_eq!(installed_all(root, BIN).len(), 1, "it is there, whole");
+            assert!(!recover_in(root, BIN, "0"));
+            assert!(launch_in(root, BIN, "0").unwrap_err().contains("not installed this CLI"));
+            assert_eq!(lacks_in(root, BIN, "0"), Some(Lacks::Copy));
+            assert_eq!(pass_in(root, BIN, "0", Ok("2.0.0"), &asks, &no_probe, &mut |_: &Permit, _: &Path| panic!("fetched")), Ok(None));
+            assert!(current_version_in(root).is_none());
+        };
+        let root = scratch("first-probe");
+        let probe = |_: &Path, _: &str| {
+            untouched(&root);
+            Err(probe::Failed::Unasked("it took too long".into()))
+        };
+        let person = Permit::of_person("2.0.0");
+        let late = take_in(&root, BIN, "0", &person, &probe, &mut |_: &Permit, dir: &Path| hashed(dir));
+        assert!(late.unwrap_err().contains("could not be probed"));
+        untouched(&root);
+        assert_eq!(offered(&root, "0", "2.0.0"), Some(("2.0.0".into(), OfferWhy::Missing)));
+        // A core that went just before the write of the record.
+        let cut = cut_at("state", || yes(&root, "0", "2.0.0", &mut |_: &Permit, _: &Path| panic!("fetched again")));
+        assert!(cut.is_err());
+        untouched(&root);
+        // A proof given for another install of it is none for this one.
+        let folder = root.join("versions").join("2.0.0");
+        fs::write(folder.join(PROOF), r#"{"record":"00"}"#).unwrap();
+        untouched(&root);
+        fs::remove_file(folder.join(PROOF)).unwrap();
+        // The probe passed and the word there, it is made current, and a record
+        // lost from then on is rebuilt.
+        assert_eq!(yes(&root, "0", "2.0.0", &mut |_: &Permit, _: &Path| panic!("fetched again")), Ok(None));
+        fs::remove_file(root.join("state.json")).unwrap();
+        assert!(recover_in(&root, BIN, "0"));
+        assert_eq!(current_version_in(&root).as_deref(), Some("2.0.0"));
+        let _ = remove_tree(&root);
+
+        // Turned from Automatic to Ask in the probe.
+        let own = crate::settings::OwnSettings::new("cli-first-changed", Some(r#"{"cliUpdates":"automatic"}"#));
+        let root = scratch("first-changed");
+        let probe = |_: &Path, _: &str| {
+            own.write(r#"{"cliUpdates":"ask"}"#);
+            Ok(())
+        };
+        let got = pass_in(&root, BIN, "0", Ok("2.0.0"), &consent::by_setting, &probe, &mut |_: &Permit, dir: &Path| hashed(dir));
+        assert!(got.unwrap().unwrap().contains("wait for a yes"));
+        untouched(&root);
+        let _ = remove_tree(&root);
+    }
+
+    /// The same with a version here already, its record lost in the probe of the
+    /// next: the one that passed is taken back, and one turned away is not.
+    #[test]
+    fn a_record_lost_in_a_probe_brings_back_the_version_that_passed() {
+        let root = scratch("lost-in-probe");
+        update_in(&root, BIN, pointer("1.0.0"), &mut hashed).unwrap();
+        let probe = |_: &Path, _: &str| {
+            fs::remove_file(root.join("state.json")).unwrap();
+            assert!(launch_in(&root, BIN, "0").is_ok_and(|(_, v, _)| v == "1.0.0"));
+            fs::remove_file(root.join("state.json")).unwrap();
+            Err(probe::Failed::Unasked("the core went".into()))
+        };
+        take_in(&root, BIN, "0", &Permit::of_person("2.0.0"), &probe, &mut |_: &Permit, dir: &Path| hashed(dir)).unwrap_err();
+        assert!(recover_in(&root, BIN, "0"));
+        assert_eq!((current_version_in(&root).as_deref(), previous_of(&root)), (Some("1.0.0"), None));
+
+        assert_eq!(yes(&root, "0", "2.0.0", &mut |_: &Permit, _: &Path| panic!("fetched again")), Ok(None));
+        let _running = in_use::hold(&root, "2.0.0").unwrap();
+        roll_back_in(&root, BIN, "0", "2.0.0", "its first sessions failed").unwrap();
+        assert_eq!(dirs(&root), ["1.0.0", "2.0.0"], "a session still runs it");
+        fs::remove_file(root.join("state.json")).unwrap();
+        assert!(recover_in(&root, BIN, "0"));
+        assert_eq!(current_version_in(&root).as_deref(), Some("1.0.0"), "its mark is lost, and so is its proof");
+        let _ = remove_tree(&root);
+    }
+
+    /// A change of the record under way keeps the flip waiting for its lock; the
+    /// setting turns to Ask meanwhile.
+    #[test]
+    fn a_setting_changed_while_the_flip_waits_for_its_lock_stops_it() {
+        const ASK: &str = r#"{"cliUpdates":"ask"}"#;
+        let own = crate::settings::OwnSettings::new("cli-locked", Some(r#"{"cliUpdates":"automatic"}"#));
+        let root = scratch("locked");
+        update_in(&root, BIN, pointer("1.0.0"), &mut hashed).unwrap();
+        let (tree, settings) = (root.clone(), own.path());
+        BEFORE_LOCK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let held = state::lock_in(&tree).unwrap();
+                let settings = settings.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(100));
+                    crate::secret::write_private(&settings, ASK.as_bytes()).unwrap();
+                    drop(held);
+                });
+            }))
+        });
+        let passes = |_: &Path, _: &str| Ok(());
+        let got = pass_in(&root, BIN, "0", Ok("2.0.0"), &consent::by_setting, &passes, &mut |_: &Permit, dir: &Path| hashed(dir));
+        BEFORE_LOCK.with(|hook| *hook.borrow_mut() = None);
+        assert!(got.unwrap().unwrap().contains("wait for a yes"));
+        assert_eq!(current_version_in(&root).as_deref(), Some("1.0.0"));
+        assert_eq!(dirs(&root), ["1.0.0"]);
+        let _ = remove_tree(&root);
+    }
+
+    /// A rebuild of a lost record chose a version by its proof and waits for the
+    /// lock, which an activation holds that takes this proof back: it goes by what
+    /// is there then.
+    #[test]
+    fn a_proof_taken_back_while_a_rebuild_waits_for_the_lock_is_none() {
+        let root = scratch("overtaken");
+        update_in(&root, BIN, pointer("1.0.0"), &mut hashed).unwrap();
+        update_in(&root, BIN, pointer("2.0.0"), &mut hashed).unwrap();
+        for (taken_back, left) in [("2.0.0", Some("1.0.0")), ("1.0.0", None)] {
+            fs::remove_file(root.join("state.json")).unwrap();
+            let tree = root.clone();
+            BEFORE_LOCK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    let held = state::lock_in(&tree).unwrap();
+                    let folder = tree.join("versions").join(taken_back);
+                    assert!(proven(&folder));
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(100));
+                        unprove(&folder);
+                        drop(held);
+                    });
+                }))
+            });
+            let rebuilt = recover_in(&root, BIN, "0");
+            BEFORE_LOCK.with(|hook| *hook.borrow_mut() = None);
+            assert_eq!(rebuilt, left.is_some());
+            assert_eq!((current_version_in(&root).as_deref(), previous_of(&root)), (left, None));
+        }
+        let _ = remove_tree(&root);
+    }
+
+    /// In an environment the last link to This PC goes in the download, after
+    /// it, in the probe or before the flip: nothing goes on by the setting.
+    #[test]
+    fn an_environments_install_ends_with_its_last_link() {
+        let root = scratch("unlinked");
+        let guest = scratch("unlinked-volume");
+        crate::core_volume::as_guest(&guest, || {
+            consent::told_by_this_pc(CliUpdates::Automatic);
+            update_in(&root, BIN, pointer("1.0.0"), &mut hashed).unwrap();
+            for stage in ["download", "downloaded", "probe", "flip"] {
+                let link = Cell::new(Some(consent::linked()));
+                let at = |now: &str| drop((now == stage).then(|| link.take()));
+                let probe = |_: &Path, _: &str| {
+                    at("probe");
+                    Ok(())
+                };
+                let mut fetch = |permit: &Permit, dir: &Path| {
+                    at("download");
+                    permit.stands()?;
+                    at("downloaded");
+                    hashed(dir)
+                };
+                if stage == "flip" {
+                    let mut last = link.take();
+                    BEFORE_LOCK.with(|hook| *hook.borrow_mut() = Some(Box::new(move || drop(last.take()))));
+                }
+                let got = pass_in(&root, BIN, "0", Ok("2.0.0"), &consent::by_setting, &probe, &mut fetch);
+                BEFORE_LOCK.with(|hook| *hook.borrow_mut() = None);
+                assert!(got.unwrap().unwrap().contains("connected to This PC again"), "{stage}");
+                assert_eq!(current_version_in(&root).as_deref(), Some("1.0.0"), "{stage}");
+            }
+            let _link = consent::linked();
+            let passes = |_: &Path, _: &str| Ok(());
+            let got = pass_in(&root, BIN, "0", Ok("2.0.0"), &consent::by_setting, &passes, &mut |_: &Permit, dir: &Path| hashed(dir));
+            assert_eq!(got, Ok(None));
+            assert_eq!(current_version_in(&root).as_deref(), Some("2.0.0"));
+        });
+        let _ = remove_tree(&root);
+        let _ = remove_tree(&guest);
+    }
+
+    // The command and the pass themselves, over a source and a probe that stand
+    // in for Claude Code's (`stand_in`), with the setting at Ask.
+
+    const PROVIDER: Provider = Provider::Claude;
+
+    static STAND_IN: Source = Source {
+        root_name: "stand-in",
+        bin_rel: BIN,
+        latest: |_| {
+            let steps = stand_in::get().unwrap().steps;
+            steps.at("look", "");
+            Ok(steps.latest())
+        },
+        fetch: |_, permit, dir, progress| {
+            stand_in::get().unwrap().steps.at("fetch", permit.version());
+            progress(1, Some(2))?;
+            hashed(dir)
+        },
+    };
+
+    /// One at a time: a provider's pass, yes and status are the process's.
+    struct Stand {
+        root: PathBuf,
+        steps: std::sync::Arc<stand_in::Steps>,
+        _own: crate::settings::OwnSettings,
+        _alone: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Stand {
+        /// Its release names 9.1.0, and a pass has looked.
+        fn new(name: &str) -> Stand {
+            static ALONE: Mutex<()> = Mutex::new(());
+            let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let _own = crate::settings::OwnSettings::new(&format!("stand-{name}"), None);
+            let (root, steps) = (scratch(&format!("stand-{name}")), std::sync::Arc::new(stand_in::Steps::default()));
+            steps.names("9.1.0");
+            stand_in::set(Some(stand_in::StandIn { root: root.clone(), source: &STAND_IN, steps: steps.clone() }));
+            Stand { root, steps, _own, _alone }
+        }
+
+        fn looks(&self) {
+            cli_update_now(PROVIDER);
+            self.settles();
+        }
+
+        /// Every pass started from here has ended.
+        fn settles(&self) {
+            // This one's, and the one its thread has.
+            let until = std::time::Instant::now() + Duration::from_secs(20);
+            while std::sync::Arc::strong_count(&self.steps) > 2 {
+                assert!(std::time::Instant::now() < until, "{:?}", self.steps.taken());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!consent::yes_waits(PROVIDER));
+        }
+
+        /// What was fetched and probed.
+        fn work(&self) -> Vec<String> {
+            self.steps.taken().into_iter().filter(|step| step != "look").collect()
+        }
+    }
+
+    impl Drop for Stand {
+        fn drop(&mut self) {
+            stand_in::set(None);
+            publish(PROVIDER, |s| *s = CliStatus { provider: Some(PROVIDER), phase: "idle".into(), ..Default::default() });
+            let _ = remove_tree(&self.root);
+        }
+    }
+
+    #[test]
+    fn two_yeses_on_two_threads_are_one_install() {
+        let stand = Stand::new("two");
+        stand.looks();
+        assert_eq!(stand.steps.taken(), ["look"], "a look, and nothing else");
+        assert_eq!(cli_status(PROVIDER).offer, Some(Offer { version: "9.1.0".into(), why: OfferWhy::Missing }));
+        stand.steps.hold(Some("fetch"));
+        let here = stand_in::get();
+        let both = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| {
+                    stand_in::set(here.clone());
+                    both.wait();
+                    cli_install(PROVIDER, "9.1.0".into()).unwrap();
+                });
+            }
+        });
+        drop(here);
+        stand.steps.wait_for(2);
+        // A third, with the download under way.
+        cli_install(PROVIDER, "9.1.0".into()).unwrap();
+        stand.steps.hold(None);
+        stand.settles();
+        assert_eq!(stand.work(), ["fetch 9.1.0", "probe 9.1.0", "lists 9.1.0"], "the model lists hear of it once");
+        let status = cli_status(PROVIDER);
+        assert_eq!((status.version.as_deref(), status.offer, status.error), (Some("9.1.0"), None, None));
+    }
+
+    #[test]
+    fn a_yes_while_a_pass_runs_is_carried_out_after_it() {
+        let stand = Stand::new("meanwhile");
+        stand.looks();
+        stand.steps.hold(Some("look"));
+        cli_update_now(PROVIDER);
+        stand.steps.wait_for(2);
+        stand.steps.names("9.2.0");
+        cli_install(PROVIDER, "9.1.0".into()).unwrap();
+        assert!(coming(PROVIDER), "a helper waits for it");
+        stand.steps.hold(None);
+        stand.settles();
+        assert_eq!(stand.work(), ["fetch 9.1.0", "probe 9.1.0", "lists 9.1.0"], "the one the yes named");
+        let status = cli_status(PROVIDER);
+        assert_eq!(status.version.as_deref(), Some("9.1.0"));
+        assert_eq!(status.offer, Some(Offer { version: "9.2.0".into(), why: OfferWhy::Newer }));
+        assert!(!coming(PROVIDER));
+    }
+
+    #[test]
+    fn a_yes_for_a_version_turned_away_meanwhile_is_withdrawn() {
+        let stand = Stand::new("withdrawn");
+        stand.looks();
+        stand.steps.hold(Some("look"));
+        cli_update_now(PROVIDER);
+        stand.steps.wait_for(2);
+        mark(&stand.root, "9.1.0", "failed the offline probe");
+        cli_install(PROVIDER, "9.1.0".into()).unwrap();
+        stand.steps.hold(None);
+        stand.settles();
+        assert!(stand.work().is_empty(), "{:?}", stand.work());
+        let status = cli_status(PROVIDER);
+        assert!(status.error.as_deref().is_some_and(|why| why.contains("turned away")), "{:?}", status.error);
+        assert_eq!((status.version, status.offer), (None, None));
+        assert!(cli_install(PROVIDER, "9.1.0".into()).unwrap_err().contains("not on offer"));
+    }
+
+    /// One below the floor runs nothing, so a helper waits for an install the
+    /// person agreed to as one without any copy does, and is refused without.
+    #[test]
+    fn a_helper_below_the_floor_waits_for_an_agreed_install_too() {
+        let stand = Stand::new("below");
+        let waits = || await_install(PROVIDER, Duration::from_secs(20), &|| Ok(()));
+        stand.looks();
+        assert!(waits().unwrap_err().contains("is not installed"));
+        update_in(&stand.root, BIN, pointer("1.0.0"), &mut hashed).unwrap();
+        let why = waits().unwrap_err();
+        assert!(why.contains("older than") && why.contains("Only the person"), "{why}");
+        stand.looks();
+        assert_eq!(cli_status(PROVIDER).offer.map(|offer| offer.why), Some(OfferWhy::Required));
+        stand.steps.hold(Some("fetch"));
+        cli_install(PROVIDER, "9.1.0".into()).unwrap();
+        stand.steps.wait_for(3);
+        let here = stand_in::get();
+        std::thread::scope(|s| {
+            let helper = s.spawn(|| {
+                stand_in::set(here.clone());
+                waits()
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!helper.is_finished(), "it waits");
+            stand.steps.hold(None);
+            assert_eq!(helper.join().unwrap(), Ok(()));
+        });
+        drop(here);
+        stand.settles();
+        assert_eq!(current_version_in(&stand.root).as_deref(), Some("9.1.0"));
+    }
+
+    /// New chat and the prefetch ask a CLI for its models: without one, or with one
+    /// below the floor, nothing is started or fetched, and the list, one kept from
+    /// before too, comes with the reason.
+    #[test]
+    fn a_model_list_that_could_not_be_asked_for_says_which_cli_it_lacks() {
+        let stand = Stand::new("lists");
+        let account = scratch("lists-account");
+        let path = account.to_str().unwrap();
+        let lists = || {
+            let claude = crate::claude::models::models_for(path);
+            let codex = crate::codex::models::models_for(path);
+            assert!(codex.models.is_empty());
+            (claude.models.len(), claude.lacks, codex.lacks)
+        };
+        assert_eq!(lists(), (0, Some(CliLacks::Missing), Some(CliLacks::Missing)));
+        update_in(&stand.root, BIN, pointer("0.0.1"), &mut hashed).unwrap();
+        assert_eq!(runnable_version(PROVIDER), None);
+        assert_eq!(lists(), (0, Some(CliLacks::BelowFloor), Some(CliLacks::BelowFloor)));
+        // A catalog that is out of date is given all the same.
+        let cache = account.join("cache").join("model-catalog");
+        fs::create_dir_all(&cache).unwrap();
+        let mut catalog: serde_json::Value = serde_json::from_str(include_str!("claude/testdata/model-catalog-2.1.354.json")).unwrap();
+        catalog["staleAt"] = 1.into();
+        fs::write(cache.join("sample-cc.json"), catalog.to_string()).unwrap();
+        let (listed, claude, _) = lists();
+        assert!(listed > 0);
+        assert_eq!(claude, Some(CliLacks::BelowFloor));
+        // One that is current was not to be asked for.
+        catalog["staleAt"] = u64::MAX.into();
+        fs::write(cache.join("sample-cc.json"), catalog.to_string()).unwrap();
+        assert_eq!(lists().1, None);
+        assert!(stand.steps.taken().is_empty(), "{:?}", stand.steps.taken());
+        let _ = remove_tree(&account);
+    }
+
+    /// Going back is no update: it asks nobody, with Ask too.
+    #[test]
+    fn a_rollback_needs_no_word() {
+        let _own = crate::settings::OwnSettings::new("cli-back", Some(r#"{"cliUpdates":"ask"}"#));
+        let root = scratch("back-asks");
+        update_in(&root, BIN, pointer("1.0.0"), &mut hashed).unwrap();
+        update_in(&root, BIN, pointer("2.0.0"), &mut hashed).unwrap();
+        assert_eq!(roll_back_in(&root, BIN, "0", "2.0.0", "its first sessions failed"), Ok("1.0.0".into()));
+        assert_eq!(offered(&root, "0", "2.0.0"), None, "nor is the one it left on offer");
+        let _ = remove_tree(&root);
+    }
+
+    /// A yes reaches `cli_install` by its exact text, and only for what was
+    /// shown.
+    #[test]
+    fn the_command_takes_no_version_that_was_not_on_offer() {
+        assert!(cli_install(Provider::Codex, "99.0.0".into()).unwrap_err().contains("not on offer"));
+        for version in ["latest", "../1.0.0", ""] {
+            assert!(cli_install(Provider::Codex, version.into()).unwrap_err().contains("unexpected version text"), "{version:?}");
+        }
+        assert!(!consent::yes_waits(Provider::Codex));
+    }
+
+    #[test]
+    fn a_download_ends_when_its_word_does() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let _ = std::io::Read::read(&mut conn, &mut [0u8; 4096]);
+            let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\nsome");
+        });
+        let part = scratch("ended").join("x.part");
+        let got = download_to(&http().unwrap(), &url, &part, &mut |_, _| Err("CLI updates wait for a yes now".into()));
+        assert_eq!(got, Err("CLI updates wait for a yes now".into()));
+        server.join().unwrap();
     }
 }

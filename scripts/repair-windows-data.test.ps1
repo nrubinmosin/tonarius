@@ -1,4 +1,5 @@
 #Requires -Version 7.4
+[CmdletBinding()]
 param([string]$TestBuild)
 
 . "$PSScriptRoot/lib.ps1"

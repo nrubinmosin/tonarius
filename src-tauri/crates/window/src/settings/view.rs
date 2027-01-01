@@ -891,7 +891,8 @@ impl SettingsPanel {
         }
     }
 
-    /// Check: the CLI's release is looked at and, if newer, installed.
+    /// Check: the CLI's release is looked at; what is newer is on offer, or
+    /// installed where the setting says Automatic.
     /// What it does next comes as `cli://status`.
     #[cfg(any(test, tonarius_test, feature = "shots"))]
     pub fn check_cli(&mut self, p: Provider, cx: &mut Context<Self>) {
@@ -899,10 +900,19 @@ impl SettingsPanel {
     }
 
     pub(super) fn check_cli_of(&mut self, place: Place, p: Provider, cx: &mut Context<Self>) {
+        self.ask_cli_of(place, p, cmd::CLI_UPDATE_NOW, json!({ "provider": p }), cx);
+    }
+
+    /// The person's yes to `version` in `place`, as the button named it.
+    pub(crate) fn install_cli_of(&mut self, place: Place, p: Provider, version: String, cx: &mut Context<Self>) {
+        self.ask_cli_of(place, p, cmd::CLI_INSTALL, json!({ "provider": p, "version": version }), cx);
+    }
+
+    fn ask_cli_of(&mut self, place: Place, p: Provider, cmd: &'static str, args: Value, cx: &mut Context<Self>) {
         let Some(scope) = self.cli_scope(&place) else { return };
         let Some(clis) = self.clis_of(&place, &scope) else { return };
         clis[slot(p)].error = None;
-        let answer = scope.call(cmd::CLI_UPDATE_NOW, json!({ "provider": p }));
+        let answer = scope.call(cmd, args);
         cx.spawn(async move |this, cx| {
             let got = answer.await;
             let _ = this.update(cx, |v, cx| {
@@ -1254,7 +1264,7 @@ impl SettingsPanel {
                 .items_center()
                 .gap(u(6.))
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(page.title()))
-                .children(marked.then(|| ui::badge(p, Some(p.attention), "!")));
+                .children(marked.then(|| ui::row_mark(p, p.attention, chosen)));
             let under = div().truncate().font_weight(FontWeight::NORMAL).when(!chosen, |d| d.text_color(p.text_dim)).child(line.clone());
             let id = format!("settings-page-{}", page.key());
             let selector = id.clone();
@@ -1283,7 +1293,7 @@ impl SettingsPanel {
         });
         let title = div().flex_1().min_w_0().truncate().text_size(u(14.)).font_weight(FontWeight::BOLD).child(self.page.title());
         let check = (self.page == Page::Updates).then(|| {
-            let what = ui::note(d.p, "Also installs the CLIs' updates.").selector(|| "settings-check-all-says".into());
+            let what = ui::note(d.p, "Also looks for the CLIs' updates.").selector(|| "settings-check-all-says".into());
             div().flex().flex_none().items_center().gap(u(8.)).child(what).child(self.check_all_button(d, cx))
         });
         div().flex().flex_none().items_center().gap(u(8.)).min_h(u(26.)).children(back).child(title).children(check)

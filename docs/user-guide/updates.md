@@ -2,9 +2,16 @@
 
 ## Tonarius
 
-- On startup Tonarius checks `latest.json` from GitHub Releases. A release found there
+- On startup Tonarius checks `latest.json` from GitHub Releases, unless you told
+  it never to (below). A release found there
   lights a chip in the status bar and waits to be clicked, rather than putting up
   a modal over whatever is mid-turn. Nothing installs without that click.
+- Tonarius keeps one choice on this, `appUpdates` in `settings.json` in its data
+  folder: `"atStart"`, as it comes, or `"never"`. With `"never"` Tonarius asks
+  nobody for a version of itself until you choose **Check all** in Settings →
+  Updates, and nobody for a newer [environment image](environments.md#updating)
+  until you choose **Check now** or **Check again** in Environments. The same holds
+  while that file cannot be read.
 - A release whose Rust side is the same as the running core's restarts only the
   window: sessions keep running in the core and the new window picks them up.
 - Any other release stops them: the dialog lists them, and once the installer is
@@ -195,28 +202,47 @@ have ended, or after a restart.
 
 ## The CLIs
 
-Tonarius carries its own copies of `claude` and `codex` and keeps them current, so
-nothing depends on a global install.
+Tonarius uses its own copies of `claude` and `codex`, so nothing depends on a
+global install. It downloads one only once you have said yes to it.
 
-- Each CLI is kept at its newest release. Tonarius asks the CLI's own release
-  channel as its window starts and every six hours while the window runs (or
-  when you click **Check** for that CLI, or **Check all**, in Settings → Updates); a newer version installs into `<data>/claude-cli/versions/<ver>/` or
+- Tonarius looks up the newest version of each CLI, its number alone, in the
+  CLI's own release channel: as it starts, every six hours while it runs, and
+  when you click **Check** for that CLI, or **Check all**, in Settings → Updates.
+- **Your yes.** A version you do not have is on offer there, as **Install** and
+  its number. That click is the yes to this version and to no other: if a newer
+  one comes out meanwhile, you still get the one the button named, and the newer
+  one is on offer next. Before it Tonarius downloads, runs and switches nothing,
+  on a fresh install either.
+- **Automatic.** With `"cliUpdates": "automatic"` in `settings.json` in Tonarius's
+  data folder, each new version is installed as soon as Tonarius finds it.
+  `"ask"` is how it comes. Going back to `"ask"` stops a download that only the
+  setting had started; one you said yes to goes on.
+- A new version goes into `<data>/claude-cli/versions/<ver>/` or
   `<data>/codex-cli/versions/<ver>/` beside the old one. A download is checked
-  whole before it counts, so one cut short (Tonarius closed, the PC off) is simply
-  fetched again on the next check.
-- On a fresh install Tonarius downloads both CLIs as it first starts. A chat
-  opened before its CLI is in says it is waiting for the download, with how
-  far it has got, and starts by itself once the CLI is there. If the download
-  fails, the chat says why and offers **Retry**. A helper spawned meanwhile
-  waits for the download too, ten minutes at most, and is refused with the
-  reason if it fails.
+  whole before it counts. If Tonarius is closed in the middle of one, nothing is
+  switched, and the version is on offer again: a yes is not kept past the
+  Tonarius that got it.
+- If the download fails, as with no network or with a version the provider took
+  back, Tonarius says why and keeps what you have. Whatever is the newest then is
+  on offer.
+- **Without a copy of its CLI** a chat does not start. It says so and offers
+  **Download** and the version, the same yes. While a download you agreed to
+  runs, it shows how far it has got, and it starts by itself once the CLI is
+  there. Where nothing is on offer, as without a network, it has **Retry**. A
+  sign-in and the lists of models wait for the CLI too, and start no download;
+  **New chat** says under the model that the CLI is missing or too old.
+- **A helper** is refused, and the chat that asked for it is told why: no agent
+  can say yes in your place. Only if an install you agreed to is already on its
+  way does the helper wait for it, ten minutes at most.
 - Each Tonarius release names the oldest version of each CLI it runs. Nothing
   older is downloaded, used or gone back to, and Tonarius never steps down from
   the version it runs, even if the release channel goes back to an older one.
   Only a Tonarius update raises that oldest version, when an older one is found
-  unsafe. When it rises past the CLI you have, no chat or helper starts on it
-  (the start says why) until the next check installs a newer one, which it
-  does at once.
+  unsafe. When it rises past the CLI you have, that update is not your yes to a
+  newer CLI: Tonarius says that the one you have is too old, and one click on
+  **Install**, or on **Download** in a chat, gets the newer one. Until then no chat
+  or helper starts on that CLI, and each says why. Your chats and their history
+  stay, and go on once it is in.
 - Before a new version is used, Tonarius runs it once offline to see that it
   still knows every flag Tonarius passes it (and, for Codex, takes the hooks Tonarius
   gives it). One that answers wrong is not used, and not tried again while it
@@ -229,7 +255,8 @@ nothing depends on a global install.
 - The first three sessions on a new version are watched. If two of them fail
   soon after starting, Tonarius goes back to the version before on its own, says
   so in a desktop notice, and does not take the failed version again while it
-  is the newest release; a newer one installs as usual. With no
+  is the newest release; a newer one is offered as usual. Going back asks you
+  nothing, as it only returns to what you had. With no
   version before to go back to (or one Tonarius cannot vouch for: older than the
   oldest it runs, or its files no longer matching their checksums), the
   notice says so and the version stays. If Tonarius is closed after the failures
@@ -244,7 +271,7 @@ nothing depends on a global install.
 - **Back to** (and the version) in Settings → Updates does the same on your word: it
   goes back to the version before and does not take
   the version it left again while that is the newest release; the next
-  different release installs as usual. It checks what the automatic rollback
+  different release is offered as usual. It checks what the automatic rollback
   checks and refuses, saying why, when nothing is kept to go back to or that
   version is older than the oldest this Tonarius runs, was turned away, or has
   files that no longer match their checksums, or when the version it was to
@@ -255,7 +282,7 @@ nothing depends on a global install.
   damaged, Tonarius takes up again the newest installed version whose files still
   match their checksums; which versions it had turned away is lost with it,
   so such a version may be tried once more.
-- While Tonarius runs as administrator it does not update the CLIs: the check
+- While Tonarius runs as administrator it installs no CLI, with your yes either: the check
   before a new version is used would run it with administrator rights.
 - Claude Code comes as a bare exe from the official release bucket, verified
   against its manifest's sha256, and the manifest against Anthropic's release
@@ -277,15 +304,24 @@ nothing depends on a global install.
 
 Each [environment](environments.md) has copies of `claude` and `codex` of its
 own, apart from those of This PC and of every other environment. All of the
-above holds for them too: an environment checks for new versions as it starts
+above holds for them too: an environment looks for new versions as it starts
 and every six hours while it runs, and keeps the version before.
+
+Who says when a new one is installed is this PC's choice, for every environment.
+An environment that asks downloads nothing until you click **Install** on its own
+line; your yes for This PC is not one for it. With `"automatic"` it installs new
+versions itself, but only while Tonarius is connected to it: while it is not, it
+goes on with the CLIs it has, downloads nothing, and catches up once the
+connection is back. What its line says of its versions is what the environment
+itself reports.
 
 - **To see them**, open **Menu → Settings → Updates**. Under **Claude Code** and
   under **Codex** there is a line for This PC and one for each environment, with
   the version it runs, those it keeps and those it skips.
-- **Check** on an environment's line looks for a new version there and installs
-  it there. If it has no working copy yet, the button says **Try again**. **Check
-  all** covers This PC and every environment that is up.
+- **Check** on an environment's line looks for a new version there, and
+  **Install** installs it there. If it has no working copy yet and nothing is on
+  offer, the button says **Try again**. **Check
+  all** looks on This PC and in every environment that is up.
 - **Back to** on an environment's line goes back there alone, once you confirm.
   It is there only while that environment keeps a version from before: a new
   environment has just the newest, until its first update.
@@ -306,4 +342,5 @@ each place, with a version Tonarius skips and why. The page's first sentence say
 what waits for you, if anything does. The status bar speaks up only while there is news: an
 update on offer, a download running, and, with
 [what waits for you](window.md#what-waits-for-you), a CLI that does not work,
-could not be updated or went back to an older version.
+could not be updated or went back to an older version. A new version that only
+waits for your yes is said on the Updates page alone.

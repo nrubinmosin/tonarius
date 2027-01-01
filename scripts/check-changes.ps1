@@ -1,6 +1,7 @@
 #Requires -Version 7.4
 # Checks every fragment and the empty Unreleased section. On a feature branch
 # it also checks the changes since the branch split from its base.
+[CmdletBinding()]
 param(
     [string]$Root,
     [string]$Branch

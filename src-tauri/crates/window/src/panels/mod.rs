@@ -122,6 +122,8 @@ pub mod cmd {
     pub const CLI_STATUS: &str = "cli_status";
     pub const CLI_VERSIONS: &str = "cli_versions";
     pub const CLI_UPDATE_NOW: &str = "cli_update_now";
+    /// `{ provider, version }`: the person's yes to that version.
+    pub const CLI_INSTALL: &str = "cli_install";
     pub const CLI_ROLL_BACK: &str = "cli_roll_back";
 
     /// The window's own (`crate::cmd`): the chat list asks for it too.
@@ -262,6 +264,7 @@ pub mod cmd {
         CLI_STATUS,
         CLI_VERSIONS,
         CLI_UPDATE_NOW,
+        CLI_INSTALL,
         CLI_ROLL_BACK,
         CREATE_ACCOUNT,
         ACCOUNT_SELECTORS,

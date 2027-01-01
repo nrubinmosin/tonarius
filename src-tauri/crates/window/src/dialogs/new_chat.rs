@@ -28,7 +28,7 @@ use super::create::{self, FolderCheck, FolderTrust, Make, key};
 use super::{DialogLayer, cmd};
 use crate::SessionPaths;
 use crate::desktop::{Pick, PickKind};
-use crate::dto::ProjectTrust;
+use crate::dto::{CliLacks, ModelList, ProjectTrust};
 use crate::host::Attachment;
 use crate::kit::OnClick;
 use crate::models::Models;
@@ -118,6 +118,8 @@ pub struct NewChat {
     pub(super) settings_unread: Option<String>,
     claude_models: Option<Vec<ClaudeModel>>,
     codex_models: Option<Vec<CodexModel>>,
+    /// Why the CLI could not be asked for its list.
+    models_lack: Option<CliLacks>,
     models_for: Option<Account>,
     model_account_signed_in: Option<bool>,
     model_request: u64,
@@ -219,6 +221,7 @@ impl NewChat {
             settings_unread,
             claude_models: None,
             codex_models: None,
+            models_lack: None,
             models_for: None,
             model_account_signed_in: None,
             model_request: 0,
@@ -459,16 +462,17 @@ impl NewChat {
         self.models_for = Some(account.clone());
         self.claude_models = None;
         self.codex_models = None;
+        self.models_lack = None;
         if self.menu == Some("model") {
             self.menu = None;
         }
         self.model_request += 1;
         let (host, request) = (self.origin.clone(), self.model_request);
         cx.spawn(async move |this, cx| {
-            let (claude, codex) = fetch_models(&host, &account).await;
+            let (claude, codex, lacks) = fetch_models(&host, &account).await;
             let _ = this.update(cx, |v, cx| {
                 if host.ensure_current().is_ok() && v.model_request == request {
-                    (v.claude_models, v.codex_models) = (claude, codex);
+                    (v.claude_models, v.codex_models, v.models_lack) = (claude, codex, lacks);
                     cx.notify();
                 }
             });
@@ -985,15 +989,17 @@ async fn resolve(host: &Attachment, account: &Account, folder: &str, trust: Opti
 
 /// The account's models: asked of the CLI where its catalog does not say,
 /// which takes seconds, so the dialog is usable without them meanwhile.
-async fn fetch_models(host: &Attachment, account: &Account) -> (Option<Vec<ClaudeModel>>, Option<Vec<CodexModel>>) {
+async fn fetch_models(host: &Attachment, account: &Account) -> (Option<Vec<ClaudeModel>>, Option<Vec<CodexModel>>, Option<CliLacks>) {
     match account.provider {
         Provider::Claude => {
-            let m = ask::<Vec<ClaudeModel>>(host, cmd::CLAUDE_MODELS, json!({ "accountPath": account.path })).await;
-            (Some(m.unwrap_or_default()), None)
+            let list = ask::<ModelList<ClaudeModel>>(host, cmd::CLAUDE_MODELS, json!({ "accountPath": account.path })).await;
+            let ModelList { models, lacks } = list.unwrap_or_default();
+            (Some(models), None, lacks)
         }
         Provider::Codex => {
-            let m = ask::<Vec<CodexModel>>(host, cmd::CODEX_MODELS, json!({ "accountPath": account.path })).await;
-            (None, Some(m.unwrap_or_default()))
+            let list = ask::<ModelList<CodexModel>>(host, cmd::CODEX_MODELS, json!({ "accountPath": account.path })).await;
+            let ModelList { models, lacks } = list.unwrap_or_default();
+            (None, Some(models), lacks)
         }
     }
 }

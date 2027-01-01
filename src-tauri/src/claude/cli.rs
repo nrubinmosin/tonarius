@@ -3,7 +3,7 @@
 //! sha256s and sizes, signed by Anthropic's release key (`manifest_sig`), and
 //! a bare executable per platform.
 
-use crate::cli::{download_to, sane_version, Package, PackageFile, Source};
+use crate::cli::{download_to, sane_version, Package, PackageFile, Permit, Progress, Source};
 use crate::http::Agent;
 use crate::provider::Provider;
 use std::fs;
@@ -90,7 +90,8 @@ fn expected(agent: &Agent, version: &str) -> Result<(String, Option<u64>), Strin
 
 /// Downloads `version` into `dir`, verifying the sha256 from the manifest
 /// before the file gets its real name. The package is that one file.
-fn fetch(agent: &Agent, version: &str, dir: &Path, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Package, String> {
+fn fetch(agent: &Agent, permit: &Permit, dir: &Path, progress: &mut Progress<'_>) -> Result<Package, String> {
+    let version = permit.version();
     let (checksum, size) = expected(agent, version)?;
     let dest = dir.join(BIN_NAME);
     let part = dir.join(format!("{BIN_NAME}.part"));

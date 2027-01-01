@@ -644,6 +644,18 @@ fn a_startup_check_that_fails_is_quiet(cx: &mut TestAppContext) {
     assert!(!s.drawn("status-update"));
 }
 
+/// Never, in the settings: the host asked nobody at startup, which is no word
+/// that this build is the newest. By hand it is asked.
+#[gpui::test]
+fn a_startup_check_that_was_skipped_says_nothing_of_the_version(cx: &mut TestAppContext) {
+    let mut s = open_with(cx, |h| h.answer(desktop::cmd::UPDATE_CHECK, json!({ "current": "1.0.0", "offer": null, "skipped": true })));
+    assert_eq!(s.phase(), Update::Idle);
+    assert_eq!(s.v(|v| v.current_at()), None);
+    s.do_v(|v, cx| v.check(true, cx));
+    s.cx.run_until_parked();
+    assert_eq!(s.host.calls_of(desktop::cmd::UPDATE_CHECK), [json!({ "manual": false }), json!({ "manual": true })]);
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn an_install_that_keeps_the_core_downloads_then_installs_without_stopping(cx: &mut TestAppContext) {

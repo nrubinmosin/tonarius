@@ -30,6 +30,10 @@ folder (`accounts.rs`), CLI downloads (`cli.rs`), the 429 cool-off
 
 Each core warms the signed-in accounts' model caches as it starts, when a
 managed CLI lands, and when sign-in changes the account's credentials file.
+Landing means that another version may run now: switched to on its permit, or
+taken back with a lost record (`cli.rs` `pass`); a look that only offers one
+tells the lists nothing. The prefetch starts only the version installed here, at or
+above the floor, and downloads none (`cli::runnable_version`, `for_account`).
 Prefetch uses the login that Tonarius can verify from the account's files.
 Opening New chat can query the CLI for accounts using other login methods.
 `chat_models.rs`
@@ -40,7 +44,9 @@ Codex supplies its catalog from disk or `debug models`, with one deadline
 for the process and its output. The two
 providers keep cooldowns for failed probes. Defaults read from Codex's
 files return independently of the catalog, which supplies model-specific
-effort information when it arrives.
+effort information when it arrives. A list that had to be asked for while the CLI is
+missing or below the floor comes with that reason (`ModelList::lacks`, one of two
+words, from an environment's core too) beside the models known from before, if any.
 
 ## What Tonarius applies
 
@@ -78,17 +84,66 @@ never overwritten. Nothing else is started, the CLI on `PATH` included: until
 the first copy is installed a session is refused as not installed yet, and a
 record that does not parse, or names a missing or incomplete directory, is refused as
 damaged (`cli.rs` `launch_in`), never replaced by whatever a bare name finds.
-A start that comes before the first copy waits for it rather than end there.
-A chat's pane, refused, asks the CLI's status afresh and, with no version
-there, waits (term/ `Phase::ForCli`): it shows the download's progress from
-the status the status bar keeps, or the pass's error with Retry
-(`cli_update_now`), and starts again once a version is in. A helper's turn
-waits in the core before its launch (`cli::await_install`, from
-background/run.rs `spawn_turn`): it starts a pass if none is under way, gives
-up with the pass's error once one has ended with nothing installed, or after
-ten minutes with how far the download has got, and stops waiting the moment
-the turn is stopped or the start gate closes. Which version
-the pass installs ([ADR-0030](../adr/0030-scope-of-the-native-window.md), `cli/choice.rs`
+
+**Who says yes** ([ADR-0054](../adr/0054-a-cli-is-installed-on-the-persons-yes.md),
+`cli/consent.rs`). A version is fetched, probed and made current on a `Permit`
+alone, which names that version. `Source::fetch`, the only way to a download,
+and `update_in`, the only way to a probe and a flip, each take one, and nothing
+outside `consent.rs` can make one. It comes from the person's yes, or from the
+setting `cliUpdates` where that is `automatic`:
+
+- **The yes** is the window's command `cli_install { provider, version }`, refused
+  on a connection that is no window's (`corecmd.rs` `by_the_person`). It names a
+  version this core has shown since it started (the last eight are kept, so a
+  click on a screen a moment old gets what it named), is kept in memory only,
+  and is used once, by the next pass, which goes to that version without asking
+  the release pointer (`take_in`). A yes given while a pass runs has it run
+  again. Two for one version are one download: the second finds it current.
+- **The setting's permit** holds only as long as the setting, and in an
+  environment only while a link to This PC is open: both are asked again
+  at every fifth of a second of the download, after it, before the probe and
+  before the flip, there once more with the record's lock held, right before the
+  write (`Permit::stands`, `activate`). One that ended changes nothing that is in use and is a
+  note, not an error. A version already unpacked goes with the next sweep; before the
+  first install, with no record to sweep by, its folder stays in `versions/` without a
+  proof (below), started by nothing, until a yes takes it up or another version is in.
+- **Neither**: the pass looks the version up, drops the marks of others and sweeps, and
+  changes nothing else (`pass_in`). `CliStatus::offer` says what a yes would
+  install and why (`missing`, `required`: the one here is below the floor, or
+  `newer`), worked out from the record each time it is asked; `target` is the
+  version being installed, `belowFloor` and `updates` the rest a page needs.
+
+Going back (`roll_back_by`) and taking up a lost record (`recover_in`) take no
+permit: they fetch nothing, and take only a version that had one, passed its
+probe here and was let be made current (its proof, below). An update of Tonarius that raises the floor is no yes
+either: launches refuse until the person's click.
+
+The core reads the setting from `settings.json` each time it is asked
+(`settings::cli_updates_from_file`), not from the last settings that read, which
+the rest of Tonarius goes on with. One that cannot be read counts as `ask` at
+once, and for a connected environment within seconds. An automatic install on this PC
+that such a moment stopped is not taken up as soon as the file reads again, but by
+the next look (six hours at most, a click on the check, or a start); the version is on
+offer meanwhile. An environment goes by what This PC told it
+([Docker environments](docker-environments.md)). The test build's scripts set
+`TONARIUS_TEST_CLI_UPDATES=automatic`, which only that build reads; another copy
+of Tonarius that runs unattended has `"cliUpdates": "automatic"` in its own
+`settings.json`.
+
+A start never downloads. A chat's pane, refused, asks the CLI's status afresh
+and, with no version there that can start, waits (term/ `Phase::ForCli`): it
+offers the version (`cli_install`), or with none on offer Retry
+(`cli_update_now`), shows a download's progress from the status the status bar
+keeps, and starts again once a version is in. A helper's turn is refused in the
+core before its launch (`cli::await_install`, from background/run.rs
+`spawn_turn`), saying that only the person can have the CLI installed. It waits
+only for an install already agreed to (`coming`): a yes not taken up yet, one
+under way, or under `automatic` the core's first pass. A version below the floor
+counts as none there: it runs nothing. That wait ends with the
+pass's error, after ten minutes with how far the download has got, or the
+moment the turn is stopped or the start gate closes. A sign-in and the model
+lists ask `cli::for_account`, which refuses; New chat says which of the two it is. Which version
+the pass would install ([ADR-0030](../adr/0030-scope-of-the-native-window.md), `cli/choice.rs`
 `plan`): the one the CLI's release pointer names, asked as the window starts and every six hours while it runs,
 unless it is below the floor, older than the version current here (no step
 down: the pointer going back is logged and left), or turned away (the record,
@@ -204,28 +259,34 @@ hash or a sweep.
 `state.json` missing, or there and not
 parsing) is rebuilt from what is on disk before anything goes by it
 (`cli.rs` `recover_in`, at a launch, at the pass's start and at the core's):
-the newest installed version at or above the floor whose every file still
-matches the sha256 its completion record kept becomes current, the next such
-version the one to go back to. The hashing is done outside the lock, and the
-record is written only from what verified and only while it is still lost.
+the newest installed version at or above the floor that has its proof and whose
+every file still matches the sha256 its completion record kept becomes current,
+the next such version the one to go back to. The hashing is done outside the lock, and the
+record is written only from what verified, still has its proof with the lock held, and
+only while the record is still lost.
 Where nothing verifies nothing is written: a launch refuses as before, and a
 pass that reaches the pointer installs as on a fresh tree, its flip writing
 the record. Its marks and its canary are lost with it: a release rolled back
-from or refused by the probe may be tried once more, and a canary that had
+from or refused by the probe is on offer once more, and a canary that had
 tripped is not taken up.
+
+**The proof.** `tonarius-passed.json` in a version's folder says that it passed its
+probe here and was let be made current. It names the sha256 of the completion record
+it was given for. The flip writes it, flushed, under the record's lock just before
+the record (`prove`), so a version waiting in `versions/` for its probe has none, and
+a process that ends between the two writes leaves one that had passed and was
+permitted. It is taken back where the record's write does not come, where a later
+probe finds the version wrong, and when it is rolled back from (`unprove`). Every way
+to a version that does not go by the record asks for it.
 
 **A record that cannot be read.** `state.json` there and refused, by a program that
 holds it or by its access rights, is not a record lost: it is never rebuilt or
 written over. A launch tries it again for as long as it tries for its hold (0.2 s),
 then starts the version the record named when this process last read or wrote it
 (`state::last_current`), and with none, or that one not whole, the newest at or above
-the floor whose every file verifies (`launch_unread`), held before it is checked. The
-log says so. The newest is what a lost record comes to, with the same price: a release
-rolled back from may run, or one that a pass put into `versions/` and had not yet
-probed as it ended, for as long as the file is refused. Such a version's files are
-those that were signed or listed; only the probe is missing, and nothing on disk but
-the record tells the two apart. Nothing is swept meanwhile, and the record holds again
-once it reads. With no whole version there, the refusal names the file, and moving it
+the floor that has its proof and whose every file verifies (`launch_unread`), held
+before it is checked. The log says so. Nothing is swept meanwhile, and the record holds again
+once it reads. With no such version there, the refusal names the file, and moving it
 away as the way out. An update pass fails with the same reason.
 
 A folder counts as installed only by its completion record, with every file

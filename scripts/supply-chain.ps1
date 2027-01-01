@@ -21,6 +21,7 @@
 # Every check runs, and the script ends on a summary of all of them: exit 1 when
 # any failed. An ignore, of a Rust advisory, carries a reason and an
 # expiry date (supply-chain-lib.ps1), and a check fails once that date has passed.
+[CmdletBinding()]
 param(
     [ValidateSet('tests', 'deny', 'secrets')]
     [string[]]$Check = @('tests', 'deny', 'secrets'),

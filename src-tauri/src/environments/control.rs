@@ -362,6 +362,10 @@ fn session(stream: &crate::endpoint::Stream, body: &[u8], expected: Option<Guest
     lease.bind(_peer.as_ref().ok_or_else(invalid)?);
     let mut transfer = Transfer::default();
     let mut seal = None;
+    // This PC's word on CLI updates holds over a link that has brought it: on
+    // a new one, what was told over the last may be out of date.
+    #[cfg(target_os = "linux")]
+    let mut _told = None;
     for seq in 1..=u64::MAX {
         pipe.extend(Duration::from_secs(if seal.is_some() { 6 } else { 18 }));
         let action = request(&mut pipe, seq, seal.is_some())?;
@@ -381,7 +385,11 @@ fn session(stream: &crate::endpoint::Stream, body: &[u8], expected: Option<Guest
             Action::Settings { offset, data, last } => match transfer.append(version, offset, data, last)? {
                 None => Outcome::More,
                 Some(bytes) => match seed::live(&bytes, &coordinator, connection) {
-                    Ok(r) => Outcome::Applied(r),
+                    Ok(r) => {
+                        #[cfg(target_os = "linux")]
+                        _told.get_or_insert_with(crate::cli::consent::linked);
+                        Outcome::Applied(r)
+                    }
                     Err(why) => Outcome::Rejected(why),
                 },
             },

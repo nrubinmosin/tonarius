@@ -315,6 +315,7 @@ fn place(name: &str) -> Option<&'static str> {
         "waitingTexts" => "Settings → New chats",
         "codexTrustedRoots" | "trustCodexHooks" => "Settings → Trusted folders",
         "tonarius" | "cli" => "Settings → Updates",
+        "cliUpdates" | "appUpdates" => "Tonarius's own settings",
         "accounts" | "claudeTrustedFolders" => "Accounts",
         "accountsRoot" | "settingsParents" | "settingsSyncOnStart" => "Accounts",
         "skills" | "instructions" | "noInstructions" | "folders" | "runsOn" | "librarySource" => "Library",

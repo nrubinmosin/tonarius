@@ -311,8 +311,10 @@ and the fake host over `FakeDesktop`:
 `Pending` futures are made off the window's thread; a picker's is awaited on
 it (macOS runs dialogs there). Commands beside `cmd::ALL`/`SENT`, in
 `desktop::cmd`: `tray_awake` `{ status }` (sent), and
-`update_check` (`UpdateCheck { current, offer: { version, notes, pubDate,
-coreFingerprint, generation } }`), `update_download` `{ generation }`
+`update_check` `{ manual }` (`UpdateCheck { current, offer: { version, notes, pubDate,
+coreFingerprint, generation }, skipped }`: not `manual`, the host reads
+`appUpdates` from `settings.json` first, and with `never`, or a file that does
+not read, asks nobody and answers `skipped`), `update_download` `{ generation }`
 (`{ version, coreFingerprint }`, the fingerprint null where the signature
 names none, with `update://progress` `{ got, total }` at most every 100 ms and
 as soon as a known total is reached) and `update_install` `{ generation,
@@ -1124,7 +1126,7 @@ twice.
 | `Environments` | an environment that Tonarius cannot reach or whose core is of another version, and Docker, which does not answer: one row for all of them | 1 where a chat or helper was at work there, else 2 | the same |
 | `Environments` | an environment that settings, skills or hooks do not reach | 1 where a hook ticked for it is not known to be there, else 2 | the same, with `SharedHook::unsent` |
 | `Environments` | one whose Docker proxy or whose hook listener is off (`Welcome.hooks_off`), one that was not made, until it is taken off the list, and the updates that are ready, as one row | 2 | the same |
-| `Updates` | a CLI without a working copy, on This PC or in an environment: a row for each CLI | 1 | `settings/signal.rs`: `cli_status` of each place's `Vitals` |
+| `Updates` | a CLI without a copy that can start (none, or one below the floor), on This PC or in an environment: a row for each CLI | 1 | `settings/signal.rs`: `cli_status` of each place's `Vitals` |
 | `Updates` | a CLI whose update failed or that went back by itself (`cli_versions`), and This PC's core of another version | 2 | the same |
 | `Library` | the Library folder cannot be read, so no change reaches a session | 1 | `library/fix.rs`, over the answer of `library_overview` |
 | `Library` | copies that wait for a yes to be taken out or replaced; "N to fix in the Library", one row for what else there is, without the shared hooks, which have rows of their own | 2 | the same, and `account_hooks` of each account |
@@ -1179,7 +1181,8 @@ hook is not known to have arrived there. While Docker or the environment does no
 answer, what was told of it, its hooks and its CLIs is not settled either. A CLI that fails in an environment as it does on This PC
 is told once, for This PC, except one that does not work at all. The window has
 one `Store` of the environments, which asks for their updates as Tonarius starts, each
-time the panel opens and once a day; a look that failed takes nothing back, nor
+time the panel opens and once a day, all of them by the setting `appUpdates`
+([Docker environments](docker-environments.md)); a look that failed takes nothing back, nor
 does work that ends on an environment, and it is made again an hour later
 (`OFFERS_AGAIN`). With no environment listed it asks for Docker only while the
 panel is up. Each CLI's versions are asked for one question at a time, with one
@@ -1326,8 +1329,9 @@ and that settling it clears the mark. Tier 3: a line here, with the reason.
 - An environment whose Tonarius is too old for settings, the Library or a field of
   its answer: an update being ready is what tells of it. A core that does not know
   `hooksOff` is taken to have its hooks on.
-- A CLI's first download, a check for updates, and a version the person went back
-  from: it settles by itself, or they chose it.
+- A CLI's download the person said yes to, a check for updates, a CLI version that
+  is only on offer, and one the person went back from: it settles by itself, or
+  they chose it, or nothing waits for it. Settings → Updates has the offer.
 - A copy or a write that failed, was tried again and got there: nothing is left
   to do.
 - A setting that could not be saved from its page: the person is looking at the
@@ -1367,7 +1371,7 @@ black text; a count with nothing in it is a plain sunken reading.
 | Helper pills | `Workspace::helper_counts` over the core's helper list | The working pill opens the helpers popover for every chat. The waiting pill appears for pending questions and permissions and opens the Waiting tab. `kit::helper_pills` draws the two faces for the status bar and pane headers. |
 | What waits | the list of `waits.rs` ([above](#what-waits-for-the-person)) | One chip, amber, or red where something does not run. One thing says its own words ("Hook changed", "Review 3") and a click goes to it; several say "N to settle" and a click opens the list (`waits-panel`), a row each with where it is and a button that leads there. It is never folded under **…**: the CLIs' and the update's chips go there first, then its words shorten to the count. Gone with nothing waiting. |
 | Accounts | `list_accounts`, `account_limits` and `codex_limits`, and the Accounts window's refreshes (`Vitals::took_limits`). `agent_blocked_accounts` is read each round. The Accounts switch supplies its answer immediately and supersedes a pending poll. | Each provider gel holds the name, status dot and fullest reported limit. The bounded name uses an ellipsis. GPUI tooltips show every reported window as text lines. A width budget keeps whole pills in the bar and puts the remainder in a scrollable **+N** popover. |
-| Tonarius update | `update_check` once at start, `update://progress`, `update_download`, `update_install { generation, reason, anyway, core }`, `stop_all_sessions { core, confirmed }`, `update_called_off` | the chip and its confirmation, the bar's own panel, which the Settings' Update... opens too |
+| Tonarius update | `update_check` once at start, where `appUpdates` lets it, `update://progress`, `update_download`, `update_install { generation, reason, anyway, core }`, `stop_all_sessions { core, confirmed }`, `update_called_off` | the chip and its confirmation, the bar's own panel, which the Settings' Update... opens too |
 | CLIs | `cli_status` at start and `cli://status` | a chip per provider while its update pass downloads (loud while it is the first). One that failed is [what waits](#what-waits-for-the-person), for every place and not the focused one alone |
 | Power | `power_state` each time the core comes up, `power://state`, `set_keep_awake`, `arm_power_off`, `disarm_power_off`; `tray_awake` goes out | the chip, its panel, the countdown's Cancel (Retry after one that failed); "power: no core" while the core is out of reach |
 | Orphans | `orphan_sessions { known }` every 30 s while the core is up (the timer runs only then) and the chat list has been read, on a change of the chat list and when the core comes up, one look at a time and given up after 20 s; none while the window is hidden to the tray, one as it is shown again; `kill_orphan { id, start }`, `orphan_live { id, start }`, and `attach` on an adopted pane's first ensure | "N orphan sessions" with Show and Kill all; Show lists each (title, folder, CLI, status, pid) with Adopt and Kill; a kill asks once before it kills, and kills only the sessions it asked about |
@@ -1376,7 +1380,7 @@ The commands are in `status::cmd` and the events in `status::event`
 (`power://state`, taken as a `LATEST` event, and `cli://status`), beside the
 desktop's: `Mailbox` takes them (`event::wants`), and tonarius_lib's dispatch test
 holds `status::cmd::CALLED` to what native.rs answers. `account_limits`,
-`codex_limits`, `cli_status` and `cli_update_now` go to the board's core.
+`codex_limits`, `cli_status`, `cli_update_now` and `cli_install` go to the board's core.
 The limits calls check the receiving core's account path and run the
 provider's `fetch_limits` off the connection thread.
 
@@ -2351,7 +2355,7 @@ checks its commands (`panels::cmd`) alongside `cmd::ALL`.
 | Module | Shows | Commands |
 | --- | --- | --- |
 | `library/` | a list and a page for each skill, instructions file, hook of an account and text of Tonarius's, with gpui-component's Markdown editor; **Check a session**; Review ([Library](library.md#the-window)) | `library_*`, `set_library_draft` (sent), `account_hooks`, `account_hook_effects`, `change_account_hook` |
-| `settings/` | a list of six pages with a line on how each stands, and the page chosen (`view.rs`): Window, New chats, Helpers, Trusted folders and This PC (`parts.rs`), Updates with Tonarius, its core and each CLI (`updates.rs`) | `window_prefs`, `set_window_prefs` (sent), the helpers', `codex_trusted_roots`, `copy_on_select`, `set_copy_on_select`, the accounts' folder and the library's, `cli_status`, `cli_versions`, `cli_update_now`, `cli_roll_back`, the updater's |
+| `settings/` | a list of six pages with a line on how each stands, and the page chosen (`view.rs`): Window, New chats, Helpers, Trusted folders and This PC (`parts.rs`), Updates with Tonarius, its core and each CLI (`updates.rs`) | `window_prefs`, `set_window_prefs` (sent), the helpers', `codex_trusted_roots`, `copy_on_select`, `set_copy_on_select`, the accounts' folder and the library's, `cli_status`, `cli_versions`, `cli_update_now`, `cli_install`, `cli_roll_back`, the updater's |
 | `accounts/` | the accounts of every place in a list, and the page of the one chosen: how it stands, its limits, who may use it, its settings, hooks and trusted folders; what the accounts of a CLI share; names kept from helpers without an account | `list_accounts`, `create_account`, `account_selectors`, `rename_account`, `move_account_selectors`, `account_identity`, `delete_account_checked`, `account_limits`, `codex_limits`, the settings sync and accounts folder commands, `agent_blocked_accounts`, `set_agent_account`, `account_hooks`, `claude_trusted_folders`, `claude_untrust_folder`, `codex_trusted_roots`, `ensure_*_session`, `kill_session`, the ADR-0038 editor commands |
 | `panels/properties.rs` | a session's Identity, Launch, State, MCP, and Library | `session_properties` (core), `open_session_folder` (window host) |
 
@@ -2790,7 +2794,8 @@ so Esc closes the menu first.
   Model and effort controls dim while the separate `claude_models` or
   `codex_models` call is pending. This leaves Start chat free once the
   settings, trust and folder checks finish. Unavailable catalogs have their
-  own message. A target-scoped `models://refresh` event asks again for the
+  own message, with the reason where the CLI is missing or too old to run there
+  (`list_note`). A target-scoped `models://refresh` event asks again for the
   affected account after installation or a sign-in file change. The
   status bar's sign-in transition also refreshes the selected account,
   even while the sign-in pane is up. A successful prefetch can refresh an

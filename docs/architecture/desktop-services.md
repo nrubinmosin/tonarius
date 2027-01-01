@@ -591,7 +591,7 @@ The window handles the update chip, release notes, core
 fingerprint compared to decide whether the sessions keep running, the stop of
 the sessions before the install (power-and-lifecycle.md, "Updates"). The
 native window reaches the updater through three commands of its host
-(native/desktop.rs: `update_check`, `update_download { generation }` with
+(native/desktop.rs: `update_check { manual }`, `update_download { generation }` with
 `update://progress`, `update_install { generation, reason, anyway, core, keep }`: `core` the
 core the sessions were stopped or kept in, `keep` whether they were kept), which
 hold the release the check offered and the installer the download staged, so

@@ -203,7 +203,9 @@ is light: `fmt.ps1`, `check-text.ps1`, `gate.ps1 -Group scripts`, the test build
 and what drives it, the environment tests (Docker Desktop on Windows) and the
 live suite (signed-in accounts never go to GitHub). The others still work for a
 person who wants them; every Docker build on one PC holds a machine-wide lock
-(`Use-BuildLock`), so they run there one after another.
+(`Use-BuildLock`), so they run there one after another. A script refuses a switch
+it does not know before it does anything (`[CmdletBinding()]` on its `param`,
+which `scripts/lib.test.ps1` holds each one with parameters to).
 
 | Command | What it does |
 | --- | --- |
@@ -382,6 +384,12 @@ Test only on the test build, never on the Tonarius in use
   `src-tauri/src/identity.rs`, from `TONARIUS_FLAVOR=test`), no updater; log,
   settings and downloaded CLIs live beside its exe in `test-build/`
   (ignored by git), so it runs alongside the real one.
+- Started by `test-build.ps1` it installs the newest CLIs by itself, with nobody
+  there to say yes: the script sets `TONARIUS_TEST_CLI_UPDATES=automatic`, which
+  only the test flavor reads (`cli/consent.rs`), and `environment-tests.ps1` does
+  for the case that runs the real CLIs, whose environment is told the same. With
+  `-AskForClis` it goes by its settings, which ask. Another copy of a release that
+  runs unattended needs `"cliUpdates": "automatic"` in its own `settings.json`.
 - Its default accounts root is `test-build/accounts`. Anything that writes into
   account folders is tried on throwaway accounts there, never through a junction
   or symlink to a real one: `-Run` refuses links there, and a `-DevAccount`

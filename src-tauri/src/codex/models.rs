@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use crate::boundary::{AccountPath, OrEmpty};
 use crate::provider::Provider;
+use tonarius_window::dto::ModelList;
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -245,25 +246,26 @@ fn asking() -> &'static Mutex<()> {
     A.get_or_init(|| Mutex::new(()))
 }
 
-pub fn models_for(account_path: &str) -> Vec<CodexModel> {
+pub fn models_for(account_path: &str) -> ModelList<CodexModel> {
     let signed_in_again = asked().lock().unwrap_or_else(|e| e.into_inner()).signed_in_again.contains(account_path);
     if !signed_in_again {
         if let Some(models) = cached_for_chat(account_path) {
-            return models;
+            return models.into();
         }
     }
     let _one = asking().lock().unwrap_or_else(|e| e.into_inner());
     let signed_in_again = asked().lock().unwrap_or_else(|e| e.into_inner()).signed_in_again.contains(account_path);
     if !signed_in_again {
         if let Some(models) = cached_for_chat(account_path) {
-            return models;
+            return models.into();
         }
     }
+    let unasked = || ModelList { models: vec![], lacks: crate::cli::lacks(Provider::Codex) };
     if crate::elevation::guard().is_err() || !crate::token_use::allowed("asking Codex for its models", account_path) {
-        return vec![];
+        return unasked();
     }
     // Keep the version directory held while the CLI runs.
-    let Ok((exe, _on_version, prefix)) = crate::cli::for_account(Provider::Codex, account_path, None) else { return vec![] };
+    let Ok((exe, _on_version, prefix)) = crate::cli::for_account(Provider::Codex, account_path, None) else { return unasked() };
     let found = from_cli(&exe, prefix, account_path, false);
     let from_account = !found.is_empty();
     let models = if from_account { found } else { bundled_for_cli(&exe, prefix, account_path) };
@@ -272,7 +274,7 @@ pub fn models_for(account_path: &str) -> Vec<CodexModel> {
     let mut asked = asked().lock().unwrap_or_else(|e| e.into_inner());
     asked.results.insert(account_path.to_owned(), result);
     asked.signed_in_again.remove(account_path);
-    models
+    models.into()
 }
 
 pub(crate) fn login_changed(account_path: &str) {
@@ -340,10 +342,10 @@ impl BundledCache {
 /// which reads its config and auth and may write its cache there: the window's
 /// path is held to an account folder of Tonarius's (boundary.rs). An empty one,
 /// no account chosen yet, lists nothing and runs nothing.
-pub async fn codex_models(account_path: OrEmpty<AccountPath>) -> Vec<CodexModel> {
+pub async fn codex_models(account_path: OrEmpty<AccountPath>) -> ModelList<CodexModel> {
     let account_path = account_path.into_string();
     if account_path.is_empty() {
-        return vec![];
+        return ModelList::default();
     }
     crate::runtime::spawn_blocking(move || models_for(&account_path)).await.unwrap_or_default()
 }

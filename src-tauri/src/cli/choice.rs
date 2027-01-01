@@ -1,4 +1,5 @@
-//! What a provider's update pass makes current: the newest version the CLI's
+//! What a provider's update pass would make current, once there is a word for
+//! it (`consent`): the newest version the CLI's
 //! release pointer names, unless it is below this Tonarius's floor (`cli.rs`
 //! `floor`), older than the version that runs here already, or one Tonarius has
 //! turned away (ADR-0030).
@@ -45,6 +46,19 @@ pub(super) fn plan(current: Option<&str>, floor: &str, bad: &BTreeMap<String, St
         }
         _ => Ok(Plan::Install(latest.to_string())),
     }
+}
+
+/// Why the version a person said yes to is not taken after all: what held
+/// for it when it was offered (`plan`) may have changed since.
+pub(super) fn refusal(current: Option<&str>, floor: &str, bad: &BTreeMap<String, String>, version: &str) -> Option<String> {
+    if super::version_cmp(version, floor).is_lt() {
+        return Some(format!("{version} is older than {floor}, the oldest this Tonarius runs"));
+    }
+    if let Some(why) = bad.get(version) {
+        return Some(format!("{version} was turned away ({why})"));
+    }
+    let newer = current.filter(|c| super::version_cmp(version, c).is_lt())?;
+    Some(format!("{newer}, which runs here, is newer than {version}"))
 }
 
 #[cfg(test)]

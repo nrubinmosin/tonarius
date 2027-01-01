@@ -35,6 +35,7 @@
 # nothing) at any of its sizes; then every scene shot at each of those sizes,
 # into -Out/fit as <scene>-<theme>-<w>x<h>.png, to look at. They are shot when
 # the fit test fails too, and the script then ends as failed.
+[CmdletBinding()]
 param(
     [string]$Out = 'test-build/shots/gpui',
     [string[]]$Scenes = @(),

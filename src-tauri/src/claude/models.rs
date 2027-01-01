@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 use crate::boundary::{AccountPath, OrEmpty};
 use crate::provider::Provider;
+use tonarius_window::dto::{CliLacks, ModelList};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -1046,15 +1047,16 @@ impl Drop for Ask {
     }
 }
 
-/// The ask of the CLI current now, or None where it is not to be asked: the
-/// very executable the ask would run is being asked for this account already,
-/// or was lately.
-fn begin_ask(account_path: &str) -> Option<Ask> {
-    crate::elevation::guard().ok()?;
-    let exe = crate::cli::for_account(Provider::Claude, account_path, None).ok()?;
+/// The ask of the CLI current now, or an Err where it is not to be asked: there
+/// is none that may run, and what it lacks; or the very executable the ask would
+/// run is being asked for this account already, or was lately.
+fn begin_ask(account_path: &str) -> Result<Ask, Option<CliLacks>> {
+    let lacks = |_| crate::cli::lacks(Provider::Claude);
+    crate::elevation::guard().map_err(lacks)?;
+    let exe = crate::cli::for_account(Provider::Claude, account_path, None).map_err(lacks)?;
     let login = crate::accounts::login_stamp(Provider::Claude, account_path);
     let begun = asking().lock().unwrap_or_else(|e| e.into_inner()).begin(&crate::paths::path_key(account_path), version_of(&exe.1), login);
-    begun.then(|| Ask { account_path: account_path.to_owned(), exe, login })
+    begun.then(|| Ask { account_path: account_path.to_owned(), exe, login }).ok_or(None)
 }
 
 /// Asks the CLI; what it says is remembered. None when it said nothing usable.
@@ -1078,8 +1080,16 @@ fn ask(mut ask: Ask, run: impl FnOnce(&str, AskExe) -> Option<Said>) -> Option<V
     Some(models)
 }
 
-pub fn models_for(account_path: &str) -> Vec<ClaudeModel> {
-    models_for_with(account_path, || begin_ask(account_path).and_then(|begun| ask(begun, ask_cli)))
+pub fn models_for(account_path: &str) -> ModelList<ClaudeModel> {
+    let mut lacks = None;
+    let models = models_for_with(account_path, || match begin_ask(account_path) {
+        Ok(begun) => ask(begun, ask_cli),
+        Err(why) => {
+            lacks = why;
+            None
+        }
+    });
+    ModelList { models, lacks }
 }
 
 fn models_for_with(account_path: &str, probe: impl FnOnce() -> Option<Vec<ClaudeModel>>) -> Vec<ClaudeModel> {
@@ -1117,7 +1127,7 @@ pub(crate) fn login_changed(account_path: &str) {
 /// A thread only for an ask that goes ahead: every helper's launch comes here.
 #[cfg(not(test))]
 fn ask_behind(account_path: &str) {
-    if let Some(begun) = begin_ask(account_path) {
+    if let Ok(begun) = begin_ask(account_path) {
         std::thread::spawn(move || ask(begun, ask_cli));
     }
 }
@@ -1164,10 +1174,10 @@ fn surprise(account_path: &str, source: &str, what: &str) {
 /// reads its settings and credentials and may renew its token there: the
 /// page's path is held to an account folder of Tonarius's (boundary.rs). An empty
 /// one, no account chosen yet, lists nothing and runs nothing.
-pub async fn claude_models(account_path: OrEmpty<AccountPath>) -> Vec<ClaudeModel> {
+pub async fn claude_models(account_path: OrEmpty<AccountPath>) -> ModelList<ClaudeModel> {
     let account_path = account_path.into_string();
     if account_path.is_empty() {
-        return vec![];
+        return ModelList::default();
     }
     crate::runtime::spawn_blocking(move || models_for(&account_path)).await.unwrap_or_default()
 }

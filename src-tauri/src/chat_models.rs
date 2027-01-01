@@ -1,5 +1,7 @@
 //! Background model discovery uses the same caches as New chat. Both CLIs
-//! may refresh credentials, so only one model probe runs at a time.
+//! may refresh credentials, so only one model probe runs at a time. It asks the
+//! CLI that is installed here, at or above the floor, and never installs one
+//! (`cli::for_account`).
 
 use crate::provider::Provider;
 use serde_json::json;
@@ -66,7 +68,7 @@ fn changed(provider: Provider, path: Option<&str>, catalog_ready: bool) {
 fn warm_accounts(only: Option<Provider>) {
     for account in crate::accounts::list_accounts().unwrap_or_default() {
         if only.is_none_or(|provider| account.provider == provider)
-            && crate::cli::current_version(account.provider).is_some()
+            && crate::cli::runnable_version(account.provider).is_some()
             && crate::boundary::account(&account.path).is_ok()
         {
             warm(account.provider, &account.path, || {});
@@ -80,8 +82,8 @@ fn warm(provider: Provider, path: &str, before: impl FnOnce()) -> bool {
     }
     before();
     let count = match provider {
-        Provider::Claude => crate::claude::models::models_for(path).len(),
-        Provider::Codex => crate::codex::models::models_for(path).len(),
+        Provider::Claude => crate::claude::models::models_for(path).models.len(),
+        Provider::Codex => crate::codex::models::models_for(path).models.len(),
     };
     if count > 0 {
         crate::log::info("chat-models", &format!("{}: prefetched {count} models for {path}", provider.as_str()));
@@ -135,8 +137,8 @@ mod tests {
         for provider in Provider::ALL {
             assert!(!warm(provider, path, || panic!("prefetch may not proceed without a login")));
         }
-        assert_eq!(crate::codex::models::models_for(path)[0].slug, "fixture-model");
-        assert!(!crate::claude::models::models_for(path).is_empty());
+        assert_eq!(crate::codex::models::models_for(path).models[0].slug, "fixture-model");
+        assert!(!crate::claude::models::models_for(path).models.is_empty());
         std::fs::remove_dir_all(account).unwrap();
     }
 

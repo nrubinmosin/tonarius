@@ -9,7 +9,7 @@ use super::super::choice::{
 use super::super::create::FolderTrust;
 use super::say::{self, Facts, Level, Model, Modes, Sandbox};
 use super::{Account, FolderRow, NewChat, Stage};
-use crate::dto::{ClaudeTrust, CodexOwnSandbox};
+use crate::dto::{ClaudeTrust, CliLacks, CodexOwnSandbox};
 use crate::kit::{self as ui, Button, Dropdown, Gel, Line, MenuItem, Segment, Segmented, Tipped, Tone};
 use crate::panels::{self, Panel};
 use crate::scale::u;
@@ -770,6 +770,24 @@ impl NewChat {
         Some(listed(next)?.display_name.clone())
     }
 
+    /// What is said of the model list under it: that it is asked for, could not
+    /// be had, or may be an old one, and why where the CLI is what is missing.
+    pub(in crate::dialogs) fn list_note(&self) -> Option<String> {
+        let cli = provider_label(self.provider());
+        let here = if self.in_environment() { "in this environment" } else { "on this PC" };
+        let lacks = self.models_lack.map(|lacks| match lacks {
+            CliLacks::Missing => format!("{cli} is not installed {here}"),
+            CliLacks::BelowFloor => format!("{cli} {here} is too old to run"),
+        });
+        match (self.model_list_empty(), lacks) {
+            (None, _) => self.account.as_ref().map(|_| "Asking…".to_owned()),
+            (Some(true), None) => Some(format!("Could not get {cli}'s model list.")),
+            (Some(true), Some(why)) => Some(format!("No model list: {why}.")),
+            (Some(false), Some(why)) => Some(format!("This list may be old: {why}.")),
+            (Some(false), None) => self.successor().map(|next| format!("Codex may offer {next} instead as the chat starts.")),
+        }
+    }
+
     fn model_row(&self, p: &Palette, tips: bool, compact: bool, cx: &Context<Self>) -> Div {
         let picked = self.picked_for("model");
         let lines = || {
@@ -790,16 +808,12 @@ impl NewChat {
             out
         };
         let listed = self.model_list_empty();
-        let more = match listed {
-            None => self.account.as_ref().map(|_| "Asking…".to_owned()),
-            Some(true) => Some(format!("Could not get {}'s model list.", provider_label(self.provider()))),
-            Some(false) => self.successor().map(|next| format!("Codex may offer {next} instead as the chat starts.")),
-        };
+        let more = self.list_note();
         let named = self.shown_for("model").is_some();
         let face = if listed.is_none() && !named { "—".to_owned() } else { self.model_name() };
-        let control = div()
-            .child(self.menu(p, cx, "model", face, 220., lines))
-            .children(more.map(|line| ui::note(p, line).selector(|| "newchat-model-note".into())));
+        let control = div().child(self.menu(p, cx, "model", face, 220., lines)).children(
+            more.map(|line| ui::note(p, line).min_w_0().max_w_full().whitespace_normal().selector(|| "newchat-model-note".into())),
+        );
         let source = if listed.is_none() && !named { div().into_any_element() } else { self.source(p, tips, compact, cx, "model", true) };
         self.row(MODEL, compact, "Model", control, source, cx).when(listed.is_none(), |row| row.opacity(0.65))
     }

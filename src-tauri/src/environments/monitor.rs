@@ -150,9 +150,9 @@ impl Observation {
                 if let Some(failure) = Failure::reported(why) {
                     // Report this launch's refusal even if an earlier
                     // live transfer was backing off on the same revision.
-                    let waiting_texts = self.delivery.waiting_texts;
-                    let mut failed = Delivery { waiting_texts, ..Delivery::default() };
-                    let _ = failed.update(Snapshot::current(waiting_texts), |_| Ok(Err(failure)));
+                    let takes = self.delivery.takes;
+                    let mut failed = Delivery { takes, ..Delivery::default() };
+                    let _ = failed.update(Snapshot::current(takes), |_| Ok(Err(failure)));
                     self.delivery = failed;
                     failure.message()
                 } else {
@@ -549,7 +549,7 @@ pub(super) fn confirm() -> Result<Vec<Sealed>, String> {
         None => return Ok(Vec::new()),
     };
     // The fuller document: whatever changed for either kind of core.
-    let revision = || Snapshot::current(true).map(|(doc, _)| doc.revision().clone());
+    let revision = || Snapshot::current(super::seed::Takes::ALL).map(|(doc, _)| doc.revision().clone());
     let before = (!checks.live.is_empty()).then(revision);
     let seals = decide(checks)?;
     if before.is_some_and(|version| version != revision()) || !seals.iter().all(Sealed::valid) {
@@ -750,9 +750,9 @@ pub(super) struct Delivery {
     state: DeliveryState,
     library: Option<String>,
     skipped: Skipped,
-    /// Which of the two documents its core takes (`seed::takes_waiting_texts`).
+    /// What of the settings its core knows.
     #[serde(skip)]
-    waiting_texts: bool,
+    takes: super::seed::Takes,
     #[serde(skip)]
     retry_after: Option<Instant>,
     #[serde(skip)]
@@ -793,7 +793,20 @@ impl Delivery {
     }
 
     fn refresh(&mut self, link: &mut Link) -> Result<(), String> {
-        self.update(Snapshot::current(self.waiting_texts), |doc| link.sync(doc))
+        self.bring(|doc| link.sync(doc))
+    }
+
+    /// Settings that do not read now leave what was sent in force, but for one:
+    /// Automatic was for as long as they say so, and its core is told Ask.
+    fn bring(&mut self, send: impl FnMut(&Snapshot) -> Result<Result<Revision, Failure>, String>) -> Result<(), String> {
+        let why = match Snapshot::current(self.takes) {
+            Err(why) => why,
+            read => return self.update(read, send),
+        };
+        let Some(asking) = Snapshot::asking(self.takes) else { return self.update(Err(why), send) };
+        self.update(Ok((asking, self.skipped.clone())), send)?;
+        self.state = DeliveryState::Failed(why);
+        Ok(())
     }
 
     fn defer(&mut self, why: Failure) -> DeliveryState {
@@ -852,7 +865,7 @@ pub(super) fn delivery(id: &EnvironmentId) -> Delivery {
         .and_then(|f| f.targets.get(id))
         .map(|t| t.report().delivery.clone())
         .unwrap_or_default();
-    match Snapshot::current(delivery.waiting_texts) {
+    match Snapshot::current(delivery.takes) {
         Ok((doc, skipped)) => {
             if delivery.desired.as_ref() != Some(doc.revision()) {
                 delivery.desired = Some(doc.revision().clone());
@@ -1002,7 +1015,7 @@ fn observe(entry: Entry, report: Arc<Mutex<Observation>>, rx: mpsc::Receiver<Com
     let mut retry = Backoff::default();
     let mut inactive = Duration::ZERO;
     let mut wait = Duration::ZERO;
-    let mut delivery = Delivery { waiting_texts: super::seed::takes_waiting_texts(&entry), ..Delivery::default() };
+    let mut delivery = Delivery { takes: super::seed::Takes::of(&entry), ..Delivery::default() };
     let mut running = false;
     let mut published = None;
     loop {
@@ -1594,6 +1607,43 @@ mod tests {
         status.update(Ok(latest), |_| panic!("duplicate write")).unwrap();
         status.update(Err(Failure::Unreadable), |_| panic!("read failed")).unwrap();
         assert_eq!(status.state, DeliveryState::Failed(Failure::Unreadable));
+    }
+
+    /// A core told Automatic is told Ask once the settings do not read, one
+    /// time, and Automatic again once they do. The window is told that they did
+    /// not get there.
+    #[test]
+    fn settings_that_do_not_read_take_automatic_back_from_an_environment() {
+        use crate::settings::OwnSettings;
+        const AUTOMATIC: &str = r#"{"maxHelpers":7,"cliUpdates":"automatic"}"#;
+        let own = OwnSettings::new("monitor-asking", Some(AUTOMATIC));
+        let mut delivery = Delivery { takes: super::super::seed::Takes::ALL, ..Delivery::default() };
+        let mut bring = || {
+            let mut sent = Vec::new();
+            delivery
+                .bring(|doc| {
+                    let doc_sent: serde_json::Value = serde_json::from_slice(&doc.encode().unwrap()).unwrap();
+                    let payload: serde_json::Value = serde_json::from_str(doc_sent["payload"].as_str().unwrap()).unwrap();
+                    sent.push((payload["cliUpdates"].as_str().unwrap().to_owned(), payload["maxHelpers"].as_u64()));
+                    Ok(Ok(doc.revision().clone()))
+                })
+                .unwrap();
+            (sent, delivery.state.clone())
+        };
+        assert_eq!(bring(), (vec![("automatic".into(), Some(7))], DeliveryState::Applied));
+        own.write(OwnSettings::CUT);
+        let (sent, state) = bring();
+        assert!(matches!(&sent[..], [(word, _)] if word == "ask"), "{sent:?}");
+        assert_eq!(state, DeliveryState::Failed(Failure::Unreadable));
+        own.write(r#"{"maxHelpers":7,"cliUpdates":"Ask"}"#);
+        // A word it does not know. Its core has Ask already.
+        assert_eq!(bring(), (vec![], DeliveryState::Failed(Failure::Unreadable)));
+        own.write(AUTOMATIC);
+        assert_eq!(bring(), (vec![("automatic".into(), Some(7))], DeliveryState::Applied));
+        // Gone, what it said last stands for all but this.
+        assert_eq!(crate::settings::get().max_helpers, 7);
+        own.remove();
+        assert_eq!(bring(), (vec![("ask".into(), Some(7))], DeliveryState::Applied));
     }
 
     #[test]

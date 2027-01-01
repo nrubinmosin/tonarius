@@ -1162,7 +1162,7 @@ fn a_clis_check_goes_to_the_host_and_its_pass_is_followed(cx: &mut TestAppContex
     let versions = f.calls(cmd::CLI_VERSIONS).len();
     // The pass, as `cli://status` tells it.
     let status =
-        |phase: &str| json!({ "provider": "codex", "phase": phase, "version": "0.170.0", "latest": "0.171.0", "got": 5, "total": 10 });
+        |phase: &str| json!({ "provider": "codex", "phase": phase, "version": "0.170.0", "target": "0.171.0", "got": 5, "total": 10 });
     assert!(f.mailbox.event(super::event::CLI_STATUS, status("downloading")));
     f.cx.run_until_parked();
     assert_eq!(s.read_with(f.cx, |v, _| crate::settings::cli_line(v, Provider::Codex)).as_deref(), Some("Downloading 0.171.0: 50%"));

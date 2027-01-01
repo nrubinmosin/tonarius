@@ -164,10 +164,16 @@ and New chat asks where that is needed.
 ### Updates
 
 The sentence at the top says what waits for you: a new Tonarius, sessions that still
-run on the version before, a CLI Tonarius went back from or has no working copy of.
-**Check all** looks for new versions of everything on the page. As **Check** of
-one CLI does, it also installs the CLIs' new versions; Tonarius's own waits for
-**Update…**. A version that Tonarius or you went back from is named as skipped until
+run on the version before, a CLI with a new version, one Tonarius went back from
+or has no working copy of.
+**Check all** looks for new versions of everything on the page. What it finds
+waits for you: a CLI's for **Install** and its number, Tonarius's own for
+**Update…**. Two choices are in `settings.json` in Tonarius's data folder alone so
+far: `cliUpdates`, to have new CLI versions installed without asking
+([the CLIs](updates.md#the-clis)), and `appUpdates`, to have Tonarius never look
+by itself for a newer one, or a newer environment image
+([Tonarius](updates.md#tonarius)). Your chats
+can read both, and change neither with Tonarius's tools. A version that Tonarius or you went back from is named as skipped until
 a newer one is out.
 
 **Back to** the version before asks once, naming the CLI, the place and both

@@ -20,6 +20,7 @@
 # the machine's build lock (Use-BuildLock) and the target volume's, and under
 # them copies the targets to test-build/fuzz/run-<pid>/; the run, minutes long,
 # holds neither and runs that copy, which it deletes when it ends.
+[CmdletBinding()]
 param(
     [ValidateSet('claude_transcript', 'codex_rollout')]
     [string[]]$Target = @('claude_transcript', 'codex_rollout'),

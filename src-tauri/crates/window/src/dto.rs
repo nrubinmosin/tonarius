@@ -264,6 +264,66 @@ impl CoreState {
     }
 }
 
+/// A CLI version the person's yes would install (`cli_install`), and what it
+/// is to the one here.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CliOffer {
+    pub version: String,
+    pub why: CliOfferWhy,
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum CliOfferWhy {
+    /// There is no copy that can start.
+    Missing,
+    /// The one here is older than this Tonarius runs: nothing starts until it
+    /// is in.
+    Required,
+    Newer,
+}
+
+/// Why a CLI could not be asked for something.
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum CliLacks {
+    /// There is no copy of it.
+    Missing,
+    /// The one here is older than this Tonarius runs.
+    BelowFloor,
+}
+
+/// The models a CLI lists for an account (`claude_models`, `codex_models`).
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelList<T> {
+    pub models: Vec<T>,
+    /// The list had to be asked for and could not, for want of the CLI:
+    /// `models` is what was known before, or nothing.
+    pub lacks: Option<CliLacks>,
+}
+
+impl<T> Default for ModelList<T> {
+    fn default() -> Self {
+        Vec::new().into()
+    }
+}
+
+impl<T> From<Vec<T>> for ModelList<T> {
+    fn from(models: Vec<T>) -> Self {
+        ModelList { models, lacks: None }
+    }
+}
+
+impl CliOffer {
+    /// Whether the version reads as one: an environment's core names it, and
+    /// it stands on a button.
+    pub fn plain(&self) -> bool {
+        (1..=64).contains(&self.version.len()) && self.version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+    }
+}
+
 /// Where the line to the core stands.
 #[derive(Deserialize, Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
