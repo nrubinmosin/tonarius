@@ -251,7 +251,8 @@ pub mod cmd {
     /// `{ status }`: the tray while the PC is held awake, the hold in a word
     /// (`awake · 2`), or null for the plain icon. Sent.
     pub const TRAY_AWAKE: &str = "tray_awake";
-    /// `{}`: `UpdateCheck`, a release newer than this build if there is one.
+    /// `{ manual }`: `UpdateCheck`, a release newer than this build if there is
+    /// one. Not `manual`, it is skipped where the setting says Never.
     pub const UPDATE_CHECK: &str = "update_check";
     /// `{}`: downloads and checks the release the last check offered, with
     /// `event::UPDATE_PROGRESS` as it comes; `{ version, coreFingerprint }`,
@@ -359,6 +360,10 @@ pub struct UpdateCheck {
     /// This build's version.
     pub current: String,
     pub offer: Option<Offer>,
+    /// Nobody was asked for a version: the person did not ask, and the
+    /// setting says Never, or could not be read.
+    #[serde(default)]
+    pub skipped: bool,
 }
 
 /// What a download or an install is refused with when the offer the window

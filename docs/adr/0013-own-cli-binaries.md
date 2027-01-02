@@ -1,6 +1,7 @@
 # ADR-0013: Tonarius ships and updates its own copies of the CLIs
 
-- **Status:** Accepted
+- **Status:** Accepted; when a version is installed amended by
+  [ADR-0054](0054-a-cli-is-installed-on-the-persons-yes.md)
 - **Date:** 2026-08-23 (a private Claude CLI); Codex followed with the second
   provider
 

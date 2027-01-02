@@ -984,7 +984,7 @@ fn rendered(path: &str, windows: bool, text: &SharedString, p: &Palette, cx: &mu
         .with_foreground(p.text)
         .with_muted_foreground(p.text_dim)
         .with_link(p.accent())
-        .with_selection(p.sel_bg.opacity(0.35))
+        .with_selection(p.marked_text())
         .with_code_background(p.surface)
         .with_border(p.raise)
         .with_paragraph_gap(rems(0.45))

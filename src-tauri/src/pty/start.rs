@@ -257,7 +257,10 @@ pub(crate) fn claude_instructions_dir(chat_id: &str, text: Option<&str>) -> Resu
 /// terminal's own process). In the URL and not in a header, which cannot carry
 /// every folder's name. A file per chat under the data dir, like the hooks.
 pub(crate) fn claude_mcp_file(chat_id: &str) -> Option<std::path::PathBuf> {
-    let url = crate::hub::mcp_url()?;
+    claude_mcp_file_for(chat_id, &crate::hub::mcp_url()?)
+}
+
+pub(crate) fn claude_mcp_file_for(chat_id: &str, url: &str) -> Option<std::path::PathBuf> {
     let config = serde_json::json!({
         "mcpServers": {
             "tonarius": {

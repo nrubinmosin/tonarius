@@ -98,9 +98,13 @@ evidence:
 
 - the commit `verify` printed, equal to `env-v<N>^{commit}` and on
   `origin/master`;
-- `.github/workflows/env-image.yml`, `scripts/env-image-manifest.ps1` and
-  `scripts/env-image-verify.ps1` read at that SHA, not on a moving branch
-  (the doc has the snippet), and their diff from the previous `env-v` tag;
+- `.github/workflows/env-image.yml`, `scripts/env-image-manifest.ps1`,
+  `scripts/env-image-verify.ps1` and `scripts/security-gate.ps1` read at that
+  SHA, not on a moving branch (the doc has the snippet), and their diff from the
+  previous `env-v` tag;
+- the Security tab's open code scanning alerts on `master`, each with what it
+  is: the run asks whether the security checks passed within a day, but an alert
+  stops nothing (`docs/releasing.md`, "The security checks");
 - the recipe and snapshot pins, and the digest `build` printed.
 
 **Verify what was published** ("Publish and verify" in the doc):

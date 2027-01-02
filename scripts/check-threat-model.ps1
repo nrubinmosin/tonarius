@@ -7,6 +7,7 @@
 #
 #   pwsh -File scripts/check-threat-model.ps1               check this repository
 #   pwsh -File scripts/check-threat-model.ps1 -Root <dir>   check another tree
+[CmdletBinding()]
 param([string]$Root)
 
 $ErrorActionPreference = 'Stop'

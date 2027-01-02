@@ -733,15 +733,15 @@ mod tests {
         let on_off = |says: fn(bool) -> String| [says(true), says(false)];
         let cases = [
             ("sound", on_off(sound_says), "Tonarius starts with it on."),
-            ("worktree", on_off(worktree_says), "Tonarius starts with it on."),
             (
-                "tools",
+                "worktree",
                 {
-                    let [on, off] = on_off(tools_says);
+                    let [on, off] = on_off(worktree_says);
                     [off, on]
                 },
                 "Tonarius starts with it off.",
             ),
+            ("tools", on_off(tools_says), "Tonarius starts with it on."),
             ("copy, on", [copy_says("off"), copy_says("on")], "Tonarius starts with it off."),
             ("copy, as set", [copy_says("off"), copy_says("account")], "Tonarius starts with it off."),
             ("waiting", on_off(waiting_says), "Tonarius starts with it on."),

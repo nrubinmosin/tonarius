@@ -163,6 +163,32 @@ impl HookFiles {
         found
     }
 
+    /// Each handler that names something in `folder` whose first part, in
+    /// lowercase, is `gone`: its event and the path it names there, never the
+    /// arguments, which may hold a secret. By the path as it is written, so one
+    /// spelled by a short name or a variable is missed, and one with a space in
+    /// it is cut there.
+    pub(crate) fn naming(&self, folder: &str, gone: impl Fn(&str) -> bool) -> Vec<String> {
+        // JSON doubles a backslash, and a shell takes either separator.
+        let flat = |text: &str| {
+            let parts: Vec<_> = text.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
+            parts.join("/").to_lowercase()
+        };
+        let folder = format!("{}/", flat(folder));
+        let ends = |c: char| c.is_whitespace() || c.is_control() || "\"'`,;:|&<>()=$%^*?{}".contains(c);
+        let named = |text: &str| {
+            let paths = text.match_indices(&folder).map(|(at, _)| text[at + folder.len()..].split(ends).next().unwrap_or_default());
+            paths.map(|path| path.trim_end_matches('/')).find(|path| gone(path.split('/').next().unwrap_or_default())).map(str::to_owned)
+        };
+        let mut found = Vec::new();
+        for f in &self.files {
+            for (at, _, handler) in handlers(&f.events) {
+                found.extend(named(&flat(&handler.to_string())).map(|path| format!("{}: {}", at.event, clip(&path, 200))));
+            }
+        }
+        found
+    }
+
     /// The versions of the Library's hooks that the account's files name
     /// anywhere. An error: one of them cannot be read.
     pub(crate) fn digests(&self) -> Result<Vec<String>, String> {

@@ -5,6 +5,8 @@
 # rewrites comes out with LF endings, which git commits like any other.
 #
 #   ./scripts/fmt.ps1
+[CmdletBinding()]
+param()
 . "$PSScriptRoot/lib.ps1"
 
 $image = Build-Image tonarius-linuxcheck linux-check.Dockerfile

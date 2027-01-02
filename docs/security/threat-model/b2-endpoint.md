@@ -110,6 +110,16 @@ entry's account path to the same check inside the function (`pty/probe.rs`,
 read: an entry refused answers no meta, nothing under its path read, and does
 not fail the others.
 
+Model discovery also runs in the core at startup, after CLI installation and
+after a sign-in. It checks paths from the account list against the same
+boundary. Sign-in completion checks the folder identity held by the login
+session and the sign-in file's metadata. An explicit dialog read can query
+the CLI without proof of a subscription. The `models://refresh` event asks
+the window to repeat its existing read. It carries a provider, an optional
+bounded account path and whether a list is there, also from an environment's
+core: only a dialog on the sending attachment heeds it, and asks again for
+its own account, so the event picks no path to probe.
+
 **Residual**, what any same-user process the endpoint admits can do (section
 6, R3): every command of `COMMANDS`, each on its lane, among them start a chat
 in any folder in any mode (`ensure_claude_session`, `ensure_codex_session`),

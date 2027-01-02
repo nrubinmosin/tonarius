@@ -341,6 +341,48 @@ fn updates_are_looked_for_with_no_panel_open_at_start_and_each_day(cx: &mut Test
     assert_eq!(names(&mut f), Vec::<String>::new());
 }
 
+/// Where the setting lets nobody be asked by itself (`updatesOff`), no look
+/// the window makes calls itself the person's, and the page says so. What a
+/// click finds stays as the list is read again.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn with_never_only_a_click_looks_for_an_update(cx: &mut TestAppContext) {
+    let off = |more: Value| {
+        let mut all = list(vec![row("dev-box", FIRST, more)]);
+        all["updatesOff"] = json!("the setting says Never");
+        all
+    };
+    let looks = |f: &Fixture<'_>| -> Vec<bool> {
+        let calls = f.host.calls_of(cmd::ENVIRONMENT_LIST);
+        calls.iter().filter(|args| args["checkUpdates"] == true).map(|args| args["manual"] == true).collect()
+    };
+    // At start, each day, as the link comes back, and at a mismatch.
+    let mut f = listed(cx, off(json!({})));
+    let (models, guest) = accounts_targets::add(&mut f, "dev-box", FIRST, "up");
+    pass(&mut f, OFFERS_EVERY);
+    link(&mut f, &models, LinkState::Down, None);
+    back(&mut f, &models, &guest);
+    now(&mut f, off(json!({})));
+    let before = looks(&f).len();
+    link(&mut f, &models, LinkState::Mismatch, None);
+    assert_eq!(looks(&f).len(), before + 1, "the mismatch had the host asked");
+    f.environments();
+    f.cx.run_until_parked();
+    assert!(!looks(&f).contains(&true), "{:?}", looks(&f));
+    assert!(f.cx.debug_bounds("environment-updates-off").is_some(), "the page says that the look is off");
+    assert!(f.cx.debug_bounds("environment-update").is_none());
+
+    f.host.answer(cmd::ENVIRONMENT_LIST, off(json!({ "offeredDigest": "new" })));
+    press(&mut f, "environment-look");
+    assert_eq!(looks(&f).iter().filter(|by_hand| **by_hand).count(), 1);
+    assert!(f.cx.debug_bounds("environment-update").is_some());
+    now(&mut f, off(json!({})));
+    assert!(f.cx.debug_bounds("environment-update").is_some(), "the offer stands");
+    press(&mut f, "environment-update-check");
+    assert_eq!(looks(&f).iter().filter(|by_hand| **by_hand).count(), 2);
+    assert!(f.cx.debug_bounds("environment-update").is_none(), "the newest look decides");
+}
+
 #[gpui::test]
 fn docker_that_does_not_answer_is_one_row_for_all(cx: &mut TestAppContext) {
     let both = [("dev-box", FIRST), ("staging", SECOND)];

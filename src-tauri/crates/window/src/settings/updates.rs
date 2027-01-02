@@ -106,9 +106,15 @@ impl SettingsPanel {
                 if status.version.is_none() {
                     let say = format!("**{cli}** has no working copy on {name} yet.");
                     all.push(Matter { line: format!("no working {cli} yet"), say });
+                } else if status.below_floor {
+                    let say = format!("**{cli}** on {name} is too old for this Tonarius.");
+                    all.push(Matter { line: format!("{cli} is too old"), say });
                 } else if status.phase == "error" {
                     let say = format!("Tonarius could not update **{cli}** on {name}.");
                     all.push(Matter { line: "an update failed".into(), say });
+                } else if let Some(offer) = &status.offer {
+                    let new = &offer.version;
+                    all.push(Matter { line: format!("{cli} {new} is out"), say: format!("**{cli} {new}** is out for {name}.") });
                 }
             }
         }
@@ -427,14 +433,19 @@ impl SettingsPanel {
             let why: Vec<SharedString> = refused.map(|why| format!("Tonarius cannot go back to it: {why}.").into()).into_iter().collect();
             self.stop(button, ready).tip(d.tips && !why.is_empty(), p, why)
         });
-        let check = self.act(cx, move |v, _, cx| v.check_cli_of(place.clone(), provider, cx));
-        let label = if passing {
-            "Checking…"
-        } else if none {
-            "Try again"
-        } else {
-            "Check"
+        // The click is the yes to the version the button names, and to no
+        // other that is out by then.
+        let offer = status.and_then(|status| status.offer.as_ref()).map(|offer| offer.version.clone());
+        let label: SharedString = match &offer {
+            _ if passing => "Checking…".into(),
+            Some(version) => format!("Install {version}").into(),
+            None if none => "Try again".into(),
+            None => "Check".into(),
         };
+        let check = self.act(cx, move |v, _, cx| match &offer {
+            Some(version) => v.install_cli_of(place.clone(), provider, version.clone(), cx),
+            None => v.check_cli_of(place.clone(), provider, cx),
+        });
         let check = self.stop(ui::button(&format!("settings-cli-check-{key}"), p, label, !passing, check), !passing);
         let buttons = div().flex().flex_wrap().justify_end().gap(u(4.)).children(back).child(check);
         let row = ui::setting_row(&format!("settings-cli-version-{key}"), p, d.tips, name.to_owned(), about, buttons);

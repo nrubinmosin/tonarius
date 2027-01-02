@@ -45,6 +45,7 @@
 # there but the executables it put there: -Dir is a path anyone may mistype, and
 # a stray '.' must not cost the checkout. -Run only reads, so its -Dir may be
 # anywhere, such as where CI downloads the build.
+[CmdletBinding()]
 param(
     [switch]$Check,
     [switch]$Build,

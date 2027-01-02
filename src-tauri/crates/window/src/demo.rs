@@ -581,6 +581,9 @@ impl Scene {
                 }),
             );
         }
+        if self.name == "dialog-new-chat-models-too-old" {
+            host.session_paths_as(crate::SessionPaths::GuestLinux(1));
+        }
         if self.name == "dialog-new-chat-codex-environment" {
             host.session_paths_as(crate::SessionPaths::GuestLinux(1));
             let mut defaults = crate::dialogs::demo::codex_defaults();
@@ -627,7 +630,9 @@ impl Scene {
             }
             _ => {}
         }
-        if let Some((state, _)) = crate::state::WindowState::read(&self.kept["saved"]) {
+        // Each chat's folder by its path, where the scene names none itself.
+        let named = self.answers.iter().any(|(command, _)| *command == cmd::PANE_REPOSITORY);
+        if let Some((state, _)) = crate::state::WindowState::read(&self.kept["saved"]).filter(|_| !named) {
             host.respond(cmd::PANE_REPOSITORY, move |arg| {
                 let Some(id) = arg["id"].as_str() else { return Value::Null };
                 let Some(folder) = state.folder_of(id) else { return Value::Null };
@@ -655,7 +660,9 @@ impl Scene {
             // The panels' scenes list the panels' accounts.
             host.answer(cmd::LIST_ACCOUNTS, crate::panels::demo::accounts());
         }
-        if self.name.starts_with("dialog-new-chat-guest-folder") || self.name == "dialog-new-chat-codex-environment" {
+        if self.name.starts_with("dialog-new-chat-guest-folder")
+            || matches!(self.name, "dialog-new-chat-codex-environment" | "dialog-new-chat-models-too-old")
+        {
             host.answer(cmd::LIST_ACCOUNTS, guest_chat_accounts());
         }
         crate::dialogs::demo::new_chat(&host, self.name);
@@ -1339,6 +1346,51 @@ pub fn scenes() -> Vec<Scene> {
             scene.answers.push((crate::dialogs::cmd::BACKGROUND_HELPERS, helpers));
             scene
         };
+        // Every part of a header long at once: the title, the folder, and the
+        // draft beside what is held. One pane is at the least scale, which makes
+        // it as wide as a screen's.
+        let long_header = |name, id: &str, layout, pinned| {
+            let mut state = chats_state(layout, pinned);
+            if layout == 1 {
+                state.ui_scale = crate::scale::STEPS[0];
+            }
+            let title = "Recover from a missing bracket in a nested list";
+            state.find_mut(id).expect("the demo has the chat").name = title.into();
+            let mut looks = looks();
+            for chat in looks.as_array_mut().expect("the fixture is a list").iter_mut().filter(|chat| chat["id"] == id) {
+                (chat["meta"]["title"], chat["meta"]["draft"], chat["meta"]["held"]) = (title.into(), true.into(), 12.into());
+            }
+            let folder = json!({ "name": "bracket-recovery-in-nested-lists", "path": r"C:\work\bracket-recovery-in-nested-lists", "worktree": true });
+            let mut scene = chats(name, state);
+            scene.answers.extend([
+                (cmd::SESSIONS_META, looks),
+                (cmd::PANE_REPOSITORY, folder),
+                (crate::dialogs::cmd::BACKGROUND_HELPERS, json!([])),
+            ]);
+            scene
+        };
+        // All a bar can hold at once, on a pane of a small window and on the
+        // narrowest there is: a chat in the background with a question, a draft
+        // beside what is held, helpers at work and waiting, and a worktree.
+        let full_header = |name, share| {
+            let mut state = chats_state(2, false);
+            state.set_split(0, 2, crate::state::Split::Col, share);
+            let mut looks = looks();
+            for chat in looks.as_array_mut().expect("the fixture is a list").iter_mut().filter(|chat| chat["id"] == "c-parser") {
+                chat["meta"]["status"] = "background".into();
+                chat["meta"]["held"] = 12.into();
+                chat["meta"]["question"] = json!({ "count": 1, "waits": false, "goesOn": true, "key": "full", "tell": "full" });
+            }
+            let mut scene = chats(name, state);
+            scene.answers.extend([
+                (cmd::SESSIONS_META, looks),
+                (cmd::PANE_REPOSITORY, json!({ "name": "parser", "path": r"C:\work\parser", "worktree": true })),
+                (crate::dialogs::cmd::BACKGROUND_HELPERS, crate::dialogs::demo::badge_helpers("c-parser")),
+            ]);
+            scene
+        };
+        let mut peek_long = long_header("peek-long", "c-notes", 2, true);
+        peek_long.click = Some("c-notes");
         let mut title_menu = chats("title-menu", chats_state(2, true));
         title_menu.window_act = Some(|w, _, cx| w.title_bar.update(cx, |t, cx| t.open_menu(cx)));
         // The kit's every part, for the shots alone (the fit test leaves
@@ -1503,6 +1555,11 @@ pub fn scenes() -> Vec<Scene> {
             pane_header("pane-header-wide", 1, false),
             pane_header("pane-header-medium", 1, true),
             pane_header("pane-header-narrow", 2, true),
+            long_header("pane-header-long", "c-parser", 1, false),
+            long_header("pane-header-long-narrow", "c-parser", 2, true),
+            full_header("pane-header-full", 0.36),
+            full_header("pane-header-full-narrow", crate::state::SPLIT_MIN),
+            peek_long,
             title_menu,
             kit,
             kit_states,

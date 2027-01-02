@@ -42,6 +42,12 @@ fn outside(address: &WebAddress, own: impl FnOnce() -> Result<Vec<Own>, String>)
     Ok(())
 }
 
+/// Whether what answers at `ip` is this PC.
+pub(crate) fn is_this_pc(ip: IpAddr) -> Result<bool, String> {
+    let ip = ip.to_canonical();
+    Ok(ip.is_loopback() || ip.is_unspecified() || own_addresses()?.iter().any(|(own, _)| own.to_canonical() == ip))
+}
+
 /// Whether `ip` is one of `own` or a neighbor's. An IPv6 network is 64 bits,
 /// also where the PC was given a single address of it. An IPv4 one said to
 /// share fewer than 16 is a tunnel's word for the whole internet.

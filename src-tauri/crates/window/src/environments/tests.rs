@@ -47,6 +47,7 @@ impl Case {
             control: None,
             accounts: self.accounts,
             held: false,
+            updates_off: false,
         })
     }
 }
@@ -262,6 +263,7 @@ fn a_mismatch_is_not_put_on_docker() {
             control: Some("Check Docker Desktop."),
             accounts: Some(1),
             held: false,
+            updates_off: false,
         });
         assert_eq!(s.why.iter().any(|why| why.contains("Check Docker Desktop")), said, "{state:?}");
     }
@@ -287,6 +289,7 @@ fn a_core_of_this_build_that_refused_is_not_called_another_version() {
             control: None,
             accounts: Some(1),
             held: false,
+            updates_off: false,
         })
     };
     let refused = said(LinkState::Down, Some(crate::demo::core()), Some(why));

@@ -65,8 +65,12 @@ pub mod cmd {
     pub const ACCOUNT_USAGE: &str = "account_usage";
     /// `{ provider }`: `CliStatusDto`.
     pub const CLI_STATUS: &str = "cli_status";
-    /// `{ provider }`: checks now and installs what is newer.
+    /// `{ provider }`: looks for a newer version now, and installs it where
+    /// the setting says Automatic.
     pub const CLI_UPDATE_NOW: &str = "cli_update_now";
+    /// `{ provider, version }`: the person's yes to that version, on offer in
+    /// `CliStatus::offer`.
+    pub const CLI_INSTALL: &str = "cli_install";
     /// `{ known }`, the ids of every chat: the sessions no chat has.
     pub const ORPHAN_SESSIONS: &str = "orphan_sessions";
     /// `{ id, generation }`: that session ended, only while it is the start
@@ -92,6 +96,7 @@ pub mod cmd {
         ACCOUNT_USAGE,
         CLI_STATUS,
         CLI_UPDATE_NOW,
+        CLI_INSTALL,
         ORPHAN_SESSIONS,
         KILL_ORPHAN,
         ORPHAN_LIVE,

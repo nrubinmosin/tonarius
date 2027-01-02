@@ -44,7 +44,8 @@ volume and its projects in a separate volume. While it runs, its page shows:
 
 - **Accounts**, with those that are not signed in. **Open Accounts** leads to
   them.
-- **Claude Code and Codex**, the versions it has. They are updated apart from
+- **Claude Code and Codex**, the versions it has. A new environment has neither
+  until you install them, unless new versions come by themselves. They are updated apart from
   those on This PC, in Settings under **Updates**
   ([how](updates.md#the-clis-of-a-docker-environment)).
 - **Folders Codex trusts**, which you change in Settings under **Trusted
@@ -216,6 +217,11 @@ Tonarius looks for updates as it starts, once a day after that, and each time yo
 open the panel. The status bar [says so](window.md#what-waits-for-you) when one
 is ready. If a look is refused because another environment is being made or
 updated, **Check again** asks once that is done.
+
+With [`appUpdates`](updates.md#tonarius) set to `"never"` it looks for none by
+itself, for an environment of another version neither. The panel says so and has
+**Check now**, and the page of such an environment has **Check again**. Only these
+ask, and what installs an image: **Update…**, and making an environment.
 
 ## Removing and forgetting
 

@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use tonarius_window::state::WindowState;
+use tonarius_window::state::{Lost, WindowState};
 
 /// The window's folder in the data dir (paths.rs `OWN_NAMES`): the chat
 /// list and the copies kept of it.
@@ -35,6 +35,18 @@ const FILE: &str = "chats.json";
 /// The largest chat list read, and so the largest written: far past any real
 /// one, short of a file that is not one being read whole.
 const MAX: u64 = 64 << 20;
+
+/// Whether a file in `DIR` is of Tonarius's making, by its name: the list, or what
+/// `fresh_name` gives.
+pub(crate) fn is_own(name: &str) -> bool {
+    name == FILE || ["kept", "unreadable"].iter().any(|what| is_copy(name, what))
+}
+
+fn is_copy(name: &str, what: &str) -> bool {
+    use crate::uninstall::{digits, hex};
+    let stamp = name.strip_prefix("chats.").and_then(|name| name.strip_prefix(what)?.strip_prefix('-')?.strip_suffix(".json"));
+    stamp.and_then(|stamp| stamp.split_once('-')).is_some_and(|(secs, id)| digits(secs) && hex(id, 6))
+}
 
 /// The chat list's file in the data dir `data`.
 pub(super) fn file(data: &Path) -> PathBuf {
@@ -64,10 +76,38 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
 
 /// Read the durable launch records without the repair side effects of the
 /// window's initial load.
-pub(super) fn saved_launches(data: &Path) -> Result<WindowState, String> {
-    let Some(bytes) = read(&file(data)).map_err(|why| why.to_string())? else { return Ok(WindowState::default()) };
+pub(crate) fn saved_launches(data: &Path) -> Result<WindowState, String> {
+    saved(&file(data)).map(|(state, _)| state)
+}
+
+fn saved(file: &Path) -> Result<(WindowState, Lost), String> {
+    let Some(bytes) = read(file).map_err(|why| why.to_string())? else { return Ok(Default::default()) };
     let value = serde_json::from_slice(&bytes).map_err(|why| format!("The saved chat list is unreadable: {why}"))?;
-    WindowState::read(&value).map(|(state, _)| state).ok_or_else(|| "The saved chat list is unreadable".into())
+    WindowState::read(&value).ok_or_else(|| "The saved chat list is unreadable".into())
+}
+
+/// `saved_launches` for one that must miss no folder (src/uninstall.rs): an
+/// error where anything in the list did not read, and where a copy put aside
+/// beside it may name a folder that the list lost.
+pub(crate) fn all_launches(data: &Path) -> Result<WindowState, String> {
+    let (state, lost) = saved(&file(data))?;
+    if lost.any() {
+        return Err(format!("The saved chat list did not all read: {}", lost.words()));
+    }
+    let entries = match std::fs::read_dir(data.join(DIR)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(state),
+        entries => entries.map_err(|e| e.to_string())?,
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let whole = || saved(&entry.path()).is_ok_and(|(_, lost)| lost.folders + lost.chats + lost.twice == 0);
+        if is_copy(&name, "unreadable") || (is_copy(&name, "kept") && !whole()) {
+            return Err(format!("{name} was put aside, as it did not all read"));
+        }
+    }
+    Ok(state)
 }
 
 /// The window's folder, made private where it is not there yet, and then
@@ -191,6 +231,18 @@ pub(super) fn write(data: &Path, text: &str) -> io::Result<()> {
     }
     make_dir(&data.join(DIR))?;
     crate::secret::write_private_synced(&file(data), text.as_bytes())
+}
+
+/// The list with each copy kept of it, and an environment's, in the data
+/// folder `data`, for uninstall/own.rs.
+#[cfg(test)]
+pub(crate) fn fill_for_test(data: &Path) {
+    write(data, "{").unwrap();
+    assert!(load(data)["aside"].is_string());
+    write(data, r#"{ "version": 1, "folders": [{}] }"#).unwrap();
+    assert!(load(data)["kept"].is_string());
+    let guest = super::environments::workspace_data(&crate::secret::random_hex(16));
+    write(&file(data).with_file_name(guest.file_name().unwrap()), "{}").unwrap();
 }
 
 #[cfg(test)]

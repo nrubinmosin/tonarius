@@ -6,7 +6,9 @@ use crate::chat_ids::ChatId;
 use crate::dto::LinkState;
 use crate::identity::Target;
 use crate::kit::paint::source_list_shadow;
-use crate::kit::{Button, Line, MenuItem, Pick, R_CARD, Tipped, badge, dot, face, field, list, menu, row_dot, selected_text, tips_on};
+use crate::kit::{
+    Button, Line, MenuItem, Pick, R_CARD, Tipped, dot_in_row, face, field, list, menu, row_badge, row_dot, selected_text, tips_on,
+};
 use crate::models::Models;
 use crate::state::Place;
 mod groups;
@@ -19,7 +21,7 @@ use crate::theme::{Palette, gb};
 use crate::workspace::{Live, Workspace};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, HoverListenerMode, InteractiveElement, IntoElement,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, HoverListenerMode, InteractiveElement, IntoElement,
     KeyDownEvent, Modifiers, MouseButton, ParentElement, PathBuilder, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, point, px, rgb,
 };
@@ -169,6 +171,12 @@ pub struct Sidebar {
     over: bool,
     slide: Option<Slide>,
     hovered_row: Option<Place>,
+    /// The chat whose row was clicked last, with the left button not down
+    /// since (`count_presses`).
+    last_clicked: Option<Place>,
+    /// That chat as the press now under way began, the system having counted
+    /// that as more than a first (`clicked`).
+    pressed_after: Option<Place>,
     menu: Option<RowMenu>,
     tips: bool,
     focus: FocusHandle,
@@ -207,6 +215,8 @@ impl Sidebar {
             over: false,
             slide: None,
             hovered_row: None,
+            last_clicked: None,
+            pressed_after: None,
             menu: None,
             tips: true,
             focus: cx.focus_handle(),
@@ -223,6 +233,28 @@ impl Sidebar {
 
     fn workspace(&self) -> &Entity<Workspace> {
         &self.models.workspace
+    }
+
+    #[cfg(test)]
+    pub(crate) fn row_focus(&self, id: &str) -> FocusHandle {
+        self.rows[&Place::from(id)].row.clone()
+    }
+
+    /// A chat's row clicked, in the list or the strip. The first click of a
+    /// double one peeks the chat, the second puts it in the pane, where both
+    /// were on its row with no press between them: the system counts presses
+    /// anywhere in the window, and the rows can move under the pointer.
+    fn clicked(&mut self, ev: &ClickEvent, chat: &Place, owner: &Entity<Workspace>, cx: &mut Context<Self>) {
+        // The keyboard's click on a row is none of the two.
+        let mouse = matches!(ev, ClickEvent::Mouse(_));
+        if mouse {
+            self.last_clicked = Some(chat.clone());
+        }
+        if mouse && self.pressed_after.take().as_ref() == Some(chat) {
+            self.workspace().clone().update(cx, |w, cx| w.show_here(chat, cx));
+        } else {
+            owner.update(cx, |w, cx| w.show_chat(chat.id(), cx));
+        }
     }
 
     pub(crate) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -513,7 +545,12 @@ impl Sidebar {
             .rounded(u(5.))
             .cursor_pointer()
             .text_color(fg)
-            .hover(move |s| if danger { s.bg(red).text_color(rgb(gb::LIGHT0)) } else { s.bg(hover) })
+            // On the selection bar the red alone is lost: a line of its text round it.
+            .hover(move |s| match danger {
+                true if selected => s.bg(red).text_color(rgb(gb::LIGHT0)).border_1().border_color(fg),
+                true => s.bg(red).text_color(rgb(gb::LIGHT0)),
+                false => s.bg(hover),
+            })
             .when(!enabled, |d| d.opacity(0.45))
             .tip(self.tips, p, vec![if enabled { label } else { OFFLINE }.into()])
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -583,9 +620,10 @@ impl Sidebar {
             .gap(u(4.))
             .px(u(7.))
             .h(u(22.))
-            .on_click({
+            // The name being edited takes the mouse for its text.
+            .when(editing.is_none(), |row| {
                 let id = id.clone();
-                move |_, _, cx| ws_entity.update(cx, |w, cx| w.show_chat(id.id(), cx))
+                row.on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.clicked(ev, &id, &ws_entity, cx)))
             })
             .on_key_down(cx.listener({
                 let id = id.clone();
@@ -655,13 +693,13 @@ impl Sidebar {
             .child(name)
             .children(live.question_tag(true).map(|tag| {
                 let selector = key(&group.target, format!("sidebar-question-{}", chat.id));
-                badge(p, Some(p.attention), tag).debug_selector(move || selector.clone())
+                row_badge(p, Some(p.attention), tag, active).debug_selector(move || selector.clone())
             }))
             .children(draft.map(|tag| {
                 let width = if live.prompt_hidden { 78. } else { 60. };
-                badge(p, Some(p.attention), div().max_w(u(width)).truncate().child(tag))
+                row_badge(p, Some(p.attention), div().max_w(u(width)).truncate().child(tag), active)
             }))
-            .children(shown_as.map(|n| badge(p, on_screen.then_some(p.info), n.to_string())))
+            .children(shown_as.map(|n| row_badge(p, on_screen.then_some(p.info), n.to_string(), active)))
             .when(actions, |row| {
                 row.child(self.row_action(p, RowAction::Rename, &place, active, cx)).child(self.row_action(
                     p,
@@ -744,7 +782,7 @@ impl Sidebar {
         div().flex().flex_col().flex_none().child(head).children(rows).into_any_element()
     }
 
-    fn strip(&self, p: &Palette, groups: &[Group], cx: &App) -> impl IntoElement {
+    fn strip(&self, p: &Palette, groups: &[Group], cx: &Context<Self>) -> impl IntoElement {
         let active = self.workspace().read(cx).state.home_chat();
         let mut rows = Vec::new();
         for group in groups {
@@ -755,7 +793,7 @@ impl Sidebar {
                 }
                 for chat in chats {
                     let id = chat.id.clone();
-                    let ws_entity = group.models.workspace.clone();
+                    let (place, ws_entity) = (Place::new(&group.target, &id), group.models.workspace.clone());
                     let selector = key(&group.target, format!("strip-{id}"));
                     let selected = active == Some(&Place::new(&group.target, &id));
                     let live = ws.live(&id);
@@ -772,12 +810,12 @@ impl Sidebar {
                             .px_0()
                             .justify_center()
                             .tip(self.tips, p, lines)
-                            .on_click(move |_, _, cx| ws_entity.update(cx, |w, cx| w.show_chat(&id, cx)))
+                            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.clicked(ev, &place, &ws_entity, cx)))
                             .child(row_dot(p, status, selected))
                             // Beside a dot that says the chat works.
                             .when(live.question.is_some() && status != crate::state::Status::Waiting, |row| {
                                 let selector = key(&group.target, format!("strip-question-{}", chat.id));
-                                let mark = dot(p, p.attention, 6.).debug_selector(move || selector.clone());
+                                let mark = dot_in_row(p, p.attention, 6., selected).debug_selector(move || selector.clone());
                                 row.relative().child(div().absolute().top(u(1.)).right(u(1.)).child(mark))
                             })
                             .into_any_element(),
@@ -1030,6 +1068,25 @@ enum Glyph {
     Pin,
     Rename,
     Delete,
+}
+
+/// Tells the sidebar of every press of the left button in the window, before
+/// anything has it and whatever lies over the rows: `clicked` takes two clicks
+/// for a double one only with none between them.
+pub(crate) fn count_presses(sidebar: &Entity<Sidebar>) -> impl IntoElement + use<> {
+    let sidebar = sidebar.clone();
+    canvas(
+        |_, _, _| {},
+        move |_, (), window, _| {
+            window.on_mouse_event(move |e: &gpui::MouseDownEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Capture && e.button == MouseButton::Left {
+                    sidebar.update(cx, |s, _| s.pressed_after = s.last_clicked.take().filter(|_| e.click_count > 1));
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 fn icon(glyph: Glyph) -> Div {

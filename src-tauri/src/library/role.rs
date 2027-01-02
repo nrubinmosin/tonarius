@@ -166,8 +166,12 @@ pub(super) fn role_texts_in(dirs: &Dirs, role: Role, facts: Option<&str>) -> Rol
 fn environment_layer(text: &str, facts: &str) -> String {
     let text = text.trim();
     let section = if text.is_empty() { String::new() } else { format!("# Docker environment\n\n{text}\n\n") };
-    format!("{section}# Environment facts from Tonarius\n\n{facts}")
+    format!("{section}{FACTS_HEADING}{facts}")
 }
+
+const FACTS_HEADING: &str = "# Environment facts from Tonarius\n\n";
+const ROLE_HEADING: &str = "# Your role\n\n";
+const ENTRY_HEADING: &str = "# Instructions: ";
 
 /// What goes over a session's constraints. Their text comes from the agents
 /// above it, any of which may have been steered by what it read: so they may
@@ -181,10 +185,10 @@ const CONSTRAINTS_HEADING: &str = "# Constraints\n\nSet by the agents that start
 fn compose_layers(default: &str, entries: &[(String, String)], constraints: &[String]) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     if !default.trim().is_empty() {
-        parts.push(format!("# Your role\n\n{}", default.trim()));
+        parts.push(format!("{ROLE_HEADING}{}", default.trim()));
     }
     for (name, text) in entries.iter().filter(|(_, t)| !t.trim().is_empty()) {
-        parts.push(format!("# Instructions: {name}\n\n{}", text.trim()));
+        parts.push(format!("{ENTRY_HEADING}{name}\n\n{}", text.trim()));
     }
     let constraints: Vec<&str> = constraints.iter().map(|c| c.trim()).filter(|c| !c.is_empty()).collect();
     if !constraints.is_empty() {
@@ -203,6 +207,12 @@ pub fn role_layers(texts: &RoleTexts, skills: &SessionSkills, constraints: &[Str
             None => format!("{environment}\n"),
         }),
     }
+}
+
+/// Whether `text` is one `role_layers` gave, by the heading it starts with.
+pub(crate) fn is_role_layers(text: &str) -> bool {
+    [ROLE_HEADING, ENTRY_HEADING, CONSTRAINTS_HEADING, FACTS_HEADING].iter().any(|heading| text.starts_with(heading))
+        || (text.starts_with("# Docker environment\n\n") && text.contains(FACTS_HEADING))
 }
 
 /// What Tonarius applied of a session's role layers, given as `how` (a folder
@@ -260,7 +270,7 @@ pub struct Spill {
 /// Where role layers too long for a Codex command line are kept, in Tonarius's
 /// data folder. Beside `core/`, not in it: off Windows a session's sandbox
 /// denies that folder's reading, and the session has to read this one.
-const SPILL_DIR: &str = "role-layers";
+pub(crate) const SPILL_DIR: &str = "role-layers";
 
 /// How long a spilled file stays after its last use: a session reads it at its
 /// start and after a compaction, which can come days into a thread.
@@ -565,6 +575,7 @@ mod tests {
                 "# Docker environment\n\nRead this environment rule.\n\n# Environment facts from Tonarius\n\n{facts}\n\n"
             )));
             assert!(layers.contains("# Your role") == (role != Role::Chat));
+            assert!(is_role_layers(&layers));
             assert!(layers.find("# Instructions: rules") < layers.find("# Constraints"));
             assert!(texts.said[0].starts_with("environment: yours"));
             let local = role_texts_in(&f.dirs, role, None);

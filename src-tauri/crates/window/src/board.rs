@@ -12,11 +12,11 @@
 //! - A pane's title bar: the chat's state, name, helpers and metadata pills.
 //!   Its menu holds the details that do not fit, the session ID and chat actions.
 //!   Carried onto another pane with the mouse, the two swap (carry.rs).
-//! - The peek: a chat not on the board comes up over it, with To board, Put
-//!   in pane N and Close; a pane of the board held up says Back. It opens
-//!   with the keyboard on its frame, where Esc closes it (root.rs); a click
-//!   in its terminal, or a key typed, gives the terminal the keyboard, and
-//!   Esc is the CLI's from then on. Shift+Esc closes it always.
+//! - The peek: a chat not on the board comes up over it, with Show here, To
+//!   board, Put in pane N and Close; a pane of the board held up says Back.
+//!   It opens with the keyboard on its frame; a click in its terminal, or a
+//!   key typed, gives the terminal the keyboard. Esc closes it whoever has
+//!   it, and Shift+Esc is an Esc to its CLI (root.rs).
 //! - Each chat's terminal (term/) is made the first time it is shown and
 //!   kept while it is. Out of sight it is kept ready, so that going back to
 //!   it reattaches nothing, for the chats seated on any board and the
@@ -142,6 +142,9 @@ pub struct Board {
     /// The peek's frame, where the keyboard is while the peek is up and its
     /// terminal has not been given it.
     pub(crate) peek_focus: FocusHandle,
+    /// The Enter held now went down on that frame, which sent it nowhere: nor
+    /// do its repeats go to the terminal that has the keyboard since.
+    enter_on_frame: bool,
     /// The peek as last seen: one that is new takes the keyboard.
     peek_seen: Option<Peek>,
     /// The divider being dragged; the state takes its share as it is let go.
@@ -184,9 +187,12 @@ impl Board {
                 cx.notify();
                 return;
             }
-            if opened {
+            // A panel up keeps the keyboard, whatever changes behind it; as it
+            // closes, the active chat has it (root.rs `keyboard_lost`).
+            let panel = crate::panels::any_up(cx);
+            if opened && !panel {
                 window.focus(&this.peek_focus, cx);
-            } else if let Some(id) = request.filter(|id| state.home_chat() == Some(id)) {
+            } else if let Some(id) = request.filter(|id| !panel && state.home_chat() == Some(id)) {
                 this.focus_chat(&id, window, cx);
             }
             this.keep_keyboard(&dropped, window, cx);
@@ -194,12 +200,14 @@ impl Board {
         })
         .detach();
         cx.subscribe(&models.core, |this: &mut Board, _, _: &NewEpoch, cx| this.drop_hidden(cx)).detach();
-        // The peek's hint says who has Esc: drawn again as that changes.
+        // The frame's key context is there only while it has the keyboard:
+        // drawn again as that changes.
         let peek_focus = cx.focus_handle();
         cx.on_focus(&peek_focus, window, |_, _, cx| cx.notify()).detach();
         cx.on_blur(&peek_focus, window, |_, _, cx| cx.notify()).detach();
         Board {
             peek_focus,
+            enter_on_frame: false,
             models,
             carry,
             terms: HashMap::new(),
@@ -236,7 +244,16 @@ impl Board {
         self.recent.retain(|id| id.local().is_none() || shown.contains(id));
     }
 
-    /// A terminal has the keyboard: Esc is its CLI's (root.rs).
+    /// A plain Esc to the CLI of the chat up over the board (root.rs). A chat
+    /// with no terminal yet takes none.
+    pub(crate) fn escape_to_cli(&self, cx: &mut App) {
+        let term = self.workspace().read(cx).state.peeked_chat().and_then(|id| self.terms.get(id)).cloned();
+        if let Some(term) = term {
+            term.update(cx, |t, cx| t.send_escape(cx));
+        }
+    }
+
+    #[cfg(any(test, tonarius_test))]
     pub(crate) fn terminal_has_keyboard(&self, window: &Window, cx: &App) -> bool {
         self.terms.values().any(|t| t.read(cx).focus_handle(cx).is_focused(window))
     }
@@ -686,7 +703,7 @@ impl Board {
                 .into_any_element();
         };
         let width = self.pane_width(state, splits, Some(i), window) - 8.;
-        let bar = self.title_bar(p, state, MenuAt::Pane(i), &id, header::BarLook { width, peek: false }, cx);
+        let bar = self.title_bar(p, state, MenuAt::Pane(i), &id, header::BarLook { width, peek: false }, window, cx);
         let body = if state.peek == Some(Peek::Pane(i)) {
             div()
                 .flex_1()
@@ -755,12 +772,8 @@ impl Board {
                 ws.update(cx, |w, cx| w.close_peek(cx));
             })
         };
-        // Who has Esc, said where the person looks for it.
-        let hint = if self.terms.get(&id).is_some_and(|t| t.read(cx).focus_handle(cx).is_focused(window)) {
-            "Esc goes to the CLI; Shift+Esc closes"
-        } else {
-            "Esc closes; click or type in it to give it the keyboard"
-        };
+        // Against the CLI's own words on the screen ("esc to interrupt").
+        let hint = "Esc closes; Shift+Esc: Esc to the CLI";
         // The hint is the first to go: it takes what the strip's words and
         // buttons leave, and where that is little (a window under the
         // minimum) it is left out rather than squeezed to nothing.
@@ -790,6 +803,14 @@ impl Board {
         let strip = match &peek {
             Peek::Vacant(_) => unreachable!(),
             Peek::Chat(_) => {
+                let show_here = {
+                    let (ws, id) = (ws.clone(), id.clone());
+                    div()
+                        .id("peek-show-here")
+                        .selector(|| "peek-show-here".into())
+                        .on_click(move |_, _, cx| ws.update(cx, |w, cx| w.show_here(&id, cx)))
+                        .child(face(p, "Show here"))
+                };
                 let to_board = {
                     let (ws, id) = (ws.clone(), id.clone());
                     div()
@@ -809,6 +830,7 @@ impl Board {
                     .text_color(p.on_status)
                     .child(lead("Peek: this chat is not on the board.".to_owned()))
                     .children(hint.map(|hint| div().flex_1().min_w_0().child(hint)))
+                    .child(show_here)
                     .child(to_board)
                     .child(close.child(face(p, "Close")))
             }
@@ -826,7 +848,7 @@ impl Board {
                 .child(close.child(face(p, "Back"))),
         };
         let width = self.pane_width(state, state.current().splits(), None, window);
-        let bar = self.title_bar(p, state, at, &id, header::BarLook { width, peek: true }, cx);
+        let bar = self.title_bar(p, state, at, &id, header::BarLook { width, peek: true }, window, cx);
         let body = self.body(p, &id, window, cx);
         let typed_to = id.clone();
         div()
@@ -837,12 +859,19 @@ impl Board {
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 // Only what reaches the frame itself: a key its terminal
                 // left alone bubbles here too. Esc is root.rs's.
-                if !this.peek_focus.is_focused(window) || ev.keystroke.key == "escape" {
+                if !this.peek_focus.is_focused(window) || ev.keystroke.key == "escape" || crate::keys::is_systems(&ev.keystroke) {
                     return;
                 }
                 if let Some(term) = this.terms.get(&typed_to).cloned() {
                     cx.stop_propagation();
-                    term.update(cx, |t, cx| t.forward_key(ev, window, cx));
+                    // Enter opened the peek, from the list. Pressed twice there
+                    // it would answer a request nobody has read.
+                    if ev.keystroke.key == "enter" {
+                        this.enter_on_frame = true;
+                        term.update(cx, |t, cx| t.focus(window, cx));
+                    } else {
+                        term.update(cx, |t, cx| t.forward_key(ev, window, cx));
+                    }
                     cx.notify();
                 }
             }))
@@ -911,6 +940,25 @@ impl Render for Board {
             }
         };
         let peek = state.peek.clone().map(|peek| self.peek(&p, &state, peek, window, cx));
-        div().id("board").relative().size_full().flex().p(u(4.)).bg(p.board).child(grid).children(peek).child(self.follow(cx))
+        div()
+            .id("board")
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key != "enter" {
+                    return;
+                }
+                if ev.is_held && this.enter_on_frame {
+                    cx.stop_propagation();
+                } else {
+                    this.enter_on_frame = false;
+                }
+            }))
+            .relative()
+            .size_full()
+            .flex()
+            .p(u(4.))
+            .bg(p.board)
+            .child(grid)
+            .children(peek)
+            .child(self.follow(cx))
     }
 }

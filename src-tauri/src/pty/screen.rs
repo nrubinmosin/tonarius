@@ -405,7 +405,9 @@ fn screen_text(screen: &vt100::Screen) -> String {
 /// shortcut of its: a selection was dropped instead of copied. Sent as the
 /// Latin letter with Ctrl held, it is Ctrl+C on any layout. The control bytes
 /// of keys of their own (Backspace, Tab, Enter) and escape sequences — arrows,
-/// focus and mouse reports, a cursor report — go through as they are.
+/// focus and mouse reports, a cursor report — go through as they are. So does
+/// a lone ESC, which may be half of something here: an Esc pressed is an event
+/// before it comes this far (`key_event`).
 pub(super) fn as_key_events(bytes: &[u8]) -> Vec<u8> {
     use std::fmt::Write as _;
     let text = String::from_utf8_lossy(bytes);
@@ -460,6 +462,30 @@ pub(super) fn as_key_events(bytes: &[u8]) -> Vec<u8> {
         }
     }
     out.into_bytes()
+}
+
+/// The key event for a key the pseudoconsole loses or takes for another once a
+/// character has come in as one (`as_key_events`), down then up; None for any
+/// other input. As Codex 0.180.0 read the bytes themselves then: Esc and
+/// Alt+Backspace did not arrive, Ctrl+J was Ctrl+Enter, Ctrl+/ was Ctrl+Shift+-
+/// and Ctrl+Space was Ctrl+Shift+2.
+///
+/// `data` is one whole write of a person's keys (`take_keys`). The window gives
+/// each key a write of its own and no sequence more than one, and a paste holds
+/// none of these bytes (its `term/keys.rs`), so a write that is ESC alone is the
+/// Esc key. Nothing else is asked: not a terminal's answer, not text of
+/// Tonarius's, whose line breaks Codex takes as they are among its characters.
+pub(super) fn key_event(data: &[u8]) -> Option<&'static [u8]> {
+    // Vk;Sc;Uc;Kd;Cs;Rc, with LEFT_ALT_PRESSED (2) or LEFT_CTRL_PRESSED (8). The
+    // key of `/` differs from layout to layout: its character says it.
+    Some(match data {
+        b"\x1b" => b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_",
+        b"\n" => b"\x1b[74;36;10;1;8;1_\x1b[74;36;10;0;8;1_",
+        b"\x1b\x7f" => b"\x1b[8;14;8;1;2;1_\x1b[8;14;8;0;2;1_",
+        b"\x1f" => b"\x1b[0;0;47;1;8;1_\x1b[0;0;47;0;8;1_",
+        b"\0" => b"\x1b[32;57;32;1;8;1_\x1b[32;57;32;0;8;1_",
+        _ => return None,
+    })
 }
 
 /// The letter a terminal's Ctrl+<letter> byte stands for, except the bytes that
@@ -1532,6 +1558,10 @@ pub(super) struct Modes {
     /// go of the terminal, as both do for as long as the person's editor has
     /// the prompt (Claude Code 2.1.354, Codex 0.179.0; `away`).
     aways: u32,
+    /// An editor in the terminal reads its keys: bracketed paste is on again
+    /// after the CLI let go of it, and nothing that only the CLIs turn on has
+    /// come since (`apply`).
+    edits: bool,
     /// 0 ground, 1 after ESC, 2 after ESC [, 3 in the parameters of ESC [ ?,
     /// 4 in the number of ESC ], 5 in the text of a title.
     state: u8,
@@ -1555,9 +1585,9 @@ impl Modes {
     /// The CLI reads no keys now: it has let go of the terminal, and nothing
     /// has taken it since. An editor in the terminal does, as nano and vim turn
     /// bracketed paste on for themselves: from then on `Session::prompt_out` holds,
-    /// until the CLI's prompt is on the screen. No other mode tells the two
-    /// apart: vim turns focus reporting on too, and Codex on Windows turns it
-    /// off as it comes back.
+    /// until the CLI's prompt is on the screen. Focus reporting does not tell
+    /// the two apart: vim turns it on too, and Codex on Windows turns it off as
+    /// it comes back. `edits` does where it holds, and says nothing where not.
     fn away(&self) -> bool {
         self.aways > 0 && self.on.get(&2004) == Some(&false)
     }
@@ -1613,6 +1643,7 @@ impl Modes {
                 (1, b'c') => {
                     self.alternate = false;
                     self.synchronized = false;
+                    self.edits = false;
                     self.on.clear();
                     0
                 }
@@ -1649,6 +1680,13 @@ impl Modes {
     fn apply(&mut self, set: bool) {
         for p in self.params.split(|&c| c == b';') {
             let n = std::str::from_utf8(p).ok().and_then(|p| p.parse::<u16>().ok());
+            // What a CLI with the terminal back turns on at once, and nano and vim
+            // do not: every motion of the mouse, both; reports of the theme, Claude
+            // Code; synchronized output, Codex with each frame (seen with Claude Code
+            // 2.1.358 and Codex 0.180.0). An editor that does is not known as one.
+            if set && matches!(n, Some(1003 | 2026 | 2031)) {
+                self.edits = false;
+            }
             if n == Some(1049) {
                 self.alternate = set;
             } else if n == Some(2026) {
@@ -1667,8 +1705,11 @@ impl Modes {
                     }
                 }
                 let was = self.on.insert(n, set);
-                if n == 2004 && !set && was == Some(true) {
-                    self.aways = self.aways.wrapping_add(1);
+                if n == 2004 {
+                    self.edits = set && (self.edits || (self.aways > 0 && was == Some(false)));
+                    if !set && was == Some(true) {
+                        self.aways = self.aways.wrapping_add(1);
+                    }
                 }
             }
         }
@@ -1850,6 +1891,16 @@ impl PtyManager {
             s.in_editor(editor, aways, now_ms());
             !back && s.prompt_out.load(Ordering::Relaxed)
         })
+    }
+
+    /// Whether an editor in the terminal is what reads the next key, for one
+    /// that would press something in the CLI (`write_for`). Only where that is
+    /// sure: the prompt is out, the terminal was taken by what is no CLI, and
+    /// the CLI asks nothing, which it may draw the moment the editor is gone.
+    pub(super) fn editor_reads_keys(&self, id: &str) -> bool {
+        self.with_screen(id, |_, _, _, _, modes| modes.edits) == Some(true)
+            && self.editor_has_prompt(id)
+            && !crate::agents::state_of(id).1.is_some_and(|a| a.blocking)
     }
 
     /// Whether to show a draft tag. A screen that cannot tell (`has_draft_at`)
@@ -2499,8 +2550,50 @@ mod tests {
         // Ctrl+C and Ctrl+T by their Latin letters, whatever the layout.
         let ctrl = |vk: u32, u: u32| format!("\x1b[{vk};0;{u};1;8;1_\x1b[{vk};0;{u};0;8;1_");
         assert_eq!(String::from_utf8(as_key_events(b"\x03\x14")).unwrap(), format!("{}{}", ctrl(67, 99), ctrl(84, 116)));
-        // Backspace, Tab, Ctrl+J and Enter stay keys of their own.
+        // Backspace, Tab, a line break and Enter stay keys of their own.
         assert_eq!(String::from_utf8(as_key_events(b"\x08\t\n\r")).unwrap(), "\x08\t\n\r");
+        // A lone ESC is not known to be the key here.
+        assert_eq!(as_key_events(b"\x1b"), b"\x1b");
+    }
+
+    #[test]
+    fn keys_the_pseudoconsole_loses_are_events_only_where_they_are_the_whole_write() {
+        for (key, event) in [
+            ("\x1b", "\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_"),
+            ("\n", "\x1b[74;36;10;1;8;1_\x1b[74;36;10;0;8;1_"),
+            ("\x1b\x7f", "\x1b[8;14;8;1;2;1_\x1b[8;14;8;0;2;1_"),
+            ("\x1f", "\x1b[0;0;47;1;8;1_\x1b[0;0;47;0;8;1_"),
+            ("\0", "\x1b[32;57;32;1;8;1_\x1b[32;57;32;0;8;1_"),
+        ] {
+            let got = key_event(key.as_bytes()).unwrap();
+            assert_eq!(String::from_utf8_lossy(got), event, "{key:?}");
+            // The writer leaves an event as it is.
+            assert_eq!(as_key_events(got), got, "{key:?}");
+        }
+        for no in [
+            "",
+            "\r",
+            "\t",
+            "\x08",
+            "\x7f",
+            "a",
+            "a\nb",
+            "\n\n",
+            "\x1b\x1b",
+            "\x1b\r",
+            "\x1b[",
+            "\x1b[A",
+            "\x1bO",
+            "\x1bOP",
+            "\x1bz",
+            "\x1b[1;3D",
+            "\x1b[I",
+            "\x1b[1;1R",
+            "\x1b[200~\n\x1b[201~",
+            "\x1b[200~\x1b\x1b[201~",
+        ] {
+            assert_eq!(key_event(no.as_bytes()), None, "{no:?}");
+        }
     }
 
     /// A screen drawn the way the CLIs draw theirs: text put at rows and

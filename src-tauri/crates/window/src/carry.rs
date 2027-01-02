@@ -63,6 +63,11 @@ struct Held {
     keys: Option<Subscription>,
 }
 
+/// An Esc called the carry off, and nothing else hears of it.
+pub(crate) struct TookEsc;
+
+impl gpui::EventEmitter<TookEsc> for Carry {}
+
 #[derive(Default)]
 pub(crate) struct Carry {
     held: Option<Held>,
@@ -191,7 +196,10 @@ impl Carry {
                     && let Some(carry) = carry.upgrade()
                     && carry.read(cx).carried().is_some()
                 {
-                    carry.update(cx, |c, cx| c.call_off(window, cx));
+                    carry.update(cx, |c, cx| {
+                        c.call_off(window, cx);
+                        cx.emit(TookEsc);
+                    });
                     cx.stop_propagation();
                 }
             }));

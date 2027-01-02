@@ -8,8 +8,8 @@
 use super::badge::dot;
 use super::button::{Button, OnClick, close_box, id_of};
 use super::paint::{
-    H, R_CARD, R_FRAME, R_WELL, alert_shadow, card_shadow, cast, fade, fade_line, fill_edge, head, hover_glow, meter_fill, ring, scrim,
-    sunk, sunk_deep, sunk_edged, sunk_track, under_bar, vgrad,
+    H, R_CARD, R_FRAME, R_WELL, alert_shadow, card_shadow, cast, fade, fade_line, fill_edge, head, hover_glow, line_on_bar, meter_fill,
+    ring, scrim, sunk, sunk_deep, sunk_edged, sunk_track, under_bar, vgrad,
 };
 use super::tip::Tipped;
 use crate::SessionPaths;
@@ -381,6 +381,13 @@ pub fn account_meter(p: &Palette, used: f32, fill: Hsla) -> Div {
 pub fn meter(p: &Palette, used: Option<f32>, fill: Hsla) -> Div {
     // The track is clearly sunken: bg0_h in the dark theme, bg2 in the light.
     track(p, used, meter_fill(p, fill)).bg(if p.dark { p.well } else { p.raise }).shadow(sunk_track(p))
+}
+
+/// A `meter` in a list's row; on the selection bar with a line of the bar's text
+/// round it where its fill is lost there.
+pub fn row_meter(p: &Palette, used: f32, fill: Hsla, selected: bool) -> Div {
+    let line = line_on_bar(p, meter_fill(p, fill), 1.).filter(|_| selected);
+    div().flex().flex_none().rounded_full().when_some(line, |d, line| d.shadow(vec![line])).child(meter(p, Some(used), fill))
 }
 
 fn track(p: &Palette, used: Option<f32>, fill: Hsla) -> Div {

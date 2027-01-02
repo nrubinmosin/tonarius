@@ -35,6 +35,11 @@ draft. When in doubt, prepare and ask.
 - CI green on that commit (`gh run list --workflow ci.yml --branch master
   -L 3`): the workflow refuses a tag whose commit CI has not passed as a
   push. No full local gate is needed.
+- The security checks passed on that commit: `security.yml`'s newest run is
+  green and its jobs started within the last 24 hours (`gh run list --workflow
+  security.yml --branch master -L 3`). The workflow refuses to sign otherwise, so
+  a tag put off for a day needs a new run first. A run that was re-run counts
+  for nothing: start a new one (`docs/releasing.md`, "The security checks").
 - The live suite is recommended before a release (`docs/testing.md`; the
   `live-test` skill). Only exit 0 is a full run; 2 left tests out, which it
   names. Say if it was not run, or what was left out.
@@ -136,8 +141,9 @@ same core fingerprint) and an unsigned `latest.json` are built.
 
 A run can also look stuck in `verify`: its log repeating `CI on <sha> is
 in_progress; checking again in 30 s` is `release-verify.ps1` waiting for CI on
-the tagged commit (up to 45 minutes, 5 when CI never ran on it). There is
-nothing to approve yet.
+the tagged commit (up to 45 minutes, 5 when CI never ran on it). It waits for
+the security checks in the same way (up to 80 minutes). There is nothing to
+approve yet.
 
 The approval is the person's click in GitHub (Review deployments on the run),
 or `gh` run by them; tell them it is waiting rather than approving it yourself,
@@ -145,9 +151,11 @@ and not to leave it for days: the `unsigned` artifact `sign` downloads is kept
 for 7, after which the tag needs a fresh run.
 
 What `sign` runs once approved, so the approver knows what the key meets: a
-sparse checkout of four files only (`scripts/lib.ps1`, `release-lib.ps1`,
-`release-sign.ps1`, `src-tauri/updater.json`); the `unsigned` artifact, checked
-file for file against the SHA-256 sums `build` handed over as a job output;
+sparse checkout of five files only (`scripts/lib.ps1`, `release-lib.ps1`,
+`release-sign.ps1`, `security-gate.ps1`, `src-tauri/updater.json`); the
+`unsigned` artifact, checked file for file against the SHA-256 sums `build`
+handed over as a job output; `security-gate.ps1`, which asks GitHub about the
+security checks once more, as an approval can come days after `verify` did;
 then `release-sign.ps1`, which signs the installer and the Linux core with the
 runner image's own OpenSSL 3 (`/usr/bin/openssl`) and the release scripts'
 PowerShell, nothing else: no build, no container, no dependency's code, no
@@ -166,11 +174,17 @@ What the approver checks before the click; give them each with its evidence:
   the Linux core and `latest.json` with their SHA-256: the files `sign` holds
   the artifact to;
 - the workflow file at that commit is the one they expect: the sign job's
-  checkout lists only those four files, and its steps are the checksum check,
-  `release-sign.ps1` (or a dry run's throwaway signing), the `sums` step and
-  the upload (`git diff <last release tag> <commit> --
+  checkout lists only those five files, and its steps are the checksum check,
+  the security checks, `release-sign.ps1` (or a dry run's throwaway signing),
+  the `sums` step and the upload (`git diff <last release tag> <commit> --
   .github/workflows/release.yml scripts/lib.ps1 scripts/release-lib.ps1
-  scripts/release-sign.ps1 src-tauri/updater.json` is empty or reviewed);
+  scripts/release-sign.ps1 scripts/security-gate.ps1 src-tauri/updater.json` is
+  empty or reviewed);
+- the repository's Security tab, **Code scanning**, has no open alert on
+  `master` that matters. A green `security.yml` says that CodeQL ran, not that
+  it found nothing, and its alerts stop no release, so only this look does.
+  List each open one with what it is (`gh api
+  "repos/nrubinmosin/tonarius/code-scanning/alerts?state=open"`);
 - the `release` environment's variable `UPDATER_TRUSTED_PUBKEY` is `embedded`,
   unless this is a key rotation's bridge release: then it holds the old public
   key, copied from the `updater.json` of the last published release, never
@@ -185,6 +199,12 @@ from the same sources and flavor as the installer", is the Linux core's. No
 message carries anything of the key or its password, so the step's error can be
 quoted whole. In `sign`:
 
+- *The security checks passed on this commit within a day* (`verify` asks it
+  too): the message says which run and why. Too old, canceled or never there: a
+  new run of `security.yml` on the tag, then a re-run of the release's failed
+  jobs. Failed: an advisory or a secret is mended in a new commit and a new
+  version. Never a re-run of the security run itself, which counts for nothing
+  (`docs/releasing.md`, "The security checks").
 - *Check the bundle against its checksums*: the artifact `sign` downloaded
   is not what `build` hashed. Do not re-run past it; find what changed it.
 - *Sign the installer and Linux core*: the error says which check stopped it.
@@ -258,6 +278,9 @@ cause (the run's logs; `scripts/release-bundle.ps1` writes `latest.json`,
 new version. Never edit a draft's asset by hand: that breaks its attestation.
 
 ## 6. Publish — only on the person's word
+
+Look at the Security tab once more first: days may have passed since the
+approval, and publishing cannot be taken back.
 
 ```powershell
 gh release edit v1.2.3 --draft=false

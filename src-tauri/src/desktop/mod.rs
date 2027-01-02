@@ -571,12 +571,15 @@ mod tests {
         // works from its own folder and the separate data fallback.
         assert_eq!(nsi.matches("${DEFAULTINSTALLDIR}").count(), 1);
         assert!(!hooks.contains("${DEFAULTINSTALLDIR}"));
-        let flat = hooks.lines().map(str::trim).collect::<Vec<_>>().join("\n");
-        assert!(flat.contains("${If} $TonariusLocalWasOurs = 1\nStrCpy $R0 \"core\"\nCall un.TonariusRemoveShared"));
-        let shared = block(&hooks, "Function un.TonariusRemoveShared").join("\n");
-        let asked = shared.find("Call un.TonariusFindData").expect("whose it is, asked again");
-        let proven = shared.find("${If} $TonariusLocalData = 1\n  ${AndIf} $TonariusLocalOurs = 1").unwrap();
-        assert!(asked < proven && proven < shared.find("!insertmacro TonariusRemove").unwrap());
+        // Where the data is, and whose, is asked again before each name goes.
+        let root = block(&hooks, "Function un.TonariusDataRoot").join("\n");
+        assert!(root
+            .contains("Call un.TonariusFindData\n  StrCpy $R0 $INSTDIR\n  ${If} $TonariusLocalData = 1\n    StrCpy $R0 $TonariusLocalDir"));
+        assert!(root.contains("${IfThen} $TonariusLocalOurs <> 1 ${|} StrCpy $R0 \"\" ${|}"));
+        let data = include_str!("../../windows/uninstall.nsh").replace("\r\n", "\n");
+        let take = block(&data, "Function un.TonariusTakeName").join("\n");
+        let asked = take.find("Call un.TonariusDataRoot\n  StrCpy $R1 $TonariusDataDir\n  Call un.TonariusSameText").unwrap();
+        assert!(asked < take.find("!insertmacro TonariusRemove").unwrap());
     }
 
     /// What several copies of Tonarius share goes only with the copy it names;
@@ -604,7 +607,8 @@ mod tests {
         // NSIS's own deletes and icacls go by path, through a junction inside:
         // only a shortcut goes so.
         let items = include_str!("../../windows/items.nsh");
-        for line in nsi.lines().chain(hooks.lines()).chain(items.lines()).map(str::trim_start) {
+        let data = include_str!("../../windows/uninstall.nsh");
+        for line in nsi.lines().chain(hooks.lines()).chain(items.lines()).chain(data.lines()).map(str::trim_start) {
             assert!(!line.starts_with("RMDir ") && !line.contains("icacls.exe"), "{line}");
             assert!(!line.starts_with("Delete ") || line.contains(".lnk\""), "{line}");
         }
@@ -632,6 +636,63 @@ mod tests {
             assert!(init[3].trim() == "!ifdef TONARIUS_CASES" && init[4].contains("GITHUB_ACTIONS"), "{init:?}");
         }
         assert!(!include_str!("../../../scripts/build-windows.ps1").contains("TONARIUS_CASES"));
+    }
+
+    /// The data goes only after all that could still write it or start from it,
+    /// and where the person's things are is known; the program, with which the
+    /// uninstaller goes too, after the data.
+    #[test]
+    fn the_uninstaller_deletes_data_last_but_for_the_program() {
+        let nsi = include_str!("../../windows/installer.nsi").replace("\r\n", "\n");
+        let data = include_str!("../../windows/uninstall.nsh").replace("\r\n", "\n");
+        let uninstall = block(&nsi, "Section Uninstall").join("\n");
+        let steps = [
+            "Call un.TonariusCheckIfRunning",
+            "!insertmacro NSIS_HOOK_PREUNINSTALL",
+            "Call un.TonariusNvidiaUndo",
+            "Call un.TonariusClean",
+            "!insertmacro TonariusRemoveFile \"un.\" \"$INSTDIR\\${MAINBINARYNAME}.exe\"",
+            // A program that stays can be uninstalled again.
+            "Call un.TonariusSeeProgram\n  ${IfThen} $TonariusProgramStays = 1 ${|} Goto unfinished ${|}",
+            "!insertmacro TonariusRemoveFile \"un.\" \"$INSTDIR\\uninstall.exe\"",
+            "DeleteRegKey HKCU",
+            "!insertmacro NSIS_HOOK_POSTUNINSTALL",
+            "unfinished:",
+        ];
+        let at: Vec<_> = steps.iter().map(|step| uninstall.find(step).unwrap_or_else(|| panic!("no {step}"))).collect();
+        assert!(at.is_sorted(), "{at:?}");
+
+        let clean = block(&data, "Function un.TonariusClean").join("\n");
+        let steps = [
+            "${If} $UpdateMode = 1\n    Return",
+            "Call un.TonariusDataRoot\n  StrCpy $R1 $TonariusDataDir\n  Call un.TonariusSameText",
+            "$TonariusCoreStopped <> 1",
+            "$TonariusAppClosed <> 1",
+            "$TonariusPlacesTold <> 1",
+            "Call un.TonariusHoldExe",
+            "Call un.TonariusCoreRuns",
+            "StrCpy $TonariusKind core",
+            "${IfNot} ${Silent}",
+            "StrCpy $TonariusKind remade",
+            "${If} $TonariusBox = 1",
+            "StrCpy $TonariusKind asked",
+            "StrCpy $TonariusKind says",
+            "CloseHandle",
+        ];
+        let at: Vec<_> = steps.iter().map(|step| clean.find(step).unwrap_or_else(|| panic!("no {step}"))).collect();
+        assert!(at.is_sorted(), "{at:?}");
+        // Only a name of the list, and none that is held.
+        let take = block(&data, "Function un.TonariusTakeKind").join("\n");
+        let (kind, held) = (take.find("${If} $R3 == $TonariusKind").unwrap(), take.find("Call un.TonariusIsHeld").unwrap());
+        assert!(kind < held && held < take.find("Call un.TonariusTakeName").unwrap());
+        // Only what the exe told to be Tonarius's own, and in one place.
+        let name = block(&data, "Function un.TonariusTakeName").join("\n");
+        let (told, own) = (name.find("${If} $R1 == \"O\"").unwrap(), name.find("${If} $R2 = 1\n").unwrap());
+        assert!(told < own && own < name.find("!insertmacro TonariusRemove").unwrap());
+        assert_eq!(data.matches("!insertmacro TonariusRemove ").count(), 1);
+        // The box starts unticked: nothing else sets it.
+        assert_eq!(data.matches("StrCpy $TonariusBox 1").count(), 1);
+        assert!(block(&data, "Function un.TonariusAskLeave").join("\n").contains("${IfThen} $0 = 1 ${|} StrCpy $TonariusBox 1 ${|}"));
     }
 
     /// The setup starts Tonarius again after an update (`/R`) from the end of

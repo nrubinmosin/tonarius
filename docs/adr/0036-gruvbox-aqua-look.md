@@ -32,17 +32,35 @@ vendor/PATCHES.md patch 3), so Tonarius costs no CPU while nothing changes.
 
 **Colors.** Both palettes in `theme.rs` and both terminal ramps in
 `term/colors.rs` are Gruvbox hard, and every color in them is exactly one of
-Gruvbox's (a test holds it; only opacity and gradients derived from them
-are not). Dark: ground `#1d2021` (the terminal's, the wells, the frames),
+Gruvbox's, but for the one below that says what is chosen (a test holds both;
+only opacity and gradients derived from them are not). Dark: ground `#1d2021` (the terminal's, the wells, the frames),
 the board `#282828` and the chrome and bars `#32302f`, lit edges `#504945`,
 text `#fbf1c7`/`#d5c4a1`, and Gruvbox's bright accents (`#fb4934`,
 `#b8bb26`, `#fabd2f`, `#83a598`, `#d3869b`, `#8ec07c`, `#fe8019`). Light:
 ground `#f9f5d7`, the board and the wells `#ebdbb2`, and the cards, panes and
 the terminal on a warm `#fbf1c7`, a row under the pointer `#d5c4a1`, text
 `#1d2021`/`#3c3836`. Each level of that ladder steps off the one below it
-by tone and a soft shadow, in the light theme as in the dark. What is chosen (a chosen board, a default button, a
-selected row, the selection) is Gruvbox's faded blue `#076678`, as a gel, in
-both themes. Status fills keep their meaning (green working, yellow waiting,
+by tone and a soft shadow, in the light theme as in the dark. What is chosen or
+main (a chosen board, a default button, a selected row, a switch that is on) is
+the burgundy of Tonarius's own icon, as a gel: `#6e152e` in the light theme, and
+in the dark one the lighter `#a3324f`, since the icon's would be lost on
+`#282828`, where this one has 2.2:1. It is the one exception to the palette, and
+there for a reason: the app is known by its icon, and what it puts forward is in
+the icon's color, which no CLI, status or link has. Blue stays for what does
+not say that something is chosen: a link, the keyboard's focus ring, the glow
+under the pointer, marked text, the line of an editor the caret is in, words
+that inform and stand out (`Palette::accent`), the place a dragged chat would
+land and a scrollbar's thumb while it is dragged. A burgundy ring round a
+field would read as an error, and burgundy over marked text as a line marked in
+red. It is kept apart from the error's red: its hue is toward purple where that
+is toward orange, its body is darker, and its gel lightens to a rose. The two
+were compared where they meet: the selected row of an account its CLI refuses
+(a chat has no failed state: one whose turn failed rests, `Status::of`), a main
+button beside one that deletes, and the window's close button. On a selected
+row, a badge or a usage meter that is red or has less than 3:1 against the bar
+has a line of the row's text color round it, as every dot there has and the red
+of its delete button.
+Status fills keep their meaning (green working, yellow waiting,
 aqua background, red failed) in Gruvbox's bright hues. The terminal's 16
 colors follow Gruvbox's own terminal scheme (`colors/gruvbox.vim`,
 `g:terminal_color_0..15`): dark takes the neutral colors for 1-6 and the
@@ -60,10 +78,10 @@ edge, steps to a deeper band at the half and lightens toward the bottom, a
 white gloss capsule over the upper half, a caustic pooled inside the bottom
 edge, a rim one shade darker than the body, a tight drop shadow and one
 tinted with the gel's own color. Neutral gels are gray (bg2 to bg3 in the
-light theme, with a visible shadow); what is chosen or main is Gruvbox's
-faded blue, what destroys its red, the status fills the bright hues, Claude
-Code orange and Codex gray (blue is Tonarius's own). A list's chosen row is
-Snow Leopard's selection bar, a blue gradient the list's width, inset a
+light theme, with a visible shadow); what is chosen or main is the icon's
+burgundy, what destroys Gruvbox's red, the status fills the bright hues, Claude
+Code orange and Codex gray (burgundy is Tonarius's own). A list's chosen row is
+Snow Leopard's selection bar, a burgundy gradient the list's width, inset a
 little, gray while the window is inactive, and a row under the pointer
 steps to bg2. Nothing is ruled off by a line: levels are told apart by tone,
 soft shadow, an inset well or a fade line, and the radius steps down from

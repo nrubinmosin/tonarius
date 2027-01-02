@@ -894,10 +894,11 @@ fn spawn_turn(id: &str, prompt: &str, skipped: Option<&mut crate::codex::project
     }
     // Nothing runs as administrator.
     crate::elevation::guard()?;
-    // A turn asked for before Tonarius's first copy of its CLI is in waits for
-    // it, and goes off if it is stopped or the gate closes meanwhile; a
-    // download that fails, or is still under way past `FIRST_INSTALL_WAIT`,
-    // is said to whoever asked.
+    // A turn asked for before Tonarius's first copy of its CLI is in starts no
+    // download: it is refused, and whoever asked is told that the person has
+    // to have it installed. One they agreed to that is on its way is waited
+    // for, unless the turn is stopped or the gate closes meanwhile; if it
+    // fails, or is still under way past `FIRST_INSTALL_WAIT`, that is said.
     let (spec, resume, interrupted) = {
         let r = lock();
         let e = r.entries.get(id).ok_or("no such helper")?;

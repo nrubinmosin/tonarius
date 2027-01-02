@@ -11,6 +11,7 @@
 # Bug, Feature and Task are issue types, set by the issue forms, not labels;
 # GitHub's own close reasons stand in for duplicate, invalid and wontfix.
 # Needs gh, logged in with rights to the repository.
+[CmdletBinding()]
 param(
     [string]$Repo = 'nrubinmosin/tonarius',
     [switch]$Prune,

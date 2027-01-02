@@ -1636,6 +1636,7 @@ mod tests {
         let senders = [
             include_str!("corelink.rs"),
             include_str!("coreproc.rs"),
+            include_str!("chat_models.rs"),
             include_str!("pty/spawn.rs"),
             include_str!("pty/mod.rs"),
             include_str!("power/machine.rs"),

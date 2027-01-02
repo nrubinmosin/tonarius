@@ -1236,7 +1236,7 @@ impl LibraryPanel {
                             .items_center()
                             .gap(u(6.))
                             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(name.to_owned()))
-                            .children(badge.map(|tone| ui::badge(p, Some(fill(tone)), "!"))),
+                            .children(badge.map(|tone| ui::row_mark(p, fill(tone), chosen))),
                     )
                     .child(
                         div()

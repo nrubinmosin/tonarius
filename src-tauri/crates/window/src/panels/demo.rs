@@ -387,6 +387,7 @@ pub fn answer_all(host: &FakeHost) {
     clis(host);
     host.answer(cmd::CLI_ROLL_BACK, json!({ "from": "2.1.330", "to": "2.1.328" }));
     host.answer(cmd::CLI_UPDATE_NOW, Value::Null);
+    host.answer(cmd::CLI_INSTALL, Value::Null);
     host.answer(crate::desktop::cmd::UPDATE_CHECK, json!({ "current": "1.0.0", "offer": null }));
 
     host.answer(cmd::LIST_ACCOUNTS, accounts());

@@ -154,7 +154,8 @@ function Invoke-ProvisionProcess([string]$Mode, [string[]]$Arguments, [int]$Seco
     $start.Environment['TONARIUS_TEST_LINUX_CORE'] = $core
     $start.Environment['TONARIUS_TEST_WINDOW'] = 'background'
     if ($port) { $start.Environment['TONARIUS_TEST_UPDATE_REGISTRY'] = $port }
-    if ($Case -cne 'ProviderProbe') { $start.Environment['TONARIUS_FAKE_CLI'] = '1' }
+    # The real CLIs, with nobody there to say yes to them.
+    if ($Case -ceq 'ProviderProbe') { $start.Environment['TONARIUS_TEST_CLI_UPDATES'] = 'automatic' } else { $start.Environment['TONARIUS_FAKE_CLI'] = '1' }
     if ($Interrupt) { $start.Environment['TONARIUS_TEST_PROVISION_INTERRUPT'] = $Interrupt }
     foreach ($arg in @('--environment-provision-test', $packet, 'fixture-process', "$Seconds", $Mode) + $Arguments) {
         $start.ArgumentList.Add($arg)
@@ -243,7 +244,8 @@ function Invoke-Switch {
     $start.Environment['TONARIUS_TEST_DRIVE'] = $drive
     $start.Environment['TONARIUS_TEST_CLIPBOARD'] = $clipboard
     $null = $start.Environment.Remove('TONARIUS_FAKE_CLI')
-    if ($Case -cne 'ProviderProbe') { $start.Environment['TONARIUS_FAKE_CLI'] = '1' }
+    # The real CLIs, with nobody there to say yes to them.
+    if ($Case -ceq 'ProviderProbe') { $start.Environment['TONARIUS_TEST_CLI_UPDATES'] = 'automatic' } else { $start.Environment['TONARIUS_FAKE_CLI'] = '1' }
     $start.Environment['TONARIUS_TEST_LINUX_CORE'] = $core
     $start.Environment['TONARIUS_TEST_ENVIRONMENT_IMAGE'] = $imageId
     $start.Environment['TONARIUS_TEST_ENVIRONMENT_FAULT'] = $fault
@@ -567,7 +569,7 @@ function Invoke-Switch {
             # it through the pane before asking cleanup to remove anything.
             Drive @('panel close', "board-target $name")
             if ($Case -ceq 'EndToEnd') {
-                Drive @('row 2')
+                Drive @('show 2')
                 Until 'Codex pane on the replacement' { (@(Guest-Fakes $after) -join ',') -match '^codex:[0-9]+$' }
             }
             foreach ($fake in @(Guest-Fakes $after)) {

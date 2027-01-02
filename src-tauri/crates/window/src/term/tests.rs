@@ -1716,7 +1716,13 @@ fn keys_with_modifiers_and_cursor_modes(cx: &mut TestAppContext) {
     assert_eq!(p.take(), "\x1b[A\r\t\x1b[Z\x7f\x1b\x1b[15~\x1b[1;5D\x1bb");
     // Alt+Left: a word left.
     p.cx.simulate_keystrokes("alt-left");
-    assert_eq!(p.take(), if cfg!(target_os = "macos") { "\x1bb" } else { "\x1b[1;5D" });
+    assert_eq!(p.take(), if cfg!(target_os = "macos") { "\x1bb" } else { "\x1b[1;3D" });
+    // Shift+Enter: a new line in both CLIs.
+    p.cx.simulate_keystrokes("shift-enter");
+    assert_eq!(p.take(), "\x1b\r");
+    // Windows' own keys there (system_keys_tests.rs has what it does on them).
+    p.cx.simulate_keystrokes("alt-f4 alt-space");
+    assert_eq!(p.take(), if cfg!(windows) { "" } else { "\x1b[1;3S\x1b " });
 
     // DECCKM on: cursor keys switch to SS3, modified ones stay CSI.
     p.output(b"\x1b[?1h");
@@ -2270,6 +2276,36 @@ fn ime_composition_is_marked_then_committed(cx: &mut TestAppContext) {
         ime.unmark_text(window, cx);
     });
     assert_eq!(p.take(), "日本語a😀b"); // lang-check: allow
+}
+
+/// The core takes a write that is one key's bytes for the key (pty/screen.rs
+/// `key_event`): text composed or committed is never one, nor holds one.
+#[gpui::test]
+fn composed_text_brings_no_control_character_to_the_session(cx: &mut TestAppContext) {
+    let mut p = open(cx);
+    let view = p.view.clone();
+    let texts = [
+        ("\x1b", ""),
+        ("\n", ""),
+        ("\x1f\0\x7f\u{9b}", ""),
+        ("a\x1b[Ab\r\n", "a[Ab"),
+        ("a\r\nb\tc \n d\n", "a b c  d"),
+        ("\x1b日本", "日本"), // lang-check: allow
+    ];
+    for (text, sent) in texts {
+        for composed in [false, true] {
+            p.cx.update(|window, cx| {
+                let mut ime = ElementInputHandler::new(Bounds::default(), view.clone());
+                if composed {
+                    ime.replace_and_mark_text_in_range(None, text, None, window, cx);
+                    ime.unmark_text(window, cx);
+                } else {
+                    ime.replace_text_in_range(None, text, window, cx);
+                }
+            });
+            assert_eq!(p.take(), sent, "{text:?}, composed {composed}");
+        }
+    }
 }
 
 #[gpui::test]
@@ -3060,21 +3096,50 @@ fn a_failed_first_download_is_said_with_retry_and_the_chat_starts_once_a_cli_is_
     assert_eq!(p.phase(), Phase::ForCli);
     let (said, failed) = cli_wait(&mut p).unwrap();
     assert!(failed && said.contains("could not download Claude Code") && said.contains("connection reset"), "{said}");
-    p.view.update(p.cx, |v, cx| v.retry_cli(cx));
+    p.view.update(p.cx, |v, cx| v.retry_cli(None, cx));
     p.cx.run_until_parked();
     assert_eq!(p.host.calls_of(crate::status::cmd::CLI_UPDATE_NOW), [json!({ "provider": "claude" })]);
     p.tell(crate::status::event::CLI_STATUS, cli_of("claude", "checking", None, 0, None));
-    assert_eq!(
-        cli_wait(&mut p),
-        Some((
-            "Waiting for Tonarius to download Claude Code (looking up its latest version): the chat starts once it is in.".into(),
-            false
-        ))
-    );
+    assert_eq!(cli_wait(&mut p), Some(("Looking up the newest version of Claude Code, which this chat runs.".into(), false)));
     p.host.fail(cmd::ENSURE_CLAUDE_SESSION, None);
     p.host.answer(cmd::ENSURE_CLAUDE_SESSION, demo::attached("", 3));
     p.tell(crate::status::event::CLI_STATUS, cli_of("claude", "idle", Some("2.1.330"), 0, None));
     assert_eq!(p.phase(), Phase::Live(3));
+}
+
+/// With no copy, or one too old for this Tonarius, and nobody's yes yet, the
+/// pane says that nothing comes by itself; its button is the yes to the
+/// version it names.
+#[gpui::test]
+fn a_chat_without_its_cli_waits_for_the_persons_yes(cx: &mut TestAppContext) {
+    let with = |version: Option<&str>, offered: &str, why: &str| {
+        let mut status = cli("idle", version, 0, None);
+        status["offer"] = json!({ "version": offered, "why": why });
+        status["belowFloor"] = json!(version.is_some());
+        status
+    };
+    for (version, why, says) in [(None, "missing", "is not installed here"), (Some("0.100.0"), "required", "0.100.0 is too old")] {
+        let mut p = refused_for_cli(cx, with(version, "0.130.0", why));
+        assert_eq!(p.phase(), Phase::ForCli, "{why}");
+        let (said, asks) = cli_wait(&mut p).unwrap();
+        assert!(asks && said.contains(says) && !said.contains("Waiting"), "{said}");
+        assert!(
+            p.host.calls_of(crate::status::cmd::CLI_INSTALL).is_empty() && p.host.calls_of(crate::status::cmd::CLI_UPDATE_NOW).is_empty()
+        );
+        // A newer one came up under the button that was drawn: the click is
+        // for the one it named.
+        let drawn = p.view.read_with(p.cx, |v, cx| v.cli_offer(cx));
+        p.tell(crate::status::event::CLI_STATUS, with(version, "0.131.0", why));
+        p.host.fail(crate::status::cmd::CLI_INSTALL, Some("0.130.0 is not on offer now"));
+        p.view.update(p.cx, |v, cx| v.retry_cli(drawn, cx));
+        p.cx.run_until_parked();
+        assert_eq!(p.host.calls_of(crate::status::cmd::CLI_INSTALL), [json!({ "provider": "codex", "version": "0.130.0" })]);
+        assert!(cli_wait(&mut p).unwrap().0.contains("is not on offer now"), "a yes refused is said");
+        p.host.fail(cmd::ENSURE_CODEX_SESSION, None);
+        p.host.answer(cmd::ENSURE_CODEX_SESSION, demo::attached("", 3));
+        p.tell(crate::status::event::CLI_STATUS, cli("idle", Some("0.131.0"), 0, None));
+        assert_eq!(p.phase(), Phase::Live(3));
+    }
 }
 
 /// A start refused with a copy of the CLI there fails as any other; one

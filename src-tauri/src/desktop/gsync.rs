@@ -3599,7 +3599,7 @@ mod tests {
         let stopped = section.find("!insertmacro NSIS_HOOK_PREUNINSTALL").expect("the core's stop");
         let undone = section.find("Call un.TonariusNvidiaUndo").expect("the undo");
         assert!(checked < stopped && stopped < undone, "the window closed, then the core stopped, then the undo");
-        assert!(undone < section.find("TonariusRemove \"un.\" \"$INSTDIR\\${MAINBINARYNAME}.exe\"").expect("the exe removed"));
+        assert!(undone < section.find("TonariusRemoveFile \"un.\" \"$INSTDIR\\${MAINBINARYNAME}.exe\"").expect("the exe removed"));
         let hooks = include_str!("../../windows/hooks.nsh");
         let undo = &hooks[hooks.find("Function un.TonariusNvidiaUndo").expect("the undo's function")..];
         let undo = &undo[..undo.find("FunctionEnd").unwrap()];

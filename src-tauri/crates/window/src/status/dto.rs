@@ -2,6 +2,7 @@
 //! reads them. Every field has a default, so a host that sends less (or
 //! more) than these types name still reads.
 
+use crate::dto::CliOffer;
 use crate::term::paste::Provider;
 use serde::{Deserialize, Serialize};
 
@@ -267,6 +268,19 @@ pub struct CliStatus {
     /// Why the last pass left the CLI where it was on purpose: with no
     /// version, why nothing was installed (Tonarius run as administrator, say).
     pub note: Option<String>,
+    /// The version being installed; none while a pass only looks.
+    pub target: Option<String>,
+    /// What the person's yes would install.
+    pub offer: Option<CliOffer>,
+    /// `version` is older than this Tonarius runs.
+    pub below_floor: bool,
+}
+
+impl CliStatus {
+    /// Whether there is a copy a chat can start on.
+    pub fn runs(&self) -> bool {
+        self.version.is_some() && !self.below_floor
+    }
 }
 
 /// One row of `account_limits`' `scoped` and `other`.

@@ -311,8 +311,10 @@ and the fake host over `FakeDesktop`:
 `Pending` futures are made off the window's thread; a picker's is awaited on
 it (macOS runs dialogs there). Commands beside `cmd::ALL`/`SENT`, in
 `desktop::cmd`: `tray_awake` `{ status }` (sent), and
-`update_check` (`UpdateCheck { current, offer: { version, notes, pubDate,
-coreFingerprint, generation } }`), `update_download` `{ generation }`
+`update_check` `{ manual }` (`UpdateCheck { current, offer: { version, notes, pubDate,
+coreFingerprint, generation }, skipped }`: not `manual`, the host reads
+`appUpdates` from `settings.json` first, and with `never`, or a file that does
+not read, asks nobody and answers `skipped`), `update_download` `{ generation }`
 (`{ version, coreFingerprint }`, the fingerprint null where the signature
 names none, with `update://progress` `{ got, total }` at most every 100 ms and
 as soon as a known total is reached) and `update_install` `{ generation,
@@ -438,7 +440,8 @@ on from it. Views observe the models they show:
 | `panels/` `PanelLayer` | the library, settings or accounts window up, over a scrim | `Shell`; each panel what it shows |
 
 Ctrl+Tab checks `WindowState::folders_of_board` in every catalog to find
-the next board with chats. `Workspace` selects that board
+the next board with chats, and Ctrl+Shift+Tab to find the one before
+(`Workspace::next_board`). `Workspace` selects that board
 through the same method as the title bar buttons. With no other board to
 select, the current peek and focus stay in place.
 
@@ -573,13 +576,24 @@ Account pills that no longer fit go into "+N".
 
 The pane header uses the board's measured content width and current split
 share (`board/header.rs`). Helper labels shorten at 760 logical pixels.
-Effort and context move into **…** at 700, Minimize at 520, and model at
-420. Below 380 px, the status becomes a dot under 340,
-the draft indicator moves at 300, and folder and account move at 260 to
-keep the remaining controls reachable. Each of model, effort, account and
+Effort and context move into **…** at 700 and model at 420. The status
+becomes a dot under 340, the draft indicator moves at 300, and folder and
+account move at 260. Those widths are for a bar with the usual parts. One
+that holds more is fitted (`fitting`): **…**, Minimize and Close take their
+room first, at every width down to the narrowest pane (160), then the status
+dot and the least of the title (48, or its editor's), and each other part
+only if its own least fits in what is left, in the order question, waiting
+helpers, working helpers, folder, account, draft, the status's word, model,
+effort, context. The first that does not fit is left out with all after it;
+the menu holds what it can of them. What fits is told with the labels at their
+shortest (`Ease`), and they are longer only where all of it still fits, so no
+part leaves as a bar gets wider. The menu keeps the keyboard on its action, not
+on its place, as parts move in and out of it (`kit/menu.rs`, `FocusRow`). The title, the folder, the draft mark
+and each of model, effort, account and
 context has a share of the bar it is given first (`Detail::cap`, its flex
 basis) and grows to its measured text where the bar has room left, so a
-label is cut only where it has not. The title and pills sit together
+label is cut only where it has not; the title gives way first. The peek's
+header is the same one. The title and pills sit together
 in a gradient capsule above the inset terminal well. The inline rename
 editor borrows the space the metadata uses. The header keeps **Close**.
 **Copy Tonarius ID**, **Copy session ID**, **Rename**, and **Delete** live in
@@ -694,11 +708,19 @@ whose lists are available locally without opening a guest reader.
   same, and nothing moves a divider between. A pane's title bar goes by its
   own width (`pane_width`).
 - **Peek** (`Peek`, not kept): a pane of the board held up, or a chat with no
-  pane. `show_chat` is a row's click (one pane: the pane shows it; more: a
-  chat on the board is held up from its pane, one off it comes up over it,
-  the same row again puts it back), `open_chat` a notification's (never puts
-  back), `to_board` seats the peeked chat (`auto_place`, or else the pane last
-  worked in). Switching board or layout drops the peek and the active pane.
+  pane. `show_chat` is a row's click, whatever the layout: a chat in another
+  pane is held up from there, one in none comes up over the board, the row of
+  the one up puts it back, and that of the chat in the pane last worked in
+  only takes the keyboard there. `show_here` is the peek's Show here, a double
+  click on a row and, with one pane, Ctrl+digit: the chat into the pane last
+  worked in, or to the pane it has. A double click is the system's (two clicks in
+  its time and distance) with both on the chat's own row
+  and no press of the button between them (`count_presses`: gpui counts the whole window's;
+  Enter on a row is no click of the two)
+  (`Sidebar::clicked`), as the rows can move between them; its first click
+  peeks, and two slower ones peek and put back. `open_chat` is a notification's
+  click (never puts back), `to_board` seats the peeked chat (`auto_place`, or
+  else the pane last worked in). Switching board or layout drops the peek and the active pane.
 - `send` is a chat sent to a pane by its row's menu or by the mouse: `swap`
   where it stands in another pane, `put` where it stands in none, nothing in
   its own. `add_pane` is the menu's "+": the layout one larger from what is on
@@ -998,35 +1020,84 @@ terminals wait: each attaches or starts as it is shown. A chat whose account
 is not listed, or before the accounts have come, says why instead of a
 terminal; a core being found or replaced is the terminal's own wait.
 
-**Peek and Esc** (`TonariusWindow::escape`,
+**Peek and Esc** (`TonariusWindow::escape_down`,
 `Board::peek`). A peek that opens takes the keyboard to its frame
-(`Board::peek_focus`), not its terminal, and Esc then closes it at once, for
-a chat or a pane held up. A click in its terminal, or a key typed on the
-frame (`TermPane::forward_key`: the terminal takes the keyboard and the key,
-text included), gives the terminal the keyboard, and from then on Esc goes
-to the CLI (to interrupt it, or to turn a prompt down): the window's Esc
-propagates whenever a terminal has the keyboard. Shift+Esc closes the peek
-whatever has it. The peek's strip says which holds now.
+(`Board::peek_focus`), not its terminal. A click in its terminal, or a key
+typed on the frame (`TermPane::forward_key`: the terminal takes the keyboard
+and the key, text included), gives the terminal the keyboard. Enter on the
+frame does that alone and is not sent, nor are its repeats
+(`Board::enter_on_frame`): Enter on a row opens the peek, and a second one would
+answer a request nobody has read.
+
+Esc and Shift+Esc are no bindings: an action is not told a held key's repeat
+from a press, and a terminal passes both on alike. The root takes the key in the
+capture phase of its key listeners, which comes after every binding (a text
+field's) and before every other listener, the terminal's among them. Its listener stands behind another of the same element
+on purpose: gpui gives a key that an interceptor stopped (Esc as a chat is
+carried) to the first listener all the same.
+
+- **Esc** closes one layer for each press: a menu, a dialog, a panel, a panel of
+  the status bar, a rename, the viewer, then the peek, whoever has the keyboard. A
+  dialog and a panel are asked (`ask_close`) and take back what is open in them first. With none it goes
+  on to what has the keyboard. While the chat list is frozen for an update the peek stays, and
+  Esc still does not reach its CLI.
+- **Shift+Esc** in the peek is one Esc byte to its CLI for each press
+  (`TermPane::send_escape`, the way a typed key goes: behind a paste, and as a
+  key event for Codex on Windows). The keyboard stays where it is: moving it
+  would write a focus report (`ESC [ I`) next to the Esc, which could read as one
+  sequence. Under a panel or a dialog it does nothing, with a peek or without: closing a
+  request unanswered turns it down. A menu, a rename or the
+  viewer over the peek goes back first. Without a peek it is otherwise Esc, but leaves the
+  title bar's menu and a row's alone.
+- In the sign-in terminal (`accounts/login.rs`) both are its CLI's, whatever is under it.
+- **A repeat** goes only where its press went (`esc_went_to`), to a CLI with
+  nothing up, and does nothing otherwise.
+- **After an Esc has closed the peek**, none goes anywhere until 500 ms have
+  passed without one (`esc_quiet`; a repeat starts the time again whenever it
+  comes, and so does one that calls off a drag, `carry::TookEsc`). It would reach the chat underneath, where one interrupts the turn or
+  declines a request and two clear a draft. On Windows the times are those of
+  the presses (`message_age`). A peek opened meanwhile takes a new press; a dialog or a
+  panel that came up does not.
+
+The peek's strip says what the two keys do, as the CLIs' own words on the
+screen ("esc to interrupt") do not change.
 
 **Keys** (`keys.rs`) are bound in the root's key context, an ancestor of
 every terminal's, so they work wherever the keyboard is; the terminal's own
 (Ctrl+C, Ctrl+V) are deeper. A key that means nothing at the moment calls
 `propagate` and goes on to the terminal: Ctrl+digit past the layout or the
-list, Alt+digit with one pane or none seated there, Esc with no menu (the
-title bar's, the status bar's, a pane's), rename or peek to close. The
-title bar's Menu takes Esc first wherever the keyboard is: the root closes it
-as Esc's action (its own, a panel's or a dialog's Close) passes down to what
-has the keyboard (`TonariusWindow::menu_first`), and nothing else closes on that
-press. A click on the title bar takes the keyboard to the window; with a
-panel up, the window's Esc then asks the panel to close, as its own does. Alt+1-4 toggles the peek of the chat seated in
-that pane (`WindowState::toggle_peek`). Ctrl+= and Ctrl++, Ctrl+- and
-Ctrl+0 step the window's scale or put it back (`scale.rs`); the terminal's
-encoder sends nothing for them (a test in `term/keys.rs` holds it), so they
-take nothing from a CLI. Claude Code 2.1.325 binds `ctrl+-` to undo
-besides `ctrl+_`, which a terminal can only deliver as 0x1f: this one sends
-0x1f for Ctrl+_ (Ctrl+Shift+-) only, so undo stays there. Neither Claude
-Code 2.1.325's keybindings nor Codex's TUI keymap (`codex-rs/tui`) bind
-Alt+digit, Ctrl+= or Ctrl+0; Codex's 0x1f is its Ctrl+/.
+list, Alt+digit with one pane or none seated there. The
+title bar's Menu and a row's take Esc first wherever the keyboard is, and nothing
+else closes on that press. A click on the title bar takes the keyboard to the
+window; with a panel up, Esc is still the panel's.
+Alt+1-4 toggles the peek of the chat seated in that pane
+(`WindowState::toggle_peek`). Ctrl+= and Ctrl++, Ctrl+- and Ctrl+0 step the
+window's scale or put it back (`scale.rs`); the terminal's encoder sends
+nothing for them (a test in `term/keys.rs` holds it), so they take nothing
+from a CLI that a terminal could bring it. Claude Code 2.1.358 binds `ctrl+-`
+to undo besides `ctrl+_`, which a terminal can only deliver as 0x1f: this one
+sends 0x1f for Ctrl+_ (Ctrl+Shift+-), Ctrl+/ and Ctrl+7, never for Ctrl+-, so
+undo stays there. It also has the chords `ctrl+x ctrl+=` and `ctrl+x ctrl+-`,
+whose second key is the window's here. Neither its keybindings nor Codex's TUI
+keymap (`codex-rs/tui`) bind Alt+digit or Ctrl+0. Codex's 0x1f is its Ctrl+/,
+on Windows through the key event the core makes of it
+([Input to Codex as key presses](pty-and-launch.md#scrollback-and-terminal-state)).
+
+Ctrl+Tab and Ctrl+Shift+Tab never go on to the terminal: neither CLI binds
+them, and a terminal can send the second only as Shift+Tab, which changes the
+CLI's mode. With a panel up the board behind it changes and the panel keeps the
+keyboard, as it does when a peek opens (`board.rs`, the workspace's observer);
+once it closes, `keyboard_lost` gives it to the active chat, a peeked one's
+terminal if a peek opened meanwhile. Esc then closes the peek, as ever.
+
+Alt+F4 and Alt+Space on Windows are Windows' (`keys::is_systems`: Alt without
+Ctrl, Win or Fn). A key the window takes never reaches `DefWindowProc`, which
+makes the close and the window's menu of them, so neither a terminal nor a
+peek's frame takes these two, and nothing goes to the CLI. `system_keys_tests.rs`
+holds it at a real window off every display, by messages to that window alone:
+both keys come to the window's procedure, which one it takes never does, and
+Alt+Space comes back as the menu's command. What Windows makes of Alt+F4, the
+close, it makes only in an active window, so no test sees it.
 
 Ctrl+1-4, Ctrl+Shift+1-4 and Alt+1-4 go by the physical key. gpui on Windows names a key by the character the layout gives it
 (vendor/gpui_platform_windows events.rs `parse_normal_key`, `MapVirtualKeyW`),
@@ -1093,7 +1164,7 @@ twice.
 | `Environments` | an environment that Tonarius cannot reach or whose core is of another version, and Docker, which does not answer: one row for all of them | 1 where a chat or helper was at work there, else 2 | the same |
 | `Environments` | an environment that settings, skills or hooks do not reach | 1 where a hook ticked for it is not known to be there, else 2 | the same, with `SharedHook::unsent` |
 | `Environments` | one whose Docker proxy or whose hook listener is off (`Welcome.hooks_off`), one that was not made, until it is taken off the list, and the updates that are ready, as one row | 2 | the same |
-| `Updates` | a CLI without a working copy, on This PC or in an environment: a row for each CLI | 1 | `settings/signal.rs`: `cli_status` of each place's `Vitals` |
+| `Updates` | a CLI without a copy that can start (none, or one below the floor), on This PC or in an environment: a row for each CLI | 1 | `settings/signal.rs`: `cli_status` of each place's `Vitals` |
 | `Updates` | a CLI whose update failed or that went back by itself (`cli_versions`), and This PC's core of another version | 2 | the same |
 | `Library` | the Library folder cannot be read, so no change reaches a session | 1 | `library/fix.rs`, over the answer of `library_overview` |
 | `Library` | copies that wait for a yes to be taken out or replaced; "N to fix in the Library", one row for what else there is, without the shared hooks, which have rows of their own | 2 | the same, and `account_hooks` of each account |
@@ -1148,7 +1219,8 @@ hook is not known to have arrived there. While Docker or the environment does no
 answer, what was told of it, its hooks and its CLIs is not settled either. A CLI that fails in an environment as it does on This PC
 is told once, for This PC, except one that does not work at all. The window has
 one `Store` of the environments, which asks for their updates as Tonarius starts, each
-time the panel opens and once a day; a look that failed takes nothing back, nor
+time the panel opens and once a day, all of them by the setting `appUpdates`
+([Docker environments](docker-environments.md)); a look that failed takes nothing back, nor
 does work that ends on an environment, and it is made again an hour later
 (`OFFERS_AGAIN`). With no environment listed it asks for Docker only while the
 panel is up. Each CLI's versions are asked for one question at a time, with one
@@ -1295,8 +1367,9 @@ and that settling it clears the mark. Tier 3: a line here, with the reason.
 - An environment whose Tonarius is too old for settings, the Library or a field of
   its answer: an update being ready is what tells of it. A core that does not know
   `hooksOff` is taken to have its hooks on.
-- A CLI's first download, a check for updates, and a version the person went back
-  from: it settles by itself, or they chose it.
+- A CLI's download the person said yes to, a check for updates, a CLI version that
+  is only on offer, and one the person went back from: it settles by itself, or
+  they chose it, or nothing waits for it. Settings → Updates has the offer.
 - A copy or a write that failed, was tried again and got there: nothing is left
   to do.
 - A setting that could not be saved from its page: the person is looking at the
@@ -1336,7 +1409,7 @@ black text; a count with nothing in it is a plain sunken reading.
 | Helper pills | `Workspace::helper_counts` over the core's helper list | The working pill opens the helpers popover for every chat. The waiting pill appears for pending questions and permissions and opens the Waiting tab. `kit::helper_pills` draws the two faces for the status bar and pane headers. |
 | What waits | the list of `waits.rs` ([above](#what-waits-for-the-person)) | One chip, amber, or red where something does not run. One thing says its own words ("Hook changed", "Review 3") and a click goes to it; several say "N to settle" and a click opens the list (`waits-panel`), a row each with where it is and a button that leads there. It is never folded under **…**: the CLIs' and the update's chips go there first, then its words shorten to the count. Gone with nothing waiting. |
 | Accounts | `list_accounts`, `account_limits` and `codex_limits`, and the Accounts window's refreshes (`Vitals::took_limits`). `agent_blocked_accounts` is read each round. The Accounts switch supplies its answer immediately and supersedes a pending poll. | Each provider gel holds the name, status dot and fullest reported limit. The bounded name uses an ellipsis. GPUI tooltips show every reported window as text lines. A width budget keeps whole pills in the bar and puts the remainder in a scrollable **+N** popover. |
-| Tonarius update | `update_check` once at start, `update://progress`, `update_download`, `update_install { generation, reason, anyway, core }`, `stop_all_sessions { core, confirmed }`, `update_called_off` | the chip and its confirmation, the bar's own panel, which the Settings' Update... opens too |
+| Tonarius update | `update_check` once at start, where `appUpdates` lets it, `update://progress`, `update_download`, `update_install { generation, reason, anyway, core }`, `stop_all_sessions { core, confirmed }`, `update_called_off` | the chip and its confirmation, the bar's own panel, which the Settings' Update... opens too |
 | CLIs | `cli_status` at start and `cli://status` | a chip per provider while its update pass downloads (loud while it is the first). One that failed is [what waits](#what-waits-for-the-person), for every place and not the focused one alone |
 | Power | `power_state` each time the core comes up, `power://state`, `set_keep_awake`, `arm_power_off`, `disarm_power_off`; `tray_awake` goes out | the chip, its panel, the countdown's Cancel (Retry after one that failed); "power: no core" while the core is out of reach |
 | Orphans | `orphan_sessions { known }` every 30 s while the core is up (the timer runs only then) and the chat list has been read, on a change of the chat list and when the core comes up, one look at a time and given up after 20 s; none while the window is hidden to the tray, one as it is shown again; `kill_orphan { id, start }`, `orphan_live { id, start }`, and `attach` on an adopted pane's first ensure | "N orphan sessions" with Show and Kill all; Show lists each (title, folder, CLI, status, pid) with Adopt and Kill; a kill asks once before it kills, and kills only the sessions it asked about |
@@ -1345,7 +1418,7 @@ The commands are in `status::cmd` and the events in `status::event`
 (`power://state`, taken as a `LATEST` event, and `cli://status`), beside the
 desktop's: `Mailbox` takes them (`event::wants`), and tonarius_lib's dispatch test
 holds `status::cmd::CALLED` to what native.rs answers. `account_limits`,
-`codex_limits`, `cli_status` and `cli_update_now` go to the board's core.
+`codex_limits`, `cli_status`, `cli_update_now` and `cli_install` go to the board's core.
 The limits calls check the receiving core's account path and run the
 provider's `fetch_limits` off the connection thread.
 
@@ -2046,8 +2119,12 @@ Tab and Shift+Tab for the same PTY input path as the other terminal keys.
 
 - Keys (`keys.rs`): xterm's encoding, from its control-sequence reference: the
   modifier parameter on cursor, editing and function keys, SS3 under DECCKM,
-  Ctrl and Alt characters, LNM. Alt with an arrow alone sends Ctrl's
-  sequence (a word left or right; ESC b and ESC f on macOS). Printable keys
+  Ctrl and Alt characters, LNM. Alt with an arrow is `CSI 1;3` and the
+  arrow's letter, as in xterm; on macOS Option+Left and Option+Right are ESC b
+  and ESC f. Shift+Enter is Alt+Enter's ESC CR, the new line of both CLIs'
+  composers, as a terminal without a keyboard protocol has no Shift+Enter of
+  its own. Each key is one write, which the core relies on to tell a key from
+  a part of a sequence. Printable keys
   are left to gpui's input handler, so they arrive as text (IME commits, dead
   keys, AltGr). A key the platform wants as text is left to it before any
   named key is looked at: AltGr comes as Ctrl+Alt, and AltGr+Space would be
@@ -2063,6 +2140,9 @@ Tab and Shift+Tab for the same PTY input path as the other terminal keys.
   Ctrl+Shift+C and Ctrl+Insert copy; Ctrl+V, Ctrl+Shift+V and Shift+Insert
   paste; on macOS Cmd+C and Cmd+V as well. Shift+PageUp and Shift+PageDown
   page the scrollback.
+- Text typed, composed or committed goes without control characters
+  (`keys::text`): those are keys, which the core knows by their bytes. A tab
+  or a line break within it is a space.
 - The IME through gpui's input handler, registered in paint: the composition
   is drawn underlined at the cursor and sent when committed; the candidate
   window goes to the cursor's cell, moved by the composition's width before
@@ -2231,7 +2311,7 @@ A web link looks as the CLI drew it until the link key is held over it ("Web lin
 (`drive.rs`: a file of lines the window acts on, read every 200 ms while it
 is set, a line once its newline is written): keys dispatched through gpui as
 if pressed, since keys with modifiers cannot be posted to a window and
-global input is off limits, and the board's moves (`row`, `put`, `swap`,
+global input is off limits, and the board's moves (`row`, `show`, `put`, `swap`,
 `unseat`, `toboard`) and `dump`, which writes the board's state into Tonarius's
 log; the orphan line's buttons (`orphans show`, `orphans kill-all` then
 `orphans kill` or `orphans keep`, and a listed row's `orphans adopt 2`,
@@ -2294,7 +2374,7 @@ layer
 over the whole window (root.rs
 `panels`, `panels/mod.rs` `PanelLayer`) that takes every click and hover
 while one is up (`occlude`), framed like a window of the period with a title
-bar and a close box. Esc (the `TonariusPanel` key context's `Close`) closes it,
+bar and a close box. Esc ("Peek and Esc") closes it,
 unless a question, a drop-down list or a rename is open, which goes first,
 or the library's editor holds text not saved, which asks once. Every way
 the editor's text is replaced or closed goes through that one question
@@ -2313,7 +2393,7 @@ checks its commands (`panels::cmd`) alongside `cmd::ALL`.
 | Module | Shows | Commands |
 | --- | --- | --- |
 | `library/` | a list and a page for each skill, instructions file, hook of an account and text of Tonarius's, with gpui-component's Markdown editor; **Check a session**; Review ([Library](library.md#the-window)) | `library_*`, `set_library_draft` (sent), `account_hooks`, `account_hook_effects`, `change_account_hook` |
-| `settings/` | a list of six pages with a line on how each stands, and the page chosen (`view.rs`): Window, New chats, Helpers, Trusted folders and This PC (`parts.rs`), Updates with Tonarius, its core and each CLI (`updates.rs`) | `window_prefs`, `set_window_prefs` (sent), the helpers', `codex_trusted_roots`, `copy_on_select`, `set_copy_on_select`, the accounts' folder and the library's, `cli_status`, `cli_versions`, `cli_update_now`, `cli_roll_back`, the updater's |
+| `settings/` | a list of six pages with a line on how each stands, and the page chosen (`view.rs`): Window, New chats, Helpers, Trusted folders and This PC (`parts.rs`), Updates with Tonarius, its core and each CLI (`updates.rs`) | `window_prefs`, `set_window_prefs` (sent), the helpers', `codex_trusted_roots`, `copy_on_select`, `set_copy_on_select`, the accounts' folder and the library's, `cli_status`, `cli_versions`, `cli_update_now`, `cli_install`, `cli_roll_back`, the updater's |
 | `accounts/` | the accounts of every place in a list, and the page of the one chosen: how it stands, its limits, who may use it, its settings, hooks and trusted folders; what the accounts of a CLI share; names kept from helpers without an account | `list_accounts`, `create_account`, `account_selectors`, `rename_account`, `move_account_selectors`, `account_identity`, `delete_account_checked`, `account_limits`, `codex_limits`, the settings sync and accounts folder commands, `agent_blocked_accounts`, `set_agent_account`, `account_hooks`, `claude_trusted_folders`, `claude_untrust_folder`, `codex_trusted_roots`, `ensure_*_session`, `kill_session`, the ADR-0038 editor commands |
 | `panels/properties.rs` | a session's Identity, Launch, State, MCP, and Library | `session_properties` (core), `open_session_folder` (window host) |
 
@@ -2608,8 +2688,8 @@ reader's login. Chats survive the disconnect. The id is the
 account's, so a window opened
 on it while the last one's kill is unanswered waits (`Ending`, keyed by target and login ID) and
 starts its own once it is gone: it would attach to the very process being
-killed. Esc goes to the CLI while the terminal has the keyboard (the layer's
-`Close` propagates), and closes the window otherwise.
+killed. Esc goes to the CLI while the terminal has the keyboard
+(`PanelLayer::login_has_keyboard`), and closes the window otherwise.
 
 A CLI's pass comes as `cli://status` (`panels::event`), which the inbox takes
 and hands to the settings window while it is up. `cli://canary` (the canary's
@@ -2659,7 +2739,7 @@ the library to answer.
 New chat, quick chat, delete chat, the helpers popover and the crash screen
 are in-app too (`dialogs/`, `dialogs/mod.rs` `DialogLayer`, root.rs
 `dialogs`, over the panels' layer): one at a time, over a scrim that takes
-every click (`occlude`), in the `TonariusDialog` key context, where Esc closes
+every click (`occlude`), in the `TonariusDialog` key context. Esc closes
 the dialog (a list open, a folder browser, a helper being watched, a chat
 being made goes first) and Enter does what its main button does, but for a
 control of New chat the keyboard is on. A dialog plugs into the
@@ -2728,27 +2808,37 @@ so Esc closes the menu first.
   `~/projects` when the selection is empty. The browser can select that root.
   The account of the last chat made is preferred (an account renamed since is
   followed there too, `WindowState::rename_account`), with the boxes as the
-  folder's own start says, else as Settings' new-chat defaults
-  (`Workspace::start_in`); a flipped one offers Back and Keep for the folder
+  folder's own start says, else as Settings' new-chat defaults (worktree off,
+  Tonarius tools on). In both New chat and Quick chat, `Workspace::start_in`
+  supplies that choice. A flipped box offers Back and Keep for the folder
   (`Workspace::keep_start`, which drops a start that is Settings'
   anyway), each box by itself. What is picked for a chat and what the
   CLI's own files say for the account in that folder are kept apart
   (`Draft::picked`, `Draft::said`). The controls show the pick, else the
-  files' value, asked of the core (`claude_defaults`, `codex_defaults`,
-  `claude_models`, `codex_models`), else none; the end of each line says whose
+  files' value, asked of the core (`claude_defaults`, `codex_defaults`),
+  else none. The end of each line says whose
   settings give it, with the file and key in its tooltip, or that the CLI
   picks ("not known" where a file did not read), or offers "Back to" what it
   was once something is picked. A value with no control, such as Codex's
   `granular`, is said there as the file spells it. A pick stays through another
-  account or folder. Only the picks go into the chat, and so to the CLI
+  account or folder. A click on a checked item leaves its source as it is.
+  Only the picks go into the chat, and so to the CLI
   ([ADR-0048](../adr/0048-chats-run-on-the-clis-own-settings.md)). The effort
   shown follows the model: a full id's as the core gives it, none for an alias.
-  Where no file names a model, the CLI's own is shown and its effort with it
-  (`NewChat::own_model`): the first of Codex's list, and for Claude Code what
-  `claude_default_model` answers, asked once the list of models is in, since
-  both may take the one ask of the CLI. The files are read once more where they
-  gave no level for that model, read before the CLI had listed it. It is never
-  passed.
+  Where no file names a model, Codex's first catalog entry and its effort
+  can be shown. Claude Code chooses for itself at launch. The
+  `initialize` picker recommendation can differ from both the model used
+  with `-p` and the model used interactively.
+  Model and effort controls dim while the separate `claude_models` or
+  `codex_models` call is pending. This leaves Start chat free once the
+  settings, trust and folder checks finish. Unavailable catalogs have their
+  own message, with the reason where the CLI is missing or too old to run there
+  (`list_note`). A target-scoped `models://refresh` event asks again for the
+  affected account after installation or a sign-in file change. The
+  status bar's sign-in transition also refreshes the selected account,
+  even while the sign-in pane is up. A successful prefetch can refresh an
+  unavailable list. Request counters keep late answers from replacing the
+  dialog's current settings and catalog.
   A model in the files that the CLI's list does not have is said to be
   missing from it (`choice::unlisted_claude`, `unlisted_codex`): a CLI maps a
   retired model to another by a table of its own, which Tonarius cannot read. One
@@ -3151,9 +3241,17 @@ window ground `#f9f5d7` → region `#ebdbb2` → card, pane and terminal
 `#fbf1c7` (a warm bg0, the terminal's background too). A row, a list item
 or a menu line under the pointer steps to bg2 (`Palette::raise`), nothing
 else. Gruvbox's bright accents are the status fills, with its darkest
-ground as text on them; every color is exactly Gruvbox's (a test holds it),
-shadows, glosses and fades being black or white (or a palette color) at an
-opacity. Every part is the kit's (`kit/`, below): Mac OS X Snow Leopard's
+ground as text on them; every color is exactly Gruvbox's but one (a test
+holds both), shadows, glosses and fades being black or white (or a palette color) at an
+opacity. That one is `Palette::sel_bg`, what is chosen and what is main: the
+burgundy of the app's icon, `#6e152e`, and in the dark theme `#a3324f`, which
+steps off its grounds as far as the darker one could not. Blue is for a link,
+the keyboard's ring, marked text and what is being dragged or dropped on. The
+burgundy is told from the error's red by its hue, its darker body and its rose,
+not orange, lower edge (a test measures the distance); on the selection bar
+every dot, the red under a row's delete button, and a badge or meter under 3:1
+there, as every red one is (`kit::paint::line_on_bar`), has a line of the bar's
+text round it. Every part is the kit's (`kit/`, below): Mac OS X Snow Leopard's
 Aqua. Body text is at 7:1 or better, text on a status fill and on the gel
 at 4.5:1 (a test holds them). The theme is system, light or dark, as on the
 page, and system follows the window's appearance. gpui-component's theme is set to
@@ -3200,7 +3298,7 @@ The kit (`kit/`) is the one place a face is painted. `paint.rs` holds the
 tokens: the heights (a control's 22, a small button's 20, a capsule's 19, a
 badge's 16), the radius ladder, the shadows (a card's, a well's, a dialog's,
 a menu's, under a bar), the focus ring (`Ringed`) and the
-`Gel`: the Aqua lozenge's colors for each use (neutral, the blue gel for
+`Gel`: the Aqua lozenge's colors for each use (neutral, the burgundy gel for
 what is main, the same with less light for the chosen one of a row of choices,
 the red one, the status fills, Claude Code's
 orange, Codex's gray). `glow.rs` paints a gel as the recipe has it: a body
@@ -3229,7 +3327,7 @@ background and text color together, with a tick, a heading and a fade
 line. The hover gradient and the theme-specific red for destructive text
 meet 4.5:1 contrast with their text and surface, respectively. `list` is the
 source list of the sidebar, Settings' pages, the Library and the new-chat
-dialog's folders, whose chosen row is Snow Leopard's selection bar (a blue
+dialog's folders, whose chosen row is Snow Leopard's selection bar (a burgundy
 gradient, a lighter line along its top, inset 2 px from the list's edges,
 gray while the window is not the active one: `Palette::active`); `field` and
 `well`, sunken; `capsule`, `badge` and `dot`, and `tag`, a flat quiet capsule

@@ -113,22 +113,16 @@ pub fn encode(k: &Key, modes: Modes) -> Option<Vec<u8>> {
     None
 }
 
-/// Alt+arrow alone goes as Ctrl+arrow, so
-/// Alt+Left and Alt+Right move a word in the CLI's input; on macOS ESC b and
-/// ESC f, the same moves there, and Alt+Up/Down as xterm has them.
+/// Option+Left and Option+Right on macOS: ESC b and ESC f, as its terminals
+/// send them. Elsewhere Alt+arrow is xterm's own (`cursor_key`), which both
+/// CLIs take for a word move in their input.
 fn alt_arrow(key: &str, m: Mods) -> Option<&'static [u8]> {
-    if m != (Mods { alt: true, ..Mods::NONE }) {
+    if !cfg!(target_os = "macos") || m != (Mods { alt: true, ..Mods::NONE }) {
         return None;
     }
-    let mac = cfg!(target_os = "macos");
     Some(match key {
-        "left" if mac => b"\x1bb",
-        "right" if mac => b"\x1bf",
-        _ if mac => return None,
-        "left" => b"\x1b[1;5D",
-        "right" => b"\x1b[1;5C",
-        "up" => b"\x1b[1;5A",
-        "down" => b"\x1b[1;5B",
+        "left" => b"\x1bb",
+        "right" => b"\x1bf",
         _ => return None,
     })
 }
@@ -181,7 +175,10 @@ fn with_alt(m: Mods, bytes: &[u8]) -> Vec<u8> {
 
 fn named(key: &str, m: Mods, modes: Modes) -> Option<Vec<u8>> {
     Some(match key {
-        "enter" => with_alt(m, if modes.newline { b"\r\n" } else { b"\r" }),
+        // Shift+Enter has no code of its own in a terminal: as Alt+Enter, it is
+        // a new line in both CLIs, and no answer to their menus and approvals
+        // tried (docs/cli-compatibility.md), as the keys are by default.
+        "enter" => with_alt(Mods { alt: m.alt || (m.shift && !m.ctrl), ..m }, if modes.newline { b"\r\n" } else { b"\r" }),
         "tab" if m.shift => csi("", 'Z'),
         "tab" => with_alt(m, b"\t"),
         // DEL, as xterm and every modern terminal send. Ctrl+Backspace is BS
@@ -268,6 +265,26 @@ pub fn paste(text: &str, bracketed: bool) -> String {
     if bracketed { format!("\x1b[200~{clean}\x1b[201~") } else { clean }
 }
 
+/// Text typed, composed or committed, as the session gets it: without control
+/// characters. Enter, Tab and Esc come as keys (`encode`), and the core takes a
+/// write that is one of their bytes for the key (pty/screen.rs `key_event`). A
+/// tab or a line break within the text is a space, which keeps its words apart.
+pub fn text(text: &str) -> String {
+    let mut clean = String::with_capacity(text.len());
+    let mut gap = false;
+    for c in text.chars() {
+        if c.is_control() {
+            gap |= matches!(c, '\t' | '\n' | '\r');
+            continue;
+        }
+        if std::mem::take(&mut gap) && !clean.is_empty() && !clean.ends_with(' ') && c != ' ' {
+            clean.push(' ');
+        }
+        clean.push(c);
+    }
+    clean
+}
+
 /// A character a paste leaves out: C0 but tab and CR, DEL, and C1.
 fn pasted_control(c: char) -> bool {
     matches!(c, '\0'..='\x1f' | '\x7f' | '\u{80}'..='\u{9f}') && !matches!(c, '\t' | '\r')
@@ -316,6 +333,10 @@ mod tests {
     fn editing_keys() {
         assert_eq!(key("enter", Mods::NONE), s(b"\r"));
         assert_eq!(key("enter", ALT), s(b"\x1b\r"));
+        assert_eq!(key("enter", SHIFT), s(b"\x1b\r"));
+        assert_eq!(key("enter", Mods { shift: true, alt: true, ctrl: false }), s(b"\x1b\r"));
+        assert_eq!(key("enter", CTRL), s(b"\r"));
+        assert_eq!(key("enter", CTRL_SHIFT), s(b"\r"));
         let lnm = Modes { newline: true, ..Default::default() };
         assert_eq!(enc("enter", None, Mods::NONE, lnm), s(b"\r\n"));
         assert_eq!(key("tab", Mods::NONE), s(b"\t"));
@@ -449,12 +470,25 @@ mod tests {
         assert_eq!(paste("\u{9b}201~x", true), "\x1b[200~201~x\x1b[201~");
     }
 
+    /// The core takes a write that is one of these, whole, for the key
+    /// (pty/screen.rs `key_event`): no paste may come out as one.
     #[test]
-    fn alt_arrows_are_the_pages() {
+    fn a_paste_is_never_a_key_by_itself() {
+        for pasted in ["\x1b", "\n", "\x1b\x7f", "\x1f", "\0"] {
+            for bracketed in [false, true] {
+                let sent = paste(pasted, bracketed);
+                assert!(!["\x1b", "\n", "\x1b\x7f", "\x1f", "\0"].contains(&sent.as_str()), "{pasted:?}: {sent:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn alt_arrows_go_as_they_are() {
         let mac = cfg!(target_os = "macos");
-        assert_eq!(key("left", ALT), s(if mac { b"\x1bb" } else { b"\x1b[1;5D" }));
-        assert_eq!(key("right", ALT), s(if mac { b"\x1bf" } else { b"\x1b[1;5C" }));
-        assert_eq!(key("up", ALT), s(if mac { b"\x1b[1;3A" } else { b"\x1b[1;5A" }));
+        assert_eq!(key("left", ALT), s(if mac { b"\x1bb" } else { b"\x1b[1;3D" }));
+        assert_eq!(key("right", ALT), s(if mac { b"\x1bf" } else { b"\x1b[1;3C" }));
+        assert_eq!(key("up", ALT), s(b"\x1b[1;3A"));
+        assert_eq!(key("down", ALT), s(b"\x1b[1;3B"));
         // With another modifier, xterm's own.
         assert_eq!(key("left", Mods { shift: true, alt: true, ctrl: false }), s(b"\x1b[1;4D"));
     }

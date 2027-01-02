@@ -1335,15 +1335,32 @@ fn keyless_environment_dispatch_allows_only_library_review() {
     }
 }
 
+/// `environment_list`. The one way the window has the image channel asked:
+/// with `checkUpdates`, and where the setting lets nobody be asked unasked
+/// (`no_look_unasked`) only with the person's click (`manual`). Its answer
+/// says so then (`updatesOff`), and has no offers.
 fn list(args: Value) -> Result<Value, String> {
-    let updates = args["checkUpdates"] == true;
+    let mismatches =
+        || links().workspaces.iter().filter(|(_, w)| w.state().state == "mismatch").map(|(id, _)| id.clone()).collect::<Vec<_>>();
+    list_with(args, mismatches, coordinate)
+}
+
+fn list_with(
+    args: Value,
+    mismatches: impl Fn() -> Vec<EnvironmentId>,
+    coordinate: impl Fn(Operation) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let asked = args["checkUpdates"] == true;
+    let off = asked.then(super::desktop::no_look_unasked).flatten();
+    let updates = asked && (off.is_none() || args["manual"] == true);
     let only: Option<EnvironmentId> = serde_json::from_value(args["id"].clone()).map_err(|_| "Invalid environment status ID.")?;
     let mut rows = coordinate(Operation::List { status: args["checkStatus"] == true, updates, refresh: None, only })
         .unwrap_or_else(|why| json!({"available":false,"canCreate":false,"registryError":why,"environments":[]}));
+    if asked {
+        rows["updatesOff"] = json!(off);
+    }
     if updates {
-        let mismatches =
-            links().workspaces.iter().filter(|(_, w)| w.state().state == "mismatch").map(|(id, _)| id.clone()).collect::<Vec<_>>();
-        for id in mismatches {
+        for id in mismatches() {
             let Some(row) = rows["environments"].as_array_mut().and_then(|r| r.iter_mut().find(|row| row["id"] == id.as_str())) else {
                 continue;
             };
@@ -1356,6 +1373,51 @@ fn list(args: Value) -> Result<Value, String> {
         }
     }
     Ok(rows)
+}
+
+/// With Never, and with a setting that cannot be read, the core is asked for
+/// no image: not at a start, a reconnect or for a mismatch, which ask alike,
+/// until the person clicks.
+#[test]
+fn no_image_is_looked_for_unasked_where_the_setting_says_never() {
+    use crate::settings::OwnSettings;
+    let own = OwnSettings::new("image-updates", None);
+    let id = EnvironmentId::try_from("a".repeat(32)).unwrap();
+    // Whether each question of the core was for an image too, and the answer.
+    let asked = |args: Value, mismatch: bool| {
+        let looks = std::cell::RefCell::new(Vec::new());
+        let answer = list_with(
+            args,
+            || mismatch.then(|| id.clone()).into_iter().collect(),
+            |operation| {
+                let Operation::List { updates, .. } = operation else { panic!("not a list") };
+                looks.borrow_mut().push(updates);
+                Ok(json!({"environments":[{"id":id.as_str(),"fingerprint":"f","offeredDigest":updates.then_some("new")}]}))
+            },
+        );
+        (looks.into_inner(), answer.unwrap())
+    };
+    let unasked = json!({"checkUpdates":true,"manual":false});
+    for (text, why) in [
+        (r#"{"appUpdates":"never"}"#, "says Never"),
+        (OwnSettings::CUT, "cannot be read"),
+        (r#"{"appUpdates":"weekly"}"#, "cannot be read"),
+    ] {
+        own.write(text);
+        for (args, mismatch) in [(unasked.clone(), false), (unasked.clone(), true), (json!({"checkUpdates":true}), true)] {
+            let (looks, answer) = asked(args, mismatch);
+            assert_eq!(looks, [false], "{text}");
+            assert!(answer["updatesOff"].as_str().is_some_and(|off| off.contains(why)), "{text}: {answer}");
+            assert!(answer["environments"][0]["offeredDigest"].is_null(), "{text}");
+        }
+        let (looks, answer) = asked(json!({"checkUpdates":true,"manual":true}), true);
+        assert_eq!(looks, [true, true], "by hand, its own offer for the mismatch included");
+        assert!(answer["updatesOff"].is_string() && answer["environments"][0]["offeredDigest"] == "new", "{answer}");
+    }
+    own.write("{}");
+    let (looks, answer) = asked(unasked, true);
+    assert_eq!(looks, [true, true]);
+    assert!(answer["updatesOff"].is_null(), "{answer}");
 }
 
 #[derive(Deserialize)]
@@ -1714,7 +1776,7 @@ struct GuestSave {
     seq: Arc<super::Written>,
 }
 
-fn workspace_data(id: &str) -> std::path::PathBuf {
+pub(super) fn workspace_data(id: &str) -> std::path::PathBuf {
     crate::paths::data_dir().join(state_file::DIR).join(format!("environment-{id}"))
 }
 

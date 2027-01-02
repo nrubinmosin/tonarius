@@ -365,7 +365,7 @@ fn the_helper_pill_opens_the_helpers_popover(cx: &mut TestAppContext) {
     assert_eq!(open(&mut s), (None, None));
     s.click("status-background");
     assert_eq!(open(&mut s), (Some("helpers"), None));
-    s.cx.dispatch_action(crate::dialogs::Close);
+    s.cx.simulate_keystrokes("escape");
     s.cx.run_until_parked();
     assert_eq!(open(&mut s), (None, None));
 }
@@ -435,7 +435,7 @@ fn waiting_helper_pill_opens_only_the_waiting_helpers(cx: &mut TestAppContext) {
     assert!(!s.drawn("helper-h-top"));
     assert!(!s.drawn("helper-h-job"));
 
-    s.cx.dispatch_action(crate::dialogs::Close);
+    s.cx.simulate_keystrokes("escape");
     s.cx.run_until_parked();
     rows[0]["state"] = json!("working");
     rows[0]["ask"] = Value::Null;
@@ -642,6 +642,18 @@ fn a_startup_check_that_fails_is_quiet(cx: &mut TestAppContext) {
     s.cx.run_until_parked();
     assert_eq!(s.phase(), Update::Idle);
     assert!(!s.drawn("status-update"));
+}
+
+/// Never, in the settings: the host asked nobody at startup, which is no word
+/// that this build is the newest. By hand it is asked.
+#[gpui::test]
+fn a_startup_check_that_was_skipped_says_nothing_of_the_version(cx: &mut TestAppContext) {
+    let mut s = open_with(cx, |h| h.answer(desktop::cmd::UPDATE_CHECK, json!({ "current": "1.0.0", "offer": null, "skipped": true })));
+    assert_eq!(s.phase(), Update::Idle);
+    assert_eq!(s.v(|v| v.current_at()), None);
+    s.do_v(|v, cx| v.check(true, cx));
+    s.cx.run_until_parked();
+    assert_eq!(s.host.calls_of(desktop::cmd::UPDATE_CHECK), [json!({ "manual": false }), json!({ "manual": true })]);
 }
 
 #[cfg(debug_assertions)]

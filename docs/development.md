@@ -203,7 +203,9 @@ is light: `fmt.ps1`, `check-text.ps1`, `gate.ps1 -Group scripts`, the test build
 and what drives it, the environment tests (Docker Desktop on Windows) and the
 live suite (signed-in accounts never go to GitHub). The others still work for a
 person who wants them; every Docker build on one PC holds a machine-wide lock
-(`Use-BuildLock`), so they run there one after another.
+(`Use-BuildLock`), so they run there one after another. A script refuses a switch
+it does not know before it does anything (`[CmdletBinding()]` on its `param`,
+which `scripts/lib.test.ps1` holds each one with parameters to).
 
 | Command | What it does |
 | --- | --- |
@@ -382,6 +384,12 @@ Test only on the test build, never on the Tonarius in use
   `src-tauri/src/identity.rs`, from `TONARIUS_FLAVOR=test`), no updater; log,
   settings and downloaded CLIs live beside its exe in `test-build/`
   (ignored by git), so it runs alongside the real one.
+- Started by `test-build.ps1` it installs the newest CLIs by itself, with nobody
+  there to say yes: the script sets `TONARIUS_TEST_CLI_UPDATES=automatic`, which
+  only the test flavor reads (`cli/consent.rs`), and `environment-tests.ps1` does
+  for the case that runs the real CLIs, whose environment is told the same. With
+  `-AskForClis` it goes by its settings, which ask. Another copy of a release that
+  runs unattended needs `"cliUpdates": "automatic"` in its own `settings.json`.
 - Its default accounts root is `test-build/accounts`. Anything that writes into
   account folders is tried on throwaway accounts there, never through a junction
   or symlink to a real one: `-Run` refuses links there, and a `-DevAccount`
@@ -468,7 +476,7 @@ accounts must be under `test-build/accounts`. For a smoke run that may use
 no global input and must not touch the clipboard, `TONARIUS_TEST_DRIVE` names a
 file of lines the window acts on (`keys ctrl-c enter`, each key pressed and
 let go of, `text words`,
-`focus 2`, `row 3`, `put 2 3`, `send 2 3`, `add-pane 3`, `carry 3 2`, `swap 1 2`, `unseat 1`, `toboard`, `dump`,
+`focus 2`, `row 3`, `show 3`, `put 2 3`, `send 2 3`, `add-pane 3`, `carry 3 2`, `swap 1 2`, `unseat 1`, `toboard`, `dump`,
 `close`, one a line, read every 200 ms once its newline is written; `dump`
 writes the board's state into Tonarius's log, and `status`, `terms`, `panels` and
 `dialogs` the status bar's, the terminals' (with what a copy just made says in
@@ -1067,7 +1075,13 @@ release yet to update from), around a stand-in for Tonarius's exe, which starts
 nothing and notes how it was called, with what no release has
 (`TONARIUS_CASES`): `/TOKENTYPE=2`, the uninstaller's token taken for the
 elevated half of a split one; and the variable `TONARIUS_CASES_PLACES`, for a drive that does
-not tell where its folders are. That setup goes by Tonarius's own names, so it
+not tell where its folders are. The stand-in answers `--uninstall-places` with all that is in
+the data folder but entries called `stray...` and links as Tonarius's own, and then with what
+`TONARIUS_CASES_TOLD` names; it can speak of another folder (`TONARIUS_CASES_ROOT`), play a core that does not stop
+(`TONARIUS_CASES_CORE_RUNS`), and run a command between its answer and the first
+deletion (`TONARIUS_CASES_MEANWHILE`). Some cases go through the uninstaller's windows, by
+messages to its own windows alone, and the run keeps pictures of its first and last
+page as the artifact `installer-pictures`. That setup goes by Tonarius's own names, so it
 refuses to run anywhere but on a GitHub runner. `-Run` uses Tonarius's own
 names and registry keys, so it refuses to start anywhere but on a GitHub-hosted
 runner, where it runs the cases as a standard user it makes, since Setup

@@ -1,5 +1,6 @@
 #Requires -Version 7.4
 # A second label scopes cleanup to this invocation.
+[CmdletBinding()]
 param([switch]$SkipBuild, [switch]$SkipRyuk)
 . "$PSScriptRoot/lib.ps1"
 $run = 'proxy-smoke-' + [guid]::NewGuid().ToString('N')

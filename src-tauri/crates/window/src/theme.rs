@@ -1,5 +1,7 @@
 //! The look: two palettes from Gruvbox's hard contrast (morhetz/gruvbox,
-//! MIT), dark and light, under ADR-0036. Status fills are Gruvbox's bright
+//! MIT), dark and light, under ADR-0036, and one color that is not its own:
+//! the burgundy of the app's icon, for what is chosen and what is main.
+//! Status fills are Gruvbox's bright
 //! accents in either theme, with its darkest ground as text on them. Body
 //! text is at 7:1 or better against the ground it sits on. What moves is
 //! motion.rs's; gpui-component's motion is off and its caret steady.
@@ -19,8 +21,12 @@ fn c(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
-/// Gruvbox's faded blue and its light fg0 (bg0 in the dark scheme): 5.8:1.
-const SEL_BG: u32 = 0x076678;
+/// The burgundy of the app's icon (docs/brand/tonarius-icon.svg), and the
+/// lighter one that steps off the dark theme's grounds: 2.2:1 on the board.
+const BURGUNDY: u32 = 0x6e152e;
+const BURGUNDY_LIT: u32 = 0xa3324f;
+/// Gruvbox's light fg0 (bg0 in the dark scheme): 10.2:1 on the one, 5.9:1 on
+/// the other.
 const SEL_FG: u32 = 0xfbf1c7;
 
 /// Gruvbox's named colors (morhetz/gruvbox, hard contrast), the only ones
@@ -42,6 +48,7 @@ pub mod gb {
     pub const BRIGHT_GREEN: u32 = 0xb8bb26;
     pub const BRIGHT_YELLOW: u32 = 0xfabd2f;
     pub const BRIGHT_BLUE: u32 = 0x83a598;
+    pub const BRIGHT_PURPLE: u32 = 0xd3869b;
     pub const BRIGHT_AQUA: u32 = 0x8ec07c;
     #[cfg_attr(not(feature = "shots"), allow(dead_code))]
     pub const BRIGHT_ORANGE: u32 = 0xfe8019;
@@ -61,7 +68,7 @@ pub mod gb {
     pub const FADED_ORANGE: u32 = 0xaf3a03;
 
     #[cfg(test)]
-    pub(crate) const ALL: [u32; 29] = [
+    pub(crate) const ALL: [u32; 30] = [
         DARK0_H,
         DARK0_S,
         DARK1,
@@ -77,6 +84,7 @@ pub mod gb {
         BRIGHT_GREEN,
         BRIGHT_YELLOW,
         BRIGHT_BLUE,
+        BRIGHT_PURPLE,
         BRIGHT_AQUA,
         BRIGHT_ORANGE,
         NEUTRAL_RED,
@@ -114,7 +122,8 @@ pub struct Palette {
     pub title_bg: Hsla,
     pub title_fg: Hsla,
     /// What is chosen: the active pane's bar, the active chat's row, a
-    /// button that is on. Gruvbox's faded blue as a gel, in either theme.
+    /// button that is on. The icon's burgundy as a gel, lighter in the dark
+    /// theme.
     pub sel_bg: Hsla,
     pub sel_fg: Hsla,
     /// The region the panes and cards sit on.
@@ -149,7 +158,7 @@ impl Palette {
             frame: c(0x1d2021),    // bg0_h
             title_bg: c(0x32302f), // bg0_s; fg0 on it is 11.6:1
             title_fg: c(0xfbf1c7),
-            sel_bg: c(SEL_BG),
+            sel_bg: c(BURGUNDY_LIT),
             sel_fg: c(SEL_FG),
             // A step lighter than the panes and their terminals' bg0_h, so
             // each pane reads as a dark card on it.
@@ -177,7 +186,7 @@ impl Palette {
             frame: c(0x7c6f64),
             title_bg: c(0xf2e5bc), // bg0_s
             title_fg: c(0x1d2021),
-            sel_bg: c(SEL_BG),
+            sel_bg: c(BURGUNDY),
             sel_fg: c(SEL_FG),
             // A step darker than the panes and the terminals on it, a step
             // off the ground (bg0_h) the window itself is.
@@ -207,6 +216,12 @@ impl Palette {
     /// The line under a link, and a link in a document.
     pub(crate) fn accent(&self) -> Hsla {
         c(if self.dark { gb::BRIGHT_BLUE } else { gb::FADED_BLUE })
+    }
+
+    /// Text marked in a document or a field. Blue in both themes: over the
+    /// well, burgundy would be the tint of a line marked in the error's red.
+    pub(crate) fn marked_text(&self) -> Hsla {
+        c(gb::FADED_BLUE).opacity(0.35)
     }
 
     pub(crate) fn markdown_heading(&self) -> Hsla {
@@ -248,7 +263,7 @@ pub fn apply_to_components(p: &Palette, cx: &mut App) {
         t.cursor_blink = CursorBlink::steady();
         let editor = &mut std::sync::Arc::make_mut(&mut t.highlight_theme).style;
         editor.editor_gutter_background = Some(crate::kit::mix(p.well, p.text, 0.045));
-        editor.editor_active_line = Some(crate::kit::mix(p.well, p.sel_bg, 0.12));
+        editor.editor_active_line = Some(crate::kit::mix(p.well, c(gb::FADED_BLUE), 0.12));
         // A heading in the source reads as one, not in the registered
         // theme's blue, which the well does not carry.
         editor.syntax.title = serde_json::from_value(serde_json::json!({ "color": color(p.markdown_heading()), "font_weight": 700 })).ok();
@@ -265,7 +280,7 @@ pub fn apply_to_components(p: &Palette, cx: &mut App) {
         k.input = p.frame;
         k.ring = p.frame;
         k.caret = p.text;
-        k.selection = sel_bg.opacity(0.35);
+        k.selection = p.marked_text();
         k.accent = sel_bg;
         k.accent_foreground = sel_fg;
         k.muted = p.surface;
@@ -334,7 +349,8 @@ pub fn set_component_text(size: Pixels, cx: &mut App) {
 }
 
 /// Every color of Gruvbox's palette (morhetz/gruvbox). The window paints
-/// with these alone, but for opacity and gradients derived from them.
+/// with these and the icon's burgundy alone, but for opacity and gradients
+/// derived from them.
 #[cfg(test)]
 pub(crate) const GRUVBOX: [u32; 36] = [
     // Dark bg0_h, bg0, bg0_s, bg1-bg4, gray, fg4-fg1; light's bg0-bg4 and
@@ -348,7 +364,6 @@ pub(crate) const GRUVBOX: [u32; 36] = [
 ];
 
 /// WCAG's contrast ratio of two colors.
-#[cfg(test)]
 pub(crate) fn contrast(a: Hsla, b: Hsla) -> f32 {
     let lum = |c: Hsla| {
         let c = c.to_rgb();
@@ -377,6 +392,52 @@ mod tests {
             assert!(contrast(p.sel_fg, p.sel_bg) >= 4.5, "{p:?}");
             for fill in [p.ok, p.attention, p.info, p.error] {
                 assert!(contrast(p.on_status, fill) >= 4.5, "{fill:?} in {p:?}");
+            }
+        }
+    }
+
+    /// CIE L*a*b*, in which a distance is about how far apart two colors look.
+    fn lab(c: Hsla) -> [f32; 3] {
+        let c = c.to_rgb();
+        let [r, g, b] = [c.r, c.g, c.b].map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
+        let f = |t: f32| if t > 0.008856 { t.cbrt() } else { 7.787 * t + 16. / 116. };
+        let x = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047);
+        let y = f(0.2126 * r + 0.7152 * g + 0.0722 * b);
+        let z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883);
+        [116. * y - 16., 500. * (x - y), 200. * (y - z)]
+    }
+
+    fn apart(a: Hsla, b: Hsla) -> f32 {
+        lab(a).into_iter().zip(lab(b)).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt()
+    }
+
+    /// What is chosen or main is not taken for what failed or destroys: the
+    /// burgundy gel differs from the red one in its body, its dark top and its
+    /// light bottom (a just noticeable difference is about 2.3), and text
+    /// marked in a document is no tint of a line marked in red.
+    #[test]
+    fn burgundy_is_told_from_the_error_red() {
+        use crate::kit::Gel;
+        use crate::kit::paint::mix;
+
+        for p in [Palette::dark(), Palette::light()] {
+            let (main, red) = (Gel::primary(&p), Gel::danger(&p));
+            for (part, a, b) in [("top", main.c1, red.c1), ("body", main.c2, red.c2), ("bottom", main.c3, red.c3)] {
+                assert!(apart(a, b) >= 40., "{part}, dark={}: {:.0}", p.dark, apart(a, b));
+            }
+            let over = |fill: Hsla| mix(p.well, fill.opacity(1.), fill.a);
+            let (marked, trouble) = (over(p.marked_text()), over(p.error.opacity(0.16)));
+            assert!(apart(marked, trouble) >= 25., "marked text, dark={}: {:.0}", p.dark, apart(marked, trouble));
+        }
+    }
+
+    /// The burgundy steps off the grounds it is put on as a bar or a button.
+    #[test]
+    fn what_is_chosen_steps_off_its_ground() {
+        for p in [Palette::dark(), Palette::light()] {
+            for ground in [p.board, p.well, p.ground] {
+                let ratio = contrast(p.sel_bg, ground);
+                assert!(ratio >= 2.1, "on {ground:?}, dark={}: {ratio:.2}:1", p.dark);
             }
         }
     }
@@ -463,9 +524,13 @@ mod tests {
     }
 
     /// Every color of either palette, and every entry of both terminal
-    /// tables, is exactly one of Gruvbox's.
+    /// tables, is exactly one of Gruvbox's, but for one: what is chosen or
+    /// main is in the burgundy of the app's own icon, lighter in the dark
+    /// theme (ADR-0036).
     #[test]
-    fn every_color_is_gruvbox() {
+    fn every_color_is_gruvbox_but_the_icons_burgundy() {
+        let icon = include_str!("../../../../docs/brand/tonarius-icon.svg");
+        assert!(icon.contains(&format!("#{BURGUNDY:06x}")), "the light theme's burgundy is the icon's");
         let off = |what: &str, v: u32| assert!(GRUVBOX.contains(&v), "{what} {v:#08x} is not in Gruvbox's palette");
         for p in [Palette::dark(), Palette::light()] {
             let name = if p.dark { "dark" } else { "light" };
@@ -501,7 +566,6 @@ mod tests {
                 ("frame", frame),
                 ("title_bg", title_bg),
                 ("title_fg", title_fg),
-                ("sel_bg", sel_bg),
                 ("sel_fg", sel_fg),
                 ("board", board),
                 ("ground", ground),
@@ -515,6 +579,7 @@ mod tests {
             ] {
                 off(&format!("{name} {field}"), hex(color));
             }
+            assert_eq!(hex(sel_bg), if p.dark { BURGUNDY_LIT } else { BURGUNDY }, "{name} sel_bg");
         }
         for (name, t) in [("dark", &crate::term::colors::DARK), ("light", &crate::term::colors::LIGHT)] {
             for (i, v) in t.ansi.iter().enumerate() {

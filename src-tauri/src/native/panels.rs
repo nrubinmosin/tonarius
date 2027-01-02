@@ -155,8 +155,7 @@ pub(crate) struct WindowPrefs {
 pub(crate) struct NewChatStart {
     /// In a worktree of its own (offered only in a folder in git).
     pub worktree: bool,
-    /// With Tonarius's tools: off unless asked, a session with them pays for
-    /// them in context.
+    /// With Tonarius's tools, which the session pays for in context.
     pub tools: bool,
 }
 
@@ -511,11 +510,11 @@ mod tests {
     #[test]
     fn the_preferences_read_as_the_window_writes_them_and_default_as_the_page() {
         let p: WindowPrefs = serde_json::from_value(json!({ "sound": false, "newChat": { "tools": true } })).unwrap();
-        assert_eq!(p, WindowPrefs { sound: false, new_chat: NewChatStart { worktree: true, tools: true }, ..WindowPrefs::default() });
+        assert_eq!(p, WindowPrefs { sound: false, new_chat: NewChatStart { worktree: false, tools: true }, ..WindowPrefs::default() });
         assert_eq!(serde_json::from_value::<WindowPrefs>(json!({})).unwrap(), WindowPrefs::default());
-        assert!(WindowPrefs::default().sound && !WindowPrefs::default().new_chat.tools);
+        assert!(WindowPrefs::default().sound && WindowPrefs::default().new_chat.tools && !WindowPrefs::default().new_chat.worktree);
         let back: tonarius_window::panels::Prefs = serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();
-        assert_eq!((back.sound, back.new_chat.worktree, back.new_chat.tools), (false, true, true));
+        assert_eq!((back.sound, back.new_chat.worktree, back.new_chat.tools), (false, false, true));
         assert!(set_window_prefs(json!({ "prefs": { "sound": "loud" } })).unwrap_err().starts_with("bad arguments"));
     }
 
@@ -529,6 +528,8 @@ mod tests {
             Value::Object(kept(mine)),
             json!({ "version": 2, "theme": "light", "sound": true, "newChat": { "worktree": true, "tools": false } })
         );
+        let prefs = serde_json::from_value::<WindowPrefs>(Value::Object(kept(mine))).unwrap();
+        assert_eq!(prefs.new_chat, NewChatStart { worktree: true, tools: false });
         let bad = br#"{ "version": 2, "theme": "sepia", "sound": "loud", "newChat": { "worktree": false, "tools": 1 } }"#;
         assert_eq!(Value::Object(kept(bad)), json!({ "version": 2, "newChat": { "worktree": false } }));
         assert!(kept(b"[1]").is_empty() && kept(b"{not json").is_empty());

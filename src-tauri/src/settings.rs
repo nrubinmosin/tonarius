@@ -59,6 +59,11 @@ pub struct Settings {
     /// What a chat's report ends on when it asks something of its person
     /// (agents/question.rs).
     pub waiting_texts: WaitingTexts,
+    /// Who says when a new CLI version is installed (cli/consent.rs).
+    pub cli_updates: CliUpdates,
+    /// When Tonarius looks for a newer one of itself, and for a newer
+    /// environment image (native/desktop.rs `no_look_unasked`).
+    pub app_updates: AppUpdates,
     /// The user's skills and instructions, and where they are laid out
     /// (library/).
     pub library: LibrarySettings,
@@ -75,6 +80,27 @@ pub enum CopyOnSelect {
     On,
     /// As the account has it: nothing written.
     Account,
+}
+
+/// Settings → Updates: whether a new CLI version waits for the person's yes, or
+/// is installed as soon as it is out.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum CliUpdates {
+    #[default]
+    Ask,
+    Automatic,
+}
+
+/// Settings → Updates: whether the window asks for a newer Tonarius, and a
+/// newer environment image, by itself. By hand it can be asked either way, and
+/// none is installed without a click.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AppUpdates {
+    #[default]
+    AtStart,
+    Never,
 }
 
 /// Which accounts something goes into: `all`, a provider's every account
@@ -432,6 +458,8 @@ impl Default for Settings {
             trust_codex_hooks: starts::TRUST_CODEX_HOOKS,
             copy_on_select: CopyOnSelect::default(),
             waiting_texts: WaitingTexts::default(),
+            cli_updates: CliUpdates::default(),
+            app_updates: AppUpdates::default(),
             library: LibrarySettings::default(),
         }
     }
@@ -467,6 +495,58 @@ pub fn set_waiting_texts(value: WaitingTexts) -> Result<WaitingTexts, String> {
     Ok(value)
 }
 
+/// Settings → Updates, as settings.json has it. In an environment the CLIs'
+/// is This PC's (`CliStatus::updates`), and this file says nothing.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct UpdateSettings {
+    pub cli: CliUpdates,
+    pub app: AppUpdates,
+}
+
+pub fn update_settings() -> Result<UpdateSettings, String> {
+    if crate::core_volume::root().is_some() {
+        return Err("The update settings belong to This PC.".into());
+    }
+    let s = get_checked()?;
+    Ok(UpdateSettings { cli: s.cli_updates, app: s.app_updates })
+}
+
+/// Settings → Updates: when Tonarius looks for a newer one of itself.
+pub fn set_app_updates(value: AppUpdates) -> Result<AppUpdates, String> {
+    if crate::core_volume::root().is_some() {
+        return Err("An environment does not update Tonarius; This PC's setting does.".into());
+    }
+    update(|s| s.app_updates = value)?;
+    Ok(value)
+}
+
+/// That setting for the window's process, which reads it straight from the
+/// file as it starts, whether or not a core answers: nothing of it is kept and
+/// no marker left or taken away, which are the core's. No file is a first
+/// run; one that does not read, or went unread, is an error, and then nobody
+/// is asked for a version.
+pub(crate) fn app_updates_from_file() -> Result<AppUpdates, String> {
+    let path = file();
+    match read(&path)? {
+        Some(s) => Ok(s.app_updates),
+        None if unread::marked() => Err(unread::gone(&path)),
+        None => Ok(AppUpdates::default()),
+    }
+}
+
+/// Who says when a CLI version is installed, as the file has it at this moment:
+/// Ask where it does not read, though it was Automatic when it last did. What is
+/// kept in memory for the rest of Tonarius (`get`) is no word for a download.
+pub(crate) fn cli_updates_from_file() -> CliUpdates {
+    let path = file();
+    // A file being replaced can be refused for a moment on Windows.
+    let kept = read(&path).or_else(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        read(&path)
+    });
+    kept.ok().flatten().map(|s| s.cli_updates).unwrap_or_default()
+}
+
 fn file() -> PathBuf {
     #[cfg(test)]
     if let Some(data) = crate::library::test_data_dir() {
@@ -497,6 +577,18 @@ fn read(path: &std::path::Path) -> Result<Option<Settings>, String> {
             }
         }
         Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// The settings in the data folder `data`, for a process that is to leave
+/// nothing there (uninstall.rs): `look` without its mark. With no file, the
+/// defaults, unless one that did not read has gone.
+pub(crate) fn on_disk(data: &std::path::Path) -> Result<Settings, String> {
+    let path = data.join("settings.json");
+    match read(&path)? {
+        Some(settings) => Ok(settings),
+        None if absent(&data.join(unread::MARKER)) => Ok(Settings::default()),
+        None => Err(unread::gone(&path)),
     }
 }
 

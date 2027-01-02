@@ -22,7 +22,7 @@ use super::usage::{self, Cadence, Round, Usage};
 use super::{cmd, power};
 use crate::desktop::{self, CORE_CHANGED, CoreId, UpdateCheck, UpdateProgress};
 use crate::dialogs::rows::HelperCounts;
-use crate::dto::LinkState;
+use crate::dto::{CliOffer, LinkState};
 use crate::host::{Attachment, Host};
 use crate::models::{CoreLink, NewEpoch};
 use crate::state::Status;
@@ -175,10 +175,12 @@ fn shown(rows: &[Orphan]) -> Shown {
 }
 
 /// What a CLI's chip shows of its status (bar.rs): its phase, a download's
-/// percent, and whether it is the first download.
-fn cli_shown(s: &CliStatus) -> (String, Option<u64>, bool) {
+/// percent, and whether a chat can start on what is there; and what a pane that
+/// waits for the CLI says more (term/ `cli_wait`): whether an install is on
+/// its way, and what is on offer.
+fn cli_shown(s: &CliStatus) -> (String, Option<u64>, bool, bool, Option<CliOffer>) {
     let percent = if s.phase == "downloading" { updates::percent(s.got, s.total) } else { None };
-    (s.phase.clone(), percent, s.version.is_none())
+    (s.phase.clone(), percent, s.runs(), s.target.is_some(), s.offer.clone())
 }
 
 /// The system's clock in epoch milliseconds.
@@ -1031,7 +1033,25 @@ impl Vitals {
         }
     }
 
-    /// A failed update pass's chip: check again and install what is newer.
+    /// The person's yes to `version`, from a pane that waits for its CLI. One
+    /// that is refused is told as an install that failed is.
+    pub(crate) fn install_cli(&mut self, provider: Provider, version: String, cx: &mut Context<Self>) {
+        let Some(scope) = self.ready_scope.clone() else { return };
+        let answer = scope.call(cmd::CLI_INSTALL, json!({ "provider": provider_key(provider), "version": version }));
+        cx.spawn(async move |this, cx| {
+            let Err(e) = answer.await else { return };
+            log::warn!("cli_install: {e}");
+            let _ = this.update(cx, |this, cx| {
+                let known = this.clis.iter().find(|c| c.provider == Some(provider)).filter(|_| scope.ensure_current().is_ok());
+                if let Some(status) = known.cloned() {
+                    this.take_cli(CliStatus { phase: "error".into(), error: Some(e), ..status }, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A pane whose CLI could not be had: look again.
     pub fn retry_cli(&mut self, provider: Provider, cx: &mut Context<Self>) {
         let Some(scope) = &self.ready_scope else { return };
         let answer = scope.call(cmd::CLI_UPDATE_NOW, json!({ "provider": provider_key(provider) }));
@@ -1266,7 +1286,8 @@ impl Vitals {
     // ----------------------------------------------------------------- update
 
     /// Looks for a release. One asked for (`manual`) reports its failure on
-    /// the chip; the one at startup is quiet about being offline.
+    /// the chip; the one at startup is quiet about being offline, and the
+    /// host asks nobody then where the setting says Never.
     pub fn check(&mut self, manual: bool, cx: &mut Context<Self>) {
         // A second check on top of a download, or one with an install
         // pending a choice, would change the offer under it.
@@ -1274,7 +1295,7 @@ impl Vitals {
             return;
         }
         self.checking = true;
-        let answer = self.host.call(desktop::cmd::UPDATE_CHECK, json!({}));
+        let answer = self.host.call(desktop::cmd::UPDATE_CHECK, json!({ "manual": manual }));
         cx.spawn(async move |this, cx| {
             // The failure's one record: the host leaves it to this side, which
             // hears of every kind.
@@ -1291,6 +1312,8 @@ impl Vitals {
                 this.current_at = None;
                 match found {
                     Ok(UpdateCheck { offer: Some(offer), .. }) => this.update = Update::Available(offer),
+                    // Nobody was asked: the setting says Never.
+                    Ok(UpdateCheck { skipped: true, .. }) => this.update = Update::Idle,
                     Ok(_) => {
                         this.update = Update::Idle;
                         this.current_at = Some(this.clock_ms());

@@ -1,6 +1,7 @@
 # ADR-0030: A smaller Tonarius in a native GPUI window
 
-- **Status:** Accepted; its look amended by [ADR-0036](0036-gruvbox-aqua-look.md);
+- **Status:** Accepted; when a CLI version is installed amended by
+  [ADR-0054](0054-a-cli-is-installed-on-the-persons-yes.md); its look amended by [ADR-0036](0036-gruvbox-aqua-look.md);
   its account config editor decision superseded by
   [ADR-0038](0038-edit-cli-account-settings-in-tonarius.md); and what its
   2026-11-20 amendment says of a helper's mode and of answering its prompts

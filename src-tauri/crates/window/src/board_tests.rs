@@ -16,6 +16,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(debug_assertions)]
+mod peek;
+
 struct W<'a> {
     host: Arc<FakeHost>,
     mailbox: Mailbox,
@@ -90,7 +93,7 @@ fn terminal_tab_reaches_the_pty_with_the_component_root(cx: &mut TestAppContext)
         w.keys(key);
         assert_eq!(w.typed("c-notes")[before..].concat(), bytes);
         assert_eq!(w.focused_terminal().as_deref(), Some("c-notes"));
-        w.keys("shift-escape");
+        w.keys("escape");
     }
 
     let (guest, host) = attach_catalog(&mut w, &demo::chats_state(2, true), up());
@@ -134,7 +137,8 @@ fn tab_moves_focus_outside_the_terminal_with_the_component_root(cx: &mut TestApp
     assert!(w.cx.update(|window, cx| board.read(cx).peek_focus.contains_focused(window, cx)));
     check(&mut w, "peek controls");
     assert!(w.typed("c-notes").is_empty());
-    w.keys("shift-escape");
+    w.keys("escape");
+    w.esc_rests();
     w.focus("c-parser");
     w.keys("f6 tab");
     check(&mut w, "chat list");
@@ -1370,6 +1374,12 @@ fn down(revision: u64) -> Value {
 }
 
 impl W<'_> {
+    /// No Esc for so long that the next is the CLI's again (root.rs).
+    fn esc_rests(&mut self) {
+        self.cx.executor().advance_clock(Duration::from_millis(500));
+        self.cx.run_until_parked();
+    }
+
     fn keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
         self.cx.run_until_parked();
@@ -2436,9 +2446,9 @@ fn an_exit_of_an_older_spawn_rests_nothing(cx: &mut TestAppContext) {
 fn a_chat_reopened_after_its_exit_has_the_keyboard(cx: &mut TestAppContext) {
     let mut w = chats(cx, 1);
     w.event(event::PTY_EXIT, json!({ "id": "c-parser", "code": 0, "generation": 1 }));
-    w.ws(|w, cx| w.show_chat("c-codex", cx));
+    w.ws(|w, cx| w.show_here("c-codex", cx));
     let old = w.terminal_of("c-parser");
-    w.ws(|w, cx| w.show_chat("c-parser", cx));
+    w.ws(|w, cx| w.show_here("c-parser", cx));
     assert_eq!(w.seats(), [s("c-parser")]);
     assert_ne!(w.terminal_of("c-parser"), old);
     assert_eq!(w.focused_terminal().as_deref(), Some("c-parser"));
@@ -2625,33 +2635,6 @@ fn a_question_is_cleared_from_the_menus(cx: &mut TestAppContext) {
     assert!(w.models.workspace.read_with(w.cx, |ws, _| ws.live("c-parser").question.is_none()));
 }
 
-/// Esc in a peek: the frame has the keyboard as it opens, and Esc closes
-/// it at once, for a chat or a pane; once its terminal has the keyboard
-/// (a key typed, a click), Esc is the CLI's and Shift+Esc closes.
-#[gpui::test]
-fn esc_closes_a_peek_until_its_terminal_has_the_keyboard(cx: &mut TestAppContext) {
-    let mut w = chats(cx, 2);
-    w.ws(|w, cx| w.show_chat("c-notes", cx));
-    assert!(w.peek_frame_focused());
-    w.keys("escape");
-    assert_eq!(w.state().peek, None, "one press");
-    // A pane held up: one press too.
-    w.ws(|w, cx| w.show_chat("c-codex", cx));
-    assert_eq!(w.state().peek, Some(Peek::Pane(1)));
-    w.keys("escape");
-    assert_eq!(w.state().peek, None);
-    // A key typed in the frame goes to the terminal, which takes the keyboard.
-    w.ws(|w, cx| w.show_chat("c-notes", cx));
-    w.keys("x");
-    assert_eq!(w.typed("c-notes"), ["x"]);
-    assert_eq!(w.focused_terminal().as_deref(), Some("c-notes"));
-    w.keys("escape");
-    assert!(w.state().peek.is_some(), "Esc is the CLI's now");
-    assert_eq!(w.typed("c-notes").last().map(String::as_str), Some("\u{1b}"));
-    w.keys("shift-escape");
-    assert_eq!(w.state().peek, None);
-}
-
 /// Ctrl+digit by the key pressed, whatever the layout names it: on French
 /// AZERTY the digit row's first key is `&`, and `1` with Shift.
 #[gpui::test]
@@ -2748,7 +2731,7 @@ fn put_swap_unseat_layouts_boards_and_clear(cx: &mut TestAppContext) {
     assert_eq!(w.seats(), [s("c-notes")], "auto-tile closed the gap");
     w.ws(|w, cx| w.set_layout(4, cx));
     assert_eq!(w.state().layout(), 4);
-    w.ws(|w, cx| w.next_board(cx));
+    w.ws(|w, cx| w.next_board(false, cx));
     assert_eq!(w.state().board, 1);
     w.ws(|w, cx| w.set_board(0, cx));
     w.ws(|w, cx| w.clear_board(cx));
@@ -2763,13 +2746,13 @@ fn a_chat_whose_session_ended_starts_anew_when_shown_again(cx: &mut TestAppConte
     assert!(w.mailbox.event(event::PTY_EXIT, json!({ "id": "c-parser", "code": 0, "generation": 1 })));
     w.cx.run_until_parked();
     assert_eq!(w.terminal_of("c-parser"), Some(first), "shown on: it says it exited");
-    w.ws(|w, cx| w.show_chat("c-codex", cx));
-    w.ws(|w, cx| w.show_chat("c-parser", cx));
+    w.ws(|w, cx| w.show_here("c-codex", cx));
+    w.ws(|w, cx| w.show_here("c-parser", cx));
     let again = w.terminal_of("c-parser").unwrap();
     assert_ne!(again, first);
     // A chat that did not end comes back to the terminal it had.
     let codex = w.terminal_of("c-codex").unwrap();
-    w.ws(|w, cx| w.show_chat("c-codex", cx));
+    w.ws(|w, cx| w.show_here("c-codex", cx));
     assert_eq!(w.terminal_of("c-codex"), Some(codex));
 }
 
@@ -2905,8 +2888,45 @@ fn ctrl_tab_goes_round_boards_with_chats_from_any_pane(cx: &mut TestAppContext) 
             seen.push(w.state().board + 1);
         }
         assert_eq!(seen, [2, 3, 5, 1], "from {pane}");
+        seen.clear();
+        for _ in 0..4 {
+            w.keys("ctrl-shift-tab");
+            seen.push(w.state().board + 1);
+        }
+        assert_eq!(seen, [5, 3, 2, 1], "back from {pane}");
+        assert!(w.typed(pane).is_empty(), "no Shift+Tab to the CLI: {:?}", w.typed(pane));
         assert!(w.focused_terminal().is_some(), "back on the first board, a terminal has the keyboard");
     }
+}
+
+/// With a panel up the board behind it changes, and the keyboard stays in the
+/// panel: what is typed next reaches no chat. So with a peek it opens.
+#[gpui::test]
+fn the_boards_keys_leave_the_keyboard_in_a_panel(cx: &mut TestAppContext) {
+    let mut w = chats(cx, 4);
+    w.focus("c-parser");
+    w.cx.update(|window, cx| crate::panels::open(crate::panels::Panel::Settings, window, cx));
+    w.cx.run_until_parked();
+    assert_eq!(w.focused_terminal(), None, "Settings has the keyboard");
+    for (key, boards) in [("ctrl-tab", [2, 3, 5, 1]), ("ctrl-shift-tab", [5, 3, 2, 1])] {
+        for board in boards {
+            w.keys(key);
+            assert_eq!(w.state().board + 1, board, "{key}");
+            assert_eq!(w.focused_terminal(), None, "{key}, board {board}: the panel keeps the keyboard");
+            w.keys("x");
+        }
+    }
+    w.keys("alt-2");
+    assert!(w.state().peek.is_some() && !w.peek_frame_focused(), "nor does a peek take it");
+    w.keys("x");
+    assert!(w.host.sends_of(cmd::WRITE_SESSION).is_empty(), "no chat was typed in");
+    w.keys("escape");
+    assert!(!w.cx.update(|_, cx| crate::panels::any_up(cx)), "Esc was the panel's");
+    assert_eq!(w.focused_terminal(), s("c-codex"), "and the peeked terminal has the keyboard after it");
+    w.keys("escape");
+    assert_eq!(w.state().peek, None, "the next is the peek's");
+    w.keys("escape");
+    assert!(w.host.sends_of(cmd::WRITE_SESSION).is_empty(), "and no chat hears one");
 }
 
 #[gpui::test]
@@ -2933,9 +2953,11 @@ fn ctrl_tab_stays_when_all_boards_are_empty(cx: &mut TestAppContext) {
     w.ws(|w, cx| w.set_board(3, cx));
     let before = w.state();
     let saves = w.saves().len();
-    w.keys("ctrl-tab");
-    assert_eq!(w.state(), before);
-    assert_eq!(w.saves().len(), saves);
+    for key in ["ctrl-tab", "ctrl-shift-tab"] {
+        w.keys(key);
+        assert_eq!(w.state(), before, "{key}");
+        assert_eq!(w.saves().len(), saves, "{key}");
+    }
 }
 
 /// Alt+digit holds the chat in that pane up over the board from wherever
@@ -3805,7 +3827,7 @@ mod clicks {
         w.ws(|w, cx| w.set_board(0, cx));
         let at = w.cx.debug_bounds("split-col").unwrap().center();
         drag(&mut w, Some(at), &[at + point(px(30.), px(0.))]);
-        w.ws(|w, cx| w.next_board(cx));
+        w.ws(|w, cx| w.next_board(false, cx));
         drag(&mut w, None, &[at + point(px(90.), px(0.))]);
         let_go(&mut w, at + point(px(90.), px(0.)));
         let s = w.state();
@@ -4012,8 +4034,8 @@ mod clicks {
     fn the_sidebar_keyboard_opens_renames_and_confirms_delete(cx: &mut TestAppContext) {
         let mut w = chats(cx, 2);
         sidebar_keys(&mut w, "f6 tab enter");
-        assert_eq!(w.state().peek, Some(Peek::Pane(0)));
-        sidebar_keys(&mut w, "escape f6 tab f2");
+        assert_eq!((w.state().peek, w.focused_terminal()), (None, s("c-parser")), "the pane's own chat");
+        sidebar_keys(&mut w, "f6 tab f2");
         assert!(w.cx.debug_bounds("rename-input").is_some());
         sidebar_keys(&mut w, "escape f6 tab delete");
         assert!(w.cx.debug_bounds("delete").is_some());
@@ -4357,7 +4379,7 @@ mod clicks {
         resize(&mut w, 1600.);
         let name = width(&mut w, "pane-1-name");
         let folder = width(&mut w, "pane-1-folder");
-        assert!(folder <= crate::scale::u(crate::board::header::FOLDER_MAX) + gpui::px(0.5), "a long folder is capped: {folder:?}");
+        assert!(folder > crate::scale::u(180.), "past its share where there is room: {folder:?}");
         resize(&mut w, 683.);
         let narrowed_name = width(&mut w, "pane-1-name");
         let narrowed_folder = width(&mut w, "pane-1-folder");
@@ -4366,6 +4388,318 @@ mod clicks {
         let name_end = w.cx.debug_bounds("pane-1-name").unwrap().right();
         let folder_start = w.cx.debug_bounds("pane-1-folder").unwrap().left();
         assert!(folder_start - name_end <= crate::scale::u(12.), "the title and metadata are grouped");
+    }
+
+    const LONG_TITLE: &str = "Recover from a missing bracket in a nested list";
+    const LONG_FOLDER: &str = "bracket-recovery-in-nested-lists";
+    const LONG_ACCOUNT: &str = "an-account-with-a-long-name";
+
+    /// A board of `layout` whose chat `id` has `title`, a worktree in
+    /// `folder` and a draft beside twelve messages held.
+    fn with_header<'a>(cx: &'a mut TestAppContext, layout: usize, id: &str, title: &str, folder: &str) -> W<'a> {
+        let mut state = demo::chats_state(layout, true);
+        let chat = state.find_mut(id).unwrap();
+        (chat.name, chat.account) = (title.into(), LONG_ACCOUNT.into());
+        let mut looks = demo::looks();
+        for look in looks.as_array_mut().unwrap().iter_mut().filter(|look| look["id"] == id) {
+            (look["meta"]["title"], look["meta"]["draft"], look["meta"]["held"]) = (title.into(), true.into(), 12.into());
+            look["meta"]["model"] = "claude-haiku-4-5-20251001".into();
+        }
+        let answer = json!({ "name": folder, "path": "/work/parser", "worktree": true });
+        // Only the sessions of an account the host lists are looked at.
+        let mut accounts = demo::accounts();
+        accounts.as_array_mut().unwrap().push(json!({ "provider": "claude", "name": LONG_ACCOUNT, "path": "/accounts/long" }));
+        let w = open_as(cx, demo::kept(&state), up(), looks, |host| {
+            host.answer(cmd::PANE_REPOSITORY, answer);
+            host.answer(cmd::LIST_ACCOUNTS, accounts);
+        });
+        // The draft and the context come with the first look at the sessions.
+        w.cx.executor().advance_clock(workspace::EVERY);
+        w.cx.run_until_parked();
+        w
+    }
+
+    fn resized(w: &mut W<'_>, span: f32) {
+        w.cx.simulate_resize(gpui::size(gpui::px(span), gpui::px(800.)));
+        w.cx.run_until_parked();
+    }
+
+    /// How wide `text` is in the bar's bold.
+    fn bold(w: &mut W<'_>, text: &str) -> gpui::Pixels {
+        w.cx.update(|window, _| {
+            let font = gpui::Font { weight: gpui::FontWeight::BOLD, ..gpui::font(crate::font::FAMILY) };
+            let run =
+                gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            window.text_system().layout_line(text, crate::scale::text(), &[run], None).width
+        })
+    }
+
+    /// What stands beside the words of a part of the bar: its ends, and in a
+    /// worktree's folder the icon, the mark and the gaps between them.
+    const FOLDER_BESIDE: f32 = 18. + 15. + 4.;
+    const DRAFT_BESIDE: f32 = 18.;
+
+    /// The parts of the bar of `key` (a pane or the peek) that are drawn, in
+    /// their order, none over the next and the last inside the bar.
+    fn parts_in_a_row(w: &mut W<'_>, key: &str) {
+        let frame = w.cx.debug_bounds(if key == "peek" { "peek" } else { "pane-1" }).expect("the frame is drawn");
+        let mut end = frame.left();
+        for part in ["draft", "name", "folder", "model", "effort", "account", "ctx", "menu", "unseat", "delete"] {
+            let selector: &'static str = format!("{key}-{part}").leak();
+            let Some(at) = w.cx.debug_bounds(selector) else { continue };
+            assert!(at.left() >= end - gpui::px(0.5), "{selector} at {at:?} lies over what ends at {end:?}");
+            end = at.right();
+        }
+        assert!(end <= frame.right(), "the bar ends at {end:?} in {frame:?}");
+    }
+
+    /// The title, the folder and the draft mark have no limit of their own: on
+    /// a wide pane all three are whole, a long title beside a long folder, and
+    /// no wider than their words; on a narrow one they shrink and stay on the bar.
+    #[gpui::test]
+    fn a_headers_title_folder_and_draft_are_whole_on_a_wide_pane(cx: &mut TestAppContext) {
+        let mut w = with_header(cx, 1, "c-parser", LONG_TITLE, LONG_FOLDER);
+        let u = crate::scale::u;
+        resized(&mut w, 1900.);
+        let (title, folder, draft) = (bold(&mut w, LONG_TITLE), bold(&mut w, LONG_FOLDER), bold(&mut w, "draft, 12"));
+        assert!(title > u(240.) && folder > u(180.), "both are longer than their shares: {title:?} {folder:?}");
+        for (part, words, beside) in
+            [("pane-1-name", title, 0.), ("pane-1-folder", folder, FOLDER_BESIDE), ("pane-1-draft", draft, DRAFT_BESIDE)]
+        {
+            let drawn = width(&mut w, part);
+            assert!(drawn >= words + u(beside), "{part} is cut: {drawn:?} for {words:?} of text");
+            assert!(drawn <= words + u(beside + 24.), "{part} has room it does not need: {drawn:?} for {words:?} of text");
+        }
+        parts_in_a_row(&mut w, "pane-1");
+        let wide = ["pane-1-name", "pane-1-folder"].map(|part| width(&mut w, part));
+        resized(&mut w, 800.);
+        let narrow = ["pane-1-name", "pane-1-folder"].map(|part| width(&mut w, part));
+        assert!(narrow[0] < wide[0] && narrow[1] < wide[1], "{wide:?} → {narrow:?}");
+        assert!(narrow[0] >= u(48.) && narrow[1] >= u(46.), "{narrow:?}");
+        parts_in_a_row(&mut w, "pane-1");
+    }
+
+    /// A short title takes the room of its words, and what it leaves goes to a
+    /// folder longer than its share.
+    #[gpui::test]
+    fn a_short_title_leaves_the_bar_its_room(cx: &mut TestAppContext) {
+        let mut w = with_header(cx, 1, "c-parser", "Fix", LONG_FOLDER);
+        resized(&mut w, 1900.);
+        let (words, folder) = (bold(&mut w, "Fix"), bold(&mut w, LONG_FOLDER));
+        let drawn = width(&mut w, "pane-1-name");
+        assert!(drawn >= words && drawn <= words + gpui::px(2.), "{drawn:?} for {words:?}");
+        assert!(width(&mut w, "pane-1-folder") >= folder + crate::scale::u(FOLDER_BESIDE));
+    }
+
+    /// A title in two scripts is measured as it is drawn, and the draft mark
+    /// stays whole as what is held gains a digit.
+    #[gpui::test]
+    fn a_header_measures_every_script_and_follows_its_count(cx: &mut TestAppContext) {
+        let title = "Parser: \u{62ec}\u{5f27}\u{306e}\u{5bfe}\u{5fdc}\u{3092}\u{76f4}\u{3059}, then the nested lists";
+        let mut w = with_header(cx, 1, "c-parser", title, "parser");
+        resized(&mut w, 1900.);
+        let words = bold(&mut w, title);
+        assert!(words > crate::scale::u(240.) && width(&mut w, "pane-1-name") >= words);
+        for held in [9, 10, 1234] {
+            let mut looks = w.host.answers_of(cmd::SESSIONS_META);
+            for look in looks.as_array_mut().unwrap().iter_mut().filter(|look| look["id"] == "c-parser") {
+                look["meta"]["held"] = held.into();
+            }
+            w.host.answer(cmd::SESSIONS_META, looks);
+            w.cx.executor().advance_clock(workspace::EVERY);
+            w.cx.run_until_parked();
+            let words = bold(&mut w, &format!("draft, {held}"));
+            let drawn = width(&mut w, "pane-1-draft");
+            assert!(drawn >= words + crate::scale::u(DRAFT_BESIDE), "{held} held: {drawn:?} for {words:?}");
+            assert!(width(&mut w, "pane-1-name") >= bold(&mut w, title));
+        }
+    }
+
+    /// A pane's menu, minimize and close, whole and in their order inside it,
+    /// whatever else its bar holds.
+    fn buttons_in_reach(w: &mut W<'_>, pane: usize) {
+        let frame = w.cx.debug_bounds(format!("pane-{pane}").leak()).expect("the pane is drawn");
+        let mut end = frame.left();
+        for button in ["menu", "unseat", "delete"] {
+            let selector: &'static str = format!("pane-{pane}-{button}").leak();
+            let at = w.cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector} at {frame:?}"));
+            assert!(at.left() >= end - gpui::px(0.5), "{selector} at {at:?} lies over what ends at {end:?}");
+            assert!(at.size.width >= crate::scale::u(18.) - gpui::px(0.5), "{selector} is cut: {at:?}");
+            end = at.right();
+        }
+        assert!(end <= frame.right() - crate::scale::u(4.) + gpui::px(0.5), "close ends at {end:?} in {frame:?}");
+    }
+
+    /// What is held gains digits beside a title in two scripts, on a header
+    /// with all there can be: its buttons stay where they are, inside it.
+    #[gpui::test]
+    fn a_growing_count_pushes_nothing_off_a_full_header(cx: &mut TestAppContext) {
+        let title = "\u{62ec}\u{5f27}\u{306e}\u{5bfe}\u{5fdc} in nested lists";
+        let mut state = demo::chats_state(2, false);
+        state.find_mut("c-parser").unwrap().name = title.into();
+        let looks = |held: u64| {
+            let mut looks = demo::looks();
+            let meta = &mut looks[0]["meta"];
+            (meta["status"], meta["title"], meta["held"]) = ("background".into(), title.into(), held.into());
+            meta["question"] = json!({ "count": 1, "waits": false, "goesOn": true, "key": "k", "tell": "k" });
+            looks
+        };
+        let mut w = open_as(cx, demo::kept(&state), up(), looks(9), |host| {
+            host.answer(cmd::PANE_REPOSITORY, json!({ "name": "parser", "path": "/work/parser", "worktree": true }));
+            host.answer(crate::dialogs::cmd::BACKGROUND_HELPERS, crate::dialogs::demo::badge_helpers("c-parser"));
+        });
+        resized(&mut w, 1000.);
+        for bar in [340., 421.] {
+            let short = crate::scale::u(bar + 8.) - width(&mut w, "pane-1");
+            let window = w.cx.update(|window, _| window.viewport_size().width);
+            resized(&mut w, f32::from(window + short * 2.));
+            let mut close = None;
+            for held in [9, 10, 1234] {
+                w.host.answer(cmd::SESSIONS_META, looks(held));
+                w.cx.executor().advance_clock(workspace::EVERY);
+                w.cx.run_until_parked();
+                parts_in_a_row(&mut w, "pane-1");
+                let at = w.cx.debug_bounds("pane-1-delete").expect("close is drawn");
+                assert_eq!(*close.get_or_insert(at), at, "{held} held on a bar of {bar}");
+            }
+        }
+    }
+
+    /// A bar made wider a unit at a time never loses a part it had, though its
+    /// labels get longer on the way.
+    #[gpui::test]
+    fn no_part_leaves_a_header_that_gets_wider(cx: &mut TestAppContext) {
+        let scene = demo::scenes().into_iter().find(|s| s.name == "pane-header-full").expect("the scene");
+        let mut w = open_as(cx, scene.kept, up(), demo::looks(), |host| {
+            for (cmd, answer) in &scene.answers {
+                host.answer(cmd, answer.clone());
+            }
+        });
+        w.cx.executor().advance_clock(workspace::EVERY);
+        w.ws(|w, cx| w.set_split(0, 2, crate::state::Split::Col, 0.5, cx));
+        resized(&mut w, 1000.);
+        let beside = gpui::px(1000.) - width(&mut w, "pane-1") * 2.;
+        const PARTS: [&str; 10] = [
+            "pane-1-question",
+            "pane-1-helpers-waiting",
+            "pane-1-helpers",
+            "pane-1-folder",
+            "pane-1-account",
+            "pane-1-draft",
+            "pane-1-word",
+            "pane-1-model",
+            "pane-1-effort",
+            "pane-1-ctx",
+        ];
+        let mut had: Vec<&str> = Vec::new();
+        for bar in 160..=900 {
+            resized(&mut w, f32::from(beside + crate::scale::u(bar as f32 + 8.) * 2.));
+            let has: Vec<_> = PARTS.into_iter().filter(|part| w.cx.debug_bounds(part).is_some()).collect();
+            let gone: Vec<_> = had.iter().filter(|part| !has.contains(part)).collect();
+            assert!(gone.is_empty(), "{gone:?} left at {bar}");
+            buttons_in_reach(&mut w, 1);
+            had = has;
+        }
+        assert_eq!(had, PARTS, "all of it at the end");
+    }
+
+    /// The question dot of the collapsed sidebar has the bar's line round it on
+    /// the selected chat, and none on another.
+    #[gpui::test]
+    fn the_collapsed_sidebars_question_dot_has_an_edge_where_selected(cx: &mut TestAppContext) {
+        let scene = demo::scenes().into_iter().find(|s| s.name == "chats-questions-strip").expect("the scene");
+        let w = open_as(cx, scene.kept, up(), demo::looks(), |host| {
+            for (cmd, answer) in &scene.answers {
+                host.answer(cmd, answer.clone());
+            }
+        });
+        w.cx.executor().advance_clock(workspace::EVERY);
+        w.cx.run_until_parked();
+        // The last edge drawn: the status dot's, unless the question's has one.
+        let edge = w.cx.debug_bounds("dot-edge").expect("the selected chat's dots");
+        assert_eq!(edge, w.cx.debug_bounds("strip-question-c-parser").expect("its question"));
+        assert!(!w.cx.debug_bounds("strip-question-c-notes").expect("another's").contains(&edge.center()));
+    }
+
+    /// A chat in the background with a question, a draft, helpers at work and
+    /// waiting, a worktree and an account: its pane's buttons keep their room
+    /// at every width down to the narrowest the window allows, and its least
+    /// important parts leave the bar for the menu.
+    #[gpui::test]
+    fn a_full_header_keeps_its_buttons_in_reach(cx: &mut TestAppContext) {
+        let scene = demo::scenes().into_iter().find(|s| s.name == "pane-header-full").expect("the scene");
+        let mut w = open_as(cx, scene.kept, up(), demo::looks(), |host| {
+            for (cmd, answer) in &scene.answers {
+                host.answer(cmd, answer.clone());
+            }
+        });
+        w.cx.executor().advance_clock(workspace::EVERY);
+        w.cx.run_until_parked();
+        // Both panes as wide as each other: a pane 348 wide has a bar of 340.
+        w.ws(|w, cx| w.set_split(0, 2, crate::state::Split::Col, 0.5, cx));
+        resized(&mut w, 1000.);
+        for bar in [700., 520., 421., 420., 400., 380., 360., 340., 339., 320., 300., 280., 260., 220., 200., 180., 160.] {
+            let short = crate::scale::u(bar + 8.) - width(&mut w, "pane-1");
+            let window = w.cx.update(|window, _| window.viewport_size().width);
+            resized(&mut w, f32::from(window + short * 2.));
+            assert!((width(&mut w, "pane-1") - crate::scale::u(bar + 8.)).abs() < gpui::px(1.5), "a bar of {bar}");
+            buttons_in_reach(&mut w, 1);
+            parts_in_a_row(&mut w, "pane-1");
+            for part in ["pane-1-question", "pane-1-helpers-waiting", "pane-1-helpers", "pane-1-folder", "pane-1-account"] {
+                assert!(bar < 340. || w.cx.debug_bounds(part).is_some(), "no {part} on a bar of {bar}");
+            }
+        }
+        // The narrowest: the divider as far to the left as it goes.
+        resized(&mut w, 683.);
+        w.ws(|w, cx| w.set_split(0, 2, crate::state::Split::Col, crate::state::SPLIT_MIN, cx));
+        w.cx.run_until_parked();
+        let narrow = width(&mut w, "pane-1");
+        assert!(narrow > crate::scale::u(159.) && narrow < crate::scale::u(162.), "{narrow:?}");
+        buttons_in_reach(&mut w, 1);
+        buttons_in_reach(&mut w, 2);
+        assert!(w.cx.debug_bounds("pane-1-draft").is_none());
+        click(&mut w, "pane-1-menu");
+        for line in ["menu-draft", "menu-folder", "menu-account"] {
+            assert!(w.cx.debug_bounds(line).is_some(), "no {line}");
+        }
+    }
+
+    /// With every part longer than the bar has room for, each keeps its share
+    /// of a wide bar, and no part is pushed off one of any width.
+    #[gpui::test]
+    fn a_header_whose_every_part_is_long_stays_on_its_bar(cx: &mut TestAppContext) {
+        let mut w = with_header(cx, 2, "c-parser", &format!("{LONG_TITLE} ").repeat(4), &LONG_FOLDER.repeat(4));
+        let u = crate::scale::u;
+        resized(&mut w, 3000.);
+        for part in ["draft", "name", "folder", "model", "effort", "account", "ctx"] {
+            assert!(w.cx.debug_bounds(format!("pane-1-{part}").leak()).is_some(), "no {part}");
+        }
+        // Past the shares they are given first, 240 and 180.
+        let (name, folder) = (width(&mut w, "pane-1-name"), width(&mut w, "pane-1-folder"));
+        assert!(name >= u(280.) && folder >= u(220.), "{name:?} {folder:?}");
+        for span in [2400., 1900., 1500., 1280., 1000.] {
+            resized(&mut w, span);
+            parts_in_a_row(&mut w, "pane-1");
+        }
+    }
+
+    /// The peek's header is a pane's: whole where there is room, and on its
+    /// bar where there is not.
+    #[gpui::test]
+    fn a_peeks_header_uses_its_room_too(cx: &mut TestAppContext) {
+        let mut w = with_header(cx, 2, "c-notes", LONG_TITLE, LONG_FOLDER);
+        resized(&mut w, 1900.);
+        click(&mut w, "row-c-notes");
+        for (part, text, beside) in
+            [("peek-name", LONG_TITLE, 0.), ("peek-folder", LONG_FOLDER, FOLDER_BESIDE), ("peek-draft", "draft, 12", DRAFT_BESIDE)]
+        {
+            let (words, drawn) = (bold(&mut w, text), width(&mut w, part));
+            assert!(drawn >= words + crate::scale::u(beside), "{part} is cut: {drawn:?} for {words:?} of text");
+        }
+        parts_in_a_row(&mut w, "peek");
+        resized(&mut w, 800.);
+        assert!(width(&mut w, "peek-name") < bold(&mut w, LONG_TITLE));
+        parts_in_a_row(&mut w, "peek");
     }
 
     #[gpui::test]
@@ -4445,8 +4779,7 @@ mod clicks {
         assert_eq!(*w.host.desktop.written.lock().unwrap(), ["c-parser", "0d6f1c2e-0000-4000-8000-000000000001"]);
         w.cx.simulate_resize(gpui::size(gpui::px(683.), gpui::px(600.)));
         w.cx.run_until_parked();
-        click(&mut w, "pane-1-menu");
-        click(&mut w, "menu-unseat");
+        click(&mut w, "pane-1-unseat");
         assert_eq!(w.seats(), [None, None]);
     }
 
@@ -4544,11 +4877,10 @@ mod clicks {
             ("pane-2-model", "pane-2-unseat", "pane-2-copy-id", "pane-2-menu", false),
         ] {
             assert_eq!(w.cx.debug_bounds(model).is_some(), full);
-            assert_eq!(w.cx.debug_bounds(minimize).is_some(), full);
+            assert!(w.cx.debug_bounds(minimize).is_some(), "a button, not a line of the menu");
             assert!(w.cx.debug_bounds(title_id).is_none());
             click(&mut w, menu);
             assert_eq!(w.cx.debug_bounds("menu-model").is_some(), !full);
-            assert_eq!(w.cx.debug_bounds("menu-unseat").is_some(), !full);
             assert!(w.cx.debug_bounds("menu-copy-tonarius-id").is_some());
             assert!(w.cx.debug_bounds("menu-copy-session-id").is_some());
             assert!(w.cx.debug_bounds("menu-rename").is_some());
@@ -4618,6 +4950,8 @@ mod clicks {
         assert!(w.cx.debug_bounds("menu-folder").is_none());
         activate(&mut w, "enter");
         assert!(w.cx.debug_bounds("menu-folder").is_some(), "focus returned to the opener");
+        // Minimize is no line of the menu: the next button beside it.
+        activate(&mut w, "space");
         w.keys("tab");
         activate(&mut w, "enter");
         assert_eq!(w.seats(), [None, s("c-codex")]);
@@ -4862,8 +5196,10 @@ mod sent {
         ];
         /// Off the screen, the peek closed too.
         fn put_away(w: &mut W<'_>) {
-            w.keys("shift-escape");
-            w.ws(|w, cx| w.put(0, "c-notes", cx));
+            w.ws(|w, cx| {
+                w.close_peek(cx);
+                w.put(0, "c-notes", cx);
+            });
         }
         let mut w = chats(cx, 1);
         for (id, row, start) in

@@ -435,6 +435,12 @@ impl Stage {
     }
 }
 
+/// A setup staged in the data folder `data`, for uninstall/own.rs.
+#[cfg(test)]
+pub(crate) fn stage_for_test(data: &Path) {
+    Stage::open(data).unwrap().stage_setup(&file_name(&semver::Version::new(1, 2, 3)), b"setup").unwrap();
+}
+
 /// What a setup's record (`staged_record`) holds.
 const STAGED_BY: &[u8] = b"staged by Tonarius's updater\n";
 
@@ -1099,6 +1105,13 @@ pub struct Cleared {
 fn staged_name(name: &str) -> bool {
     let version = name.strip_prefix(SETUP_PREFIX).and_then(|rest| rest.strip_suffix("_x64-setup.exe"));
     version.and_then(|v| semver::Version::parse(v).ok()).is_some_and(|v| file_name(&v) == name)
+}
+
+/// Whether the file `name` at `path`, in `updates/`, is one Tonarius staged, its
+/// setup or a record: a setup's name alone is no proof, as in `clear_downloads`.
+pub(crate) fn is_own(path: &Path, name: &str) -> bool {
+    let record = name.strip_suffix(".staged");
+    record.is_some_and(staged_name) || (staged_name(name) && path.with_file_name(staged_record(name)).is_file())
 }
 
 /// Clears the setups earlier updates staged in the data dir `root`'s

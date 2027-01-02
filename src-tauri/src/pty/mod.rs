@@ -51,6 +51,8 @@ pub(crate) use spawn::{clean_env, finish_spec};
 // Golden starts and the fake execute what a start finds of curl.
 #[cfg(all(test, tonarius_test))]
 pub(crate) use screen::read_composer;
+#[cfg(test)]
+pub(crate) use start::claude_mcp_file_for;
 #[cfg(any(test, tonarius_test))]
 pub(crate) use start::codex_hook_curl;
 #[cfg(test)]
@@ -80,6 +82,8 @@ enum Input {
 struct PendingKeys {
     data: String,
     undo: bool,
+    /// Sent as the terminal's own, so never one key pressed (`key_event`).
+    reply: bool,
 }
 
 impl Input {

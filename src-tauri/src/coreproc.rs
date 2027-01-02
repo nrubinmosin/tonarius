@@ -213,6 +213,12 @@ fn hold_data_dir(prepare: impl Fn() -> io::Result<PathBuf>, protect: impl Fn()) 
     Ok((dir, lock))
 }
 
+/// The lock in the core's folder `dir`, for uninstall/own.rs.
+#[cfg(test)]
+pub(crate) fn lock_for_test(dir: &Path) {
+    assert!(hold_data_dir(|| Ok(dir.to_path_buf()), || ()).is_ok());
+}
+
 fn run(probe: bool) {
     // Before the first line this process logs.
     crate::log::start_queue();
@@ -390,6 +396,7 @@ fn run(probe: bool) {
 fn go_on() {
     crate::background::resume_stopped();
     crate::account_settings::sync_on_start();
+    crate::chat_models::prefetch();
 }
 
 /// `go_on` of a core that started without its settings, with what else that
@@ -1864,14 +1871,18 @@ mod tests {
     /// its `core.json` no window would find it.
     #[test]
     fn the_uninstaller_keeps_the_folder_of_a_core_still_running() {
-        let hooks = include_str!("../windows/hooks.nsh");
+        let hooks = include_str!("../windows/hooks.nsh").replace("\r\n", "\n");
         let after = &hooks[hooks.find("--stop-core'").expect("the uninstaller stops the core")..];
         let checked = after.find("${If} $0 == 0").expect("its exit code checked");
         let refused = after.find("A Tonarius core is still running").expect("the running core is left alone");
-        for removal in [r#"!insertmacro TonariusRemove "un." "$INSTDIR\core""#, r#"StrCpy $R0 "core""#] {
-            let cleanup = after.find(removal).expect("the core copies go");
-            assert!(checked < cleanup && cleanup < refused);
-        }
+        let stopped = after.find("StrCpy $TonariusCoreStopped 1").expect("what un.TonariusClean goes by");
+        assert!(checked < stopped && stopped < refused);
+        // An update takes them at once.
+        let cleanup = after.find("StrCpy $TonariusKind core\n        Call un.TonariusTakeKind").expect("the core copies go");
+        assert!(checked < cleanup && cleanup < refused);
+        // The lock asked for is the core's own.
+        let data = include_str!("../windows/uninstall.nsh");
+        assert!(data.contains(r#""$TonariusDataDir\core\core.lock""#));
     }
 
     /// `--hooks-left` is asked before Tonarius is closed or anything removed, and

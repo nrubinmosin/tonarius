@@ -12,6 +12,7 @@ mod backlog;
 mod boundary;
 #[cfg(test)]
 mod capability_map;
+mod chat_models;
 mod checkout;
 mod claude;
 mod cli;
@@ -75,6 +76,7 @@ mod throttle;
 mod to_compact;
 mod token_use;
 mod troubles;
+mod uninstall;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -119,6 +121,7 @@ pub fn run() {
         || coreproc::stop_from_args()
         || desktop::gsync::undo_from_args()
         || library::hooks_left_from_args()
+        || uninstall::places_from_args()
     {
         return;
     }

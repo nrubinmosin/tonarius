@@ -97,8 +97,9 @@ If the file is damaged or goes while Tonarius runs, Tonarius keeps to what it re
 ### New chats
 
 - **Start in a git worktree** and **Give Tonarius tools** are how a new chat starts
-  in a folder with no choices of its own; the page names the folders that have
-  some. A change in New chat applies to that chat alone.
+  in a folder with no choices of its own. By default, New chat and Quick chat
+  use the folder itself and get Tonarius tools. The page names the folders
+  with saved choices. A change in New chat applies to that chat alone.
 - **Copy text as you select it** (both CLIs) is off by default. A Codex chat is
   told at every start (`never` or `always`); Off and On are written into each
   Claude Code account's `.claude.json` before its next chat starts, where it
@@ -163,10 +164,16 @@ and New chat asks where that is needed.
 ### Updates
 
 The sentence at the top says what waits for you: a new Tonarius, sessions that still
-run on the version before, a CLI Tonarius went back from or has no working copy of.
-**Check all** looks for new versions of everything on the page. As **Check** of
-one CLI does, it also installs the CLIs' new versions; Tonarius's own waits for
-**Update…**. A version that Tonarius or you went back from is named as skipped until
+run on the version before, a CLI with a new version, one Tonarius went back from
+or has no working copy of.
+**Check all** looks for new versions of everything on the page. What it finds
+waits for you: a CLI's for **Install** and its number, Tonarius's own for
+**Update…**. Two choices are in `settings.json` in Tonarius's data folder alone so
+far: `cliUpdates`, to have new CLI versions installed without asking
+([the CLIs](updates.md#the-clis)), and `appUpdates`, to have Tonarius never look
+by itself for a newer one, or a newer environment image
+([Tonarius](updates.md#tonarius)). Your chats
+can read both, and change neither with Tonarius's tools. A version that Tonarius or you went back from is named as skipped until
 a newer one is out.
 
 **Back to** the version before asks once, naming the CLI, the place and both

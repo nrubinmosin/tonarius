@@ -18,7 +18,7 @@
 //! directory to. It then records each file's sha256 as unpacked, which going
 //! back to the version later holds it to again (`cli::reverify`).
 
-use crate::cli::{download_to, sane_version, Package, PackageFile, Source};
+use crate::cli::{download_to, sane_version, Package, PackageFile, Permit, Progress, Source};
 use crate::http::Agent;
 use std::fs;
 use std::path::{Component, Path};
@@ -92,7 +92,8 @@ fn expected_checksum(agent: &Agent, version: &str) -> Result<String, String> {
     checksum_from_sums(&text, &asset_name()).ok_or_else(|| format!("{} not in SHA256SUMS for {version}", asset_name()))
 }
 
-fn fetch(agent: &Agent, version: &str, dir: &Path, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Package, String> {
+fn fetch(agent: &Agent, permit: &Permit, dir: &Path, progress: &mut Progress<'_>) -> Result<Package, String> {
+    let version = permit.version();
     let checksum = expected_checksum(agent, version)?;
     let asset = asset_name();
     let part = dir.join(format!("{asset}.part"));

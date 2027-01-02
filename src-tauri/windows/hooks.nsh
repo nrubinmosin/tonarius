@@ -291,12 +291,17 @@ Function TonariusHasMainBinary
   Pop $R0
 FunctionEnd
 
-; Whether a file of Tonarius's data is in $INSTDIR, in $R2.
+; Whether something of Tonarius's data is in $INSTDIR, in $R2: also what stays of it
+; where an uninstall took the settings and logs. Only a file that no one else
+; names so: a folder called `library` is in many a project.
 Function TonariusHasDataFile
   StrCpy $R2 0
   ${If} ${FileExists} "$INSTDIR\tonarius.log"
   ${OrIf} ${FileExists} "$INSTDIR\settings.json"
   ${OrIf} ${FileExists} "$INSTDIR\agents.jsonl"
+  ${OrIf} ${FileExists} "$INSTDIR\library-state.json"
+  ${OrIf} ${FileExists} "$INSTDIR\docker-environments\registry.json"
+  ${OrIf} ${FileExists} "$INSTDIR\nvidia-profile.json"
     StrCpy $R2 1
   ${EndIf}
 FunctionEnd
@@ -765,9 +770,8 @@ FunctionEnd
 ; Where this Tonarius's data is, and whether that is shown to be its own, for the
 ; steps that ask, each just before it acts: another copy may have been started
 ; while the uninstaller waited for a core or for an answer.
-; $TonariusInLocalDir: whether it is installed in %LOCALAPPDATA%\tonarius-data itself,
-; its data then there too, and maybe others'.
-Var TonariusInLocalDir
+; One installed in %LOCALAPPDATA%\tonarius-data itself has its data there too, and
+; maybe others'.
 Function un.TonariusFindData
   Push $R0
   Push $R1
@@ -776,7 +780,6 @@ Function un.TonariusFindData
   StrCpy $R0 "$LOCALAPPDATA\${LOCALDIR}"
   StrCpy $R1 $INSTDIR
   Call un.TonariusSameFolder
-  StrCpy $TonariusInLocalDir $R2
   StrCpy $TonariusLocalDir $R0
   ${If} $R2 = 1
     StrCpy $TonariusLocalData 1
@@ -789,6 +792,17 @@ Function un.TonariusFindData
   Pop $R2
   Pop $R1
   Pop $R0
+FunctionEnd
+
+; The folder this Tonarius's data is in now, in $R0; "" where that is not shown to
+; be its own.
+Function un.TonariusDataRoot
+  Call un.TonariusFindData
+  StrCpy $R0 $INSTDIR
+  ${If} $TonariusLocalData = 1
+    StrCpy $R0 $TonariusLocalDir
+    ${IfThen} $TonariusLocalOurs <> 1 ${|} StrCpy $R0 "" ${|}
+  ${EndIf}
 FunctionEnd
 
 ; `tonarius --hooks-left`'s exit code where hooks of Tonarius's Library are still in
@@ -807,7 +821,7 @@ Function un.TonariusHooksLeft
   ${EndIf}
   Push $0
   Push $1
-  nsExec::Exec '"$INSTDIR\${MAINBINARYNAME}.exe" --hooks-left'
+  nsExec::Exec /TIMEOUT=60000 '"$INSTDIR\${MAINBINARYNAME}.exe" --hooks-left'
   Pop $0
   ${If} $0 == ${TONARIUS_HOOKS_LEFT}
     Call un.TonariusFindData
@@ -862,21 +876,6 @@ Function un.TonariusReadWhatIsOurs
   Pop $R2
   Pop $R1
   Pop $R0
-FunctionEnd
-
-; Deletes $R0, a name in %LOCALAPPDATA%\tonarius-data, where that folder is shown to be
-; this Tonarius's alone, asked again now.
-Function un.TonariusRemoveShared
-  Call un.TonariusFindData
-  StrCpy $R0 "$TonariusLocalDir\$R0"
-  ${If} $TonariusLocalData = 1
-  ${AndIf} $TonariusLocalOurs = 1
-    !insertmacro TonariusRemove "un." "$R0"
-  ${ElseIf} ${FileExists} "$R0"
-    StrCpy $TonariusItem $R0
-    StrCpy $TonariusItemError "other"
-    Call un.TonariusLeaveItem
-  ${EndIf}
 FunctionEnd
 
 ; Takes this Tonarius's line off the note in %LOCALAPPDATA%\tonarius-data, for the copies
@@ -988,10 +987,9 @@ Function un.TonariusDataStays
   Pop $0
 FunctionEnd
 
-; The install folder goes only empty: it is the data folder too.
+; The folder $R0, the install's or its data's, goes only empty.
 Function un.TonariusRemoveEmptyDir
   Push $R0
-  StrCpy $R0 $INSTDIR
   Call un.TonariusFullPath
   StrCpy $TonariusItem $R0
   StrCpy $TonariusItemPlace ""
@@ -1067,8 +1065,10 @@ Var TonariusAppClosed
 Var TonariusCoreStopped
 
 !macro NSIS_HOOK_PREUNINSTALL
-  Call un.TonariusFindData
+  Call un.TonariusDataRoot
+  StrCpy $TonariusDataDir $R0
   StrCpy $TonariusLocalWasOurs $TonariusLocalOurs
+  StrCpy $TonariusPlacesTold 0
   ; The sessions run in Tonarius's core, a process started from a copy of the exe
   ; under the data folder. Left running, it would keep its sessions going with
   ; no Tonarius to reach them, and hold files the uninstaller has to remove. Asked
@@ -1082,22 +1082,23 @@ Var TonariusCoreStopped
   ${Else}
     nsExec::Exec '"$INSTDIR\${MAINBINARYNAME}.exe" --stop-core'
     Pop $0
+    ; After the last that could change it, and before the first file goes.
+    Call un.TonariusAskPlaces
     ; The copies of the exe the core ran from are program, not data: they go
-    ; with it. They sit in the data folder, which is the install folder when
-    ; that is writable and %LOCALAPPDATA%\tonarius-data otherwise. Only once no core
-    ; runs (exit 0): one still running (held for an update under way, which
-    ; stops only for the window that asked for it) keeps its folder, whose
-    ; core.json is how a window finds it and whose lock keeps a second core
-    ; from starting beside it. A job keeper can still hold an executable
-    ; copy open: it stays, and is told.
+    ; with it, whatever else stays. They sit in the data folder. Only once no
+    ; core runs (exit 0): one still running (held for an update under way,
+    ; which stops only for the window that asked for it) keeps its folder,
+    ; whose core.json is how a window finds it and whose lock keeps a second
+    ; core from starting beside it. A job keeper can still hold an executable
+    ; copy open: it stays, and is told. `uninstall.exe /UPDATE` takes them
+    ; here, but where something of the person's is in the folder, or may be;
+    ; else un.TonariusClean does, with the exe held.
     ${If} $0 == 0
       StrCpy $TonariusCoreStopped 1
-      ${If} $TonariusInLocalDir <> 1
-        !insertmacro TonariusRemove "un." "$INSTDIR\core"
-      ${EndIf}
-      ${If} $TonariusLocalWasOurs = 1
-        StrCpy $R0 "core"
-        Call un.TonariusRemoveShared
+      ${If} $UpdateMode = 1
+      ${AndIf} $TonariusDataDir != ""
+        StrCpy $TonariusKind core
+        Call un.TonariusTakeKind
       ${EndIf}
     ${Else}
       StrCpy $R9 "A Tonarius core is still running (tonarius --stop-core: $0): it goes on with its sessions, and its folder is left in place."

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     ipc,
-    settings::{self, CopyOnSelect, LibrarySettings, Settings},
+    settings::{self, CliUpdates, CopyOnSelect, LibrarySettings, Settings},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -21,13 +21,14 @@ pub(super) const VERSION: u16 = 4;
 pub(super) const ENVIRONMENT_CORE: &str = "environment_seed_core";
 const WAITING_TEXTS_CORE: &str = "waiting_texts_core";
 const HOOKS_CORE: &str = "library_hooks_core";
+const CLI_UPDATES_CORE: &str = "cli_updates_core";
 /// What a core can take beyond the first v4 envelope, each kept with the hash of
 /// the core that can.
-const CAPABILITIES: [&str; 3] = [ENVIRONMENT_CORE, WAITING_TEXTS_CORE, HOOKS_CORE];
+const CAPABILITIES: [&str; 4] = [ENVIRONMENT_CORE, WAITING_TEXTS_CORE, HOOKS_CORE, CLI_UPDATES_CORE];
 /// Which Tonarius put the core in (`build_mark`).
 const BUILD: &str = "core_build";
 /// All that is kept with an entry of the core in it.
-pub(super) const OF_THE_CORE: [&str; 4] = [ENVIRONMENT_CORE, WAITING_TEXTS_CORE, HOOKS_CORE, BUILD];
+pub(super) const OF_THE_CORE: [&str; 5] = [ENVIRONMENT_CORE, WAITING_TEXTS_CORE, HOOKS_CORE, CLI_UPDATES_CORE, BUILD];
 const PART: u8 = 12;
 const SLICE: usize = 64 * 1024;
 use crate::library::exchange;
@@ -74,12 +75,33 @@ struct Shared {
     max_helpers: u32,
     delegate_auto_compact_tokens: u32,
     copy_on_select: CopyOnSelect,
-    /// Only for a core that takes it (`takes_waiting_texts`): one that does not
-    /// refuses the whole document over a member it does not know, its start
-    /// included. So does any member added here.
+    /// Only for a core that takes it (`Takes`): one that does not refuses the
+    /// whole document over a member it does not know, its start included. So
+    /// does any member added here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     waiting_texts: Option<WaitingTexts>,
+    /// Only for a core that takes it. It goes to that core's memory alone
+    /// (cli/consent.rs), never into the environment's settings file, which a
+    /// session there can write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cli_updates: Option<CliUpdates>,
     library: LibrarySettings,
+}
+
+/// Which of the members added to `Shared` the core of an entry knows.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Takes {
+    waiting_texts: bool,
+    cli_updates: bool,
+}
+
+impl Takes {
+    /// What the core of this build takes.
+    pub(super) const ALL: Self = Self { waiting_texts: true, cli_updates: true };
+
+    pub(super) fn of(entry: &Entry) -> Self {
+        Self { waiting_texts: core_can(entry, WAITING_TEXTS_CORE), cli_updates: core_can(entry, CLI_UPDATES_CORE) }
+    }
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -92,7 +114,7 @@ pub(super) struct Skipped {
 }
 
 impl Shared {
-    fn project(s: Settings, waiting_texts: bool) -> (Self, Skipped) {
+    fn project(s: Settings, takes: Takes) -> (Self, Skipped) {
         // The guest already resolves its own accounts and Library under
         // its private volume. There is no host project mount to map.
         let library = s.library;
@@ -113,7 +135,8 @@ impl Shared {
                 max_helpers: s.max_helpers,
                 delegate_auto_compact_tokens: s.delegate_auto_compact_tokens,
                 copy_on_select: s.copy_on_select,
-                waiting_texts: waiting_texts.then_some(s.waiting_texts),
+                waiting_texts: takes.waiting_texts.then_some(s.waiting_texts),
+                cli_updates: takes.cli_updates.then(|| crate::cli::consent::in_force(s.cli_updates)),
                 library: LibrarySettings {
                     instructions: shared.instructions,
                     no_instructions: shared.no_instructions,
@@ -292,6 +315,15 @@ pub(super) struct Snapshot {
     payload: String,
 }
 
+/// What the documents are numbered by, and made of.
+struct Sent {
+    /// The documents differ, so each has a sequence of its own.
+    revisions: std::collections::BTreeMap<Takes, Option<Revision>>,
+    last: Option<Settings>,
+}
+
+static SENT: Mutex<Sent> = Mutex::new(Sent { revisions: std::collections::BTreeMap::new(), last: None });
+
 fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -303,11 +335,11 @@ impl Snapshot {
 
     #[cfg(test)]
     pub(super) fn from_settings(settings: Settings, current: &mut Option<Revision>) -> Result<(Self, Skipped), Failure> {
-        Self::for_core(settings, true, current)
+        Self::for_core(settings, Takes::ALL, current)
     }
 
-    fn for_core(settings: Settings, waiting_texts: bool, current: &mut Option<Revision>) -> Result<(Self, Skipped), Failure> {
-        let (shared, skipped) = Shared::project(settings, waiting_texts);
+    fn for_core(settings: Settings, takes: Takes, current: &mut Option<Revision>) -> Result<(Self, Skipped), Failure> {
+        let (shared, skipped) = Shared::project(settings, takes);
         let payload = serde_json::to_string(&shared).map_err(|_| Failure::Invalid)?;
         let hash = hash(payload.as_bytes());
         let sequence = current.as_ref().map_or(1, |r| r.sequence + u64::from(hash != r.hash));
@@ -327,16 +359,27 @@ impl Snapshot {
         Ok((doc, skipped))
     }
 
-    /// The settings as they are now, for a core that takes the waiting texts
-    /// or one that does not.
-    pub fn current(waiting_texts: bool) -> Result<(Self, Skipped), Failure> {
+    /// The settings as they are now, for a core that takes `takes`.
+    pub fn current(takes: Takes) -> Result<(Self, Skipped), Failure> {
         // Allocate revisions in read order, including edits by the
         // window or another local writer. A failed read is never a reset.
-        // The two documents differ, so each has a sequence of its own.
-        static CURRENT: Mutex<[Option<Revision>; 2]> = Mutex::new([None, None]);
-        let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
         let s = settings::snapshot().map_err(|_| Failure::Unreadable)?;
-        Self::for_core(s, waiting_texts, &mut current[usize::from(waiting_texts)])
+        // A file that is gone leaves the rest as it was read last, not this.
+        let s = Settings { cli_updates: settings::cli_updates_from_file(), ..s };
+        sent.last = Some(s.clone());
+        Self::for_core(s, takes, sent.revisions.entry(takes).or_default())
+    }
+
+    /// For settings that do not read now: what this process read last, with CLI
+    /// updates at Ask, as they count here then (`consent::setting`). None where
+    /// it has read none, and so told nobody Automatic, or for a core that takes
+    /// no such setting.
+    pub fn asking(takes: Takes) -> Option<Self> {
+        let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
+        let last = sent.last.clone().filter(|_| takes.cli_updates)?;
+        let asking = Settings { cli_updates: CliUpdates::Ask, ..last };
+        Self::for_core(asking, takes, sent.revisions.entry(takes).or_default()).ok().map(|(doc, _)| doc)
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, Failure> {
@@ -385,7 +428,7 @@ impl Envelope {
             let folders = super::store::Store::host_read_folders(root, id);
             Facts::new(id.clone(), entry.record.name.clone(), folders)
         });
-        let (mut snapshot, _) = Snapshot::current(takes_waiting_texts(entry))?;
+        let (mut snapshot, _) = Snapshot::current(Takes::of(entry))?;
         let epoch = crate::power::epoch();
         snapshot.drain_epoch = (epoch & 1 == 1).then_some(epoch);
         // A paused inventory carries no revision. Never publish an empty
@@ -419,10 +462,6 @@ pub(super) fn supported(version: u16) -> bool {
 
 pub(super) fn environment_seed(entry: &Entry) -> bool {
     entry.seed_version == VERSION && core_can(entry, ENVIRONMENT_CORE)
-}
-
-pub(super) fn takes_waiting_texts(entry: &Entry) -> bool {
-    core_can(entry, WAITING_TEXTS_CORE)
 }
 
 pub(super) fn takes_hooks(entry: &Entry) -> bool {
@@ -509,8 +548,18 @@ static GUEST: std::sync::LazyLock<Mutex<Guest>> = std::sync::LazyLock::new(Defau
 #[cfg(target_os = "linux")]
 impl Guest {
     fn install(&mut self, snapshot: &Snapshot, connection: u64, dir: &std::path::Path) -> Result<Revision, Failure> {
-        self.applied
-            .apply(snapshot, connection, |shared| write_delivery(snapshot, shared, dir, |line| crate::log::warn("environment", line)))
+        let mut updates = None;
+        let applied = self.applied.apply(snapshot, connection, |shared| {
+            updates = Some(shared.cli_updates.unwrap_or_default());
+            write_delivery(snapshot, shared, dir, |line| crate::log::warn("environment", line))
+        });
+        // What a valid delivery says holds though the file could not be
+        // written: an Ask must not wait for a disk. One that says nothing is
+        // from a Tonarius that cannot tell: Ask.
+        if let Some(updates) = updates {
+            crate::cli::consent::told_by_this_pc(updates);
+        }
+        applied
     }
 }
 
@@ -968,7 +1017,9 @@ mod tests {
     fn the_waiting_texts_go_only_to_a_core_that_takes_them() {
         let mut host = Settings { max_helpers: 7, ..Settings::default() };
         host.waiting_texts = WaitingTexts { on: false, texts: vec!["NEEDS INPUT".into()] };
-        let payload = |takes: bool| Snapshot::for_core(host.clone(), takes, &mut None).unwrap().0.payload;
+        let payload = |waiting_texts: bool| {
+            Snapshot::for_core(host.clone(), Takes { waiting_texts, ..Takes::default() }, &mut None).unwrap().0.payload
+        };
         let before: SharedBefore = serde_json::from_str(&payload(false)).expect("a core without them takes the rest");
         assert_eq!(before.max_helpers, 7);
         assert!(serde_json::from_str::<SharedBefore>(&payload(true)).is_err(), "why it is not sent the texts");
@@ -983,17 +1034,34 @@ mod tests {
         let mut entry = super::super::driver::test_creation_entry("work");
         entry.extra.clear();
         record_environment_seed(&mut entry);
-        assert!(!takes_waiting_texts(&entry) && !takes_hooks(&entry), "installed without the texts");
+        assert!(Takes::of(&entry) == Takes::default() && !takes_hooks(&entry), "installed without the texts");
         assert!(!has_this_builds_core(&entry), "another build put it in");
         entry.extra.extend(capabilities(&entry.core_hash));
-        assert!(environment_seed(&entry) && takes_waiting_texts(&entry) && takes_hooks(&entry));
+        assert!(environment_seed(&entry) && Takes::of(&entry) == Takes::ALL && takes_hooks(&entry));
         assert!(has_this_builds_core(&entry));
         let ours = entry.extra.insert(BUILD.into(), format!("{} 9.8.7 0123456789abcdef", entry.core_hash).into()).unwrap();
         assert!(!has_this_builds_core(&entry), "another build that keeps the mark put it in");
         entry.extra.insert(BUILD.into(), ours);
         entry.core_hash = "a".repeat(64);
-        assert!(!takes_waiting_texts(&entry) && !takes_hooks(&entry), "another host put another core in");
+        assert!(Takes::of(&entry) == Takes::default() && !takes_hooks(&entry), "another host put another core in");
         assert!(!has_this_builds_core(&entry), "another host keeps the mark and changes the core");
+    }
+
+    /// The CLI updates setting goes to a core that knows it, and there into no
+    /// file: one in the environment that says Automatic stays nobody's word.
+    #[test]
+    fn the_cli_updates_setting_goes_to_cores_that_know_it_and_into_no_file() {
+        let host = Settings { cli_updates: CliUpdates::Automatic, ..Settings::default() };
+        let payload =
+            |cli_updates: bool| Snapshot::for_core(host.clone(), Takes { cli_updates, ..Takes::default() }, &mut None).unwrap().0.payload;
+        assert!(serde_json::from_str::<SharedBefore>(&payload(false)).is_ok());
+        assert!(serde_json::from_str::<SharedBefore>(&payload(true)).is_err(), "why it is not sent the setting");
+        assert_eq!(serde_json::from_str::<Shared>(&payload(false)).unwrap().cli_updates, None);
+        let sent: Shared = serde_json::from_str(&payload(true)).unwrap();
+        assert_eq!(sent.cli_updates, Some(CliUpdates::Automatic));
+        let mut local = Settings::default();
+        sent.merge(&mut local);
+        assert_eq!(local.cli_updates, CliUpdates::Ask);
     }
 
     #[test]

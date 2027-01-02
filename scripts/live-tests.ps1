@@ -47,6 +47,7 @@
 # or else whatever is on PATH, resolved here and named to the tests by its full
 # path (TONARIUS_LIVE_CLAUDE_CLI, TONARIUS_LIVE_CODEX_CLI; cli.rs `live_cli`): Tonarius
 # itself starts nothing but its managed copy.
+[CmdletBinding()]
 param(
     [string]$ClaudeAccount,
     [string]$CodexAccount,

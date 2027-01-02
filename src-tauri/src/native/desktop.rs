@@ -20,6 +20,8 @@ use tonarius_window::desktop::{
 };
 use tonarius_window::{Host, Mailbox, Request};
 
+use crate::settings::AppUpdates;
+
 #[cfg(any(windows, target_os = "macos"))]
 mod motion;
 
@@ -829,9 +831,34 @@ impl Drop for Installing<'_> {
     }
 }
 
-/// `update_check` `{}`: `UpdateCheck`. The test build is never offered one.
-pub(super) fn update_check(_args: Value) -> Result<Value, String> {
-    serde_json::to_value(check_with(&UPDATES, &updater::Config::tonarius())?).map_err(|e| e.to_string())
+/// `update_check` `{ manual }`: `UpdateCheck`. The test build is never offered
+/// one. Without the person's click (`manual`) nobody is asked for a version
+/// where the setting says Never, nor where it cannot be read.
+pub(super) fn update_check(args: Value) -> Result<Value, String> {
+    #[derive(Deserialize)]
+    struct Asked {
+        #[serde(default)]
+        manual: bool,
+    }
+    let Asked { manual } = serde_json::from_value(args).map_err(|e| format!("bad arguments: {e}"))?;
+    serde_json::to_value(check_as(manual, &UPDATES, &updater::Config::tonarius())?).map_err(|e| e.to_string())
+}
+
+/// Why the window asks nobody for a version unless the person clicks, if it
+/// does not: neither for one of Tonarius nor for an environment's image
+/// (native/environments.rs `list`).
+pub(super) fn no_look_unasked() -> Option<String> {
+    match crate::settings::app_updates_from_file() {
+        Ok(AppUpdates::AtStart) => None,
+        Ok(AppUpdates::Never) => Some("the setting says Never".into()),
+        Err(e) => Some(format!("the setting cannot be read: {e}")),
+    }
+}
+
+fn check_as(manual: bool, updates: &Updates, config: &updater::Config) -> Result<UpdateCheck, String> {
+    let Some(why) = no_look_unasked().filter(|_| !manual) else { return check_with(updates, config) };
+    crate::log::info("updater", &format!("not looking for a newer Tonarius: {why}"));
+    Ok(UpdateCheck { current: config.current.to_string(), offer: None, skipped: true })
 }
 
 /// The offer a download or an install is for: the `generation` its check
@@ -957,7 +984,7 @@ fn check_with(updates: &Updates, config: &updater::Config) -> Result<UpdateCheck
         core_fingerprint: r.core_fingerprint,
         generation,
     });
-    Ok(UpdateCheck { current: config.current.to_string(), offer })
+    Ok(UpdateCheck { current: config.current.to_string(), offer, skipped: false })
 }
 
 fn download_with(updates: &Updates, config: &updater::Config, root: &Path, asked: Option<u64>) -> Result<Value, String> {
@@ -1477,6 +1504,34 @@ mod tests {
         assert_eq!(std::fs::read(updater::downloads_dir(&root).join(updater::file_name(&semver::Version::new(1, 1, 0)))).unwrap(), SETUP);
         assert!(to_install(&updates).is_ok());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// With Never, and with a setting that cannot be read, nobody is asked for
+    /// a version until the person asks.
+    #[test]
+    fn a_check_nobody_asked_for_goes_by_the_setting() {
+        let own = crate::settings::OwnSettings::new("app-updates", None);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!("http://{}/latest.json", listener.local_addr().unwrap());
+        let config = updater::Config { endpoint, pubkey: Key::new(*b"tonarius").public(), current: semver::Version::new(1, 0, 0) };
+        for text in [r#"{"appUpdates":"never"}"#, crate::settings::OwnSettings::CUT, r#"{"appUpdates":"weekly"}"#] {
+            own.write(text);
+            let answer = check_as(false, &Updates::new(), &config).unwrap();
+            assert!(answer.skipped && answer.offer.is_none(), "{text}");
+        }
+        // Nor is a file gone unread a first run.
+        own.write(crate::settings::OwnSettings::CUT);
+        assert!(crate::settings::unread().is_some());
+        own.remove();
+        assert!(check_as(false, &Updates::new(), &config).unwrap().skipped);
+        assert!(listener.accept().is_err(), "nothing went out");
+
+        let offline = || updater::Config { endpoint: "http://127.0.0.1:1/latest.json".into(), ..config.clone() };
+        own.write(r#"{"appUpdates":"never"}"#);
+        assert!(check_as(true, &Updates::new(), &offline()).is_err(), "asked by hand, it looks");
+        own.write("{}");
+        assert!(check_as(false, &Updates::new(), &offline()).is_err(), "at start, unless told otherwise");
     }
 
     /// The window logs a failed check, whichever part of it failed, so the

@@ -3,7 +3,7 @@
 //! deleting a chat, and the sessions no chat claims any more.
 
 use super::probe::{meta_from_disk, probe_of, Probe};
-use super::screen::{any_key, draft_after, opens_editor, paste_lapsed, typed_by_person, DRAFT_FLAGS};
+use super::screen::{any_key, draft_after, key_event, opens_editor, paste_lapsed, typed_by_person, DRAFT_FLAGS};
 use super::start::claude_instructions_dir;
 use super::{manager, now_ms, GuestUi, Input, PendingKeys, PtyManager, Session, READER_WAIT};
 use crate::provider::Provider;
@@ -27,9 +27,16 @@ pub fn write_session(id: String, data: String, reply: Option<bool>) -> Result<()
     write_for(id, data, reply, None, None)
 }
 
-pub(crate) fn write_for(id: String, data: String, reply: Option<bool>, generation: Option<u64>, undo: Option<bool>) -> Result<(), String> {
+pub(crate) fn write_for(
+    id: String,
+    mut data: String,
+    reply: Option<bool>,
+    generation: Option<u64>,
+    undo: Option<bool>,
+) -> Result<(), String> {
     let undo = undo == Some(true) && data.is_empty();
-    let reply = reply == Some(true) && terminal_reply(&data);
+    let labeled = reply == Some(true);
+    let reply = labeled && terminal_reply(&data);
     // A terminal query response is not a keystroke. A guest cannot send
     // input through a closing lease, even while another guest replies.
     #[cfg(target_os = "linux")]
@@ -56,6 +63,14 @@ pub(crate) fn write_for(id: String, data: String, reply: Option<bool>, generatio
     if undo && state.editor_has_prompt(&id) {
         return Ok(());
     }
+    // So is the new line of both composers, which the window sends for
+    // Shift+Enter: nano has no such key, and vim takes its Esc. Enter would
+    // also give an approval, so in doubt the new line goes as it is, which
+    // neither CLI takes for an answer.
+    let enter = enter_of(&data).filter(|_| state.editor_reads_keys(&id)).map(str::to_owned);
+    if let Some(enter) = enter {
+        data = enter;
+    }
     let sessions = {
         let _time = crate::diagnostics::time("lock-wait", "pty-sessions");
         state.sessions.lock().unwrap_or_else(|e| e.into_inner())
@@ -71,13 +86,19 @@ pub(crate) fn write_for(id: String, data: String, reply: Option<bool>, generatio
         let _time = crate::diagnostics::time("lock-wait", "pty-held-keys");
         s.held_keys.lock().unwrap_or_else(|e| e.into_inner())
     };
-    let keys = PendingKeys { data, undo };
+    let keys = PendingKeys { data, undo, reply: labeled };
     if let Some(held) = held.as_mut() {
         held.push(keys);
         return Ok(());
     }
     drop(held);
     take_keys(s, keys)
+}
+
+/// The Enter in what the window sends for Shift+Enter and Alt+Enter: ESC and the
+/// Enter of the terminal's newline mode. None for any other write.
+fn enter_of(data: &str) -> Option<&str> {
+    data.strip_prefix('\x1b').filter(|enter| matches!(*enter, "\r" | "\r\n"))
 }
 
 /// The longest terminal answer taken as one (`terminal_reply`): a color is 26
@@ -141,7 +162,7 @@ pub(super) fn terminal_reply(data: &str) -> bool {
 
 /// A person's keys into the session, noted for `typed_ago_ms` and
 /// `has_draft`.
-fn take_keys(s: &Session, PendingKeys { data, undo }: PendingKeys) -> Result<(), String> {
+fn take_keys(s: &Session, PendingKeys { data, undo, reply }: PendingKeys) -> Result<(), String> {
     // Keys, not what the terminal reports by itself (focus, mouse), which
     // arrives as escape sequences on the same path.
     // A paste and Esc-led keys of a person's count too: before the CLI
@@ -172,7 +193,7 @@ fn take_keys(s: &Session, PendingKeys { data, undo }: PendingKeys) -> Result<(),
     if undo {
         return s.input_tx.send(Input::Undo(key));
     }
-    let data = data.into_bytes();
+    let data = if reply { data.into_bytes() } else { pressed(s.provider, data.into_bytes()) };
     s.input_tx.send(match key {
         Some(key) => Input::Traced(data, key),
         None => Input::Bytes(data),
@@ -183,6 +204,13 @@ fn take_keys(s: &Session, PendingKeys { data, undo }: PendingKeys) -> Result<(),
 /// paste.
 fn takes_keys(provider: Provider) -> bool {
     cfg!(windows) && provider == Provider::Codex
+}
+
+/// `data`, a whole write of keys, as `provider`'s CLI is to have it: one the
+/// pseudoconsole would lose on its way to Codex goes as an event (`key_event`).
+fn pressed(provider: Provider, data: Vec<u8>) -> Vec<u8> {
+    let event = takes_keys(provider).then(|| key_event(&data)).flatten();
+    event.map_or(data, <[u8]>::to_vec)
 }
 
 /// A person's keys held back from a session (`PtyManager::hold_keys`); they
@@ -523,7 +551,7 @@ fn ask_by_keys(
     // picker — ignores Ctrl+C and answers Esc, and sat out the whole grace
     // into the hard kill. Esc first, then a pause long enough that the CLI
     // does not read it and the Ctrl+C after as one Alt+Ctrl+C.
-    if s.input_tx.send(Input::Bytes(vec![0x1b])).is_ok() {
+    if s.input_tx.send(Input::Bytes(pressed(s.provider, vec![0x1b]))).is_ok() {
         std::thread::sleep(ESC_GAP);
     }
     // A turn in flight takes one Ctrl+C to interrupt before the next two ask
@@ -3047,6 +3075,133 @@ pub(super) mod tests {
         }
     }
 
+    /// Codex's pseudoconsole is given a key it would lose as an event, where the
+    /// person pressed it, and every other write as it is: the first half of a
+    /// sequence labeled the terminal's own, a paste, text of Tonarius's.
+    #[test]
+    fn a_key_pressed_goes_to_codex_on_windows_as_an_event() {
+        for (provider, id) in [(Provider::Codex, "ke-codex"), (Provider::Claude, "ke-claude")] {
+            let terminal = notice_terminal(id, provider, false);
+            let wrote = || terminal.input.recv_timeout(Duration::from_secs(5)).unwrap();
+            for (key, event) in [
+                ("\x1b", "\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_"),
+                ("\n", "\x1b[74;36;10;1;8;1_\x1b[74;36;10;0;8;1_"),
+                ("\x1b\x7f", "\x1b[8;14;8;1;2;1_\x1b[8;14;8;0;2;1_"),
+                ("\x1f", "\x1b[0;0;47;1;8;1_\x1b[0;0;47;0;8;1_"),
+                ("\0", "\x1b[32;57;32;1;8;1_\x1b[32;57;32;0;8;1_"),
+            ] {
+                let expected = if takes_keys(provider) { event } else { key };
+                write_session(id.into(), key.into(), None).unwrap();
+                assert_eq!(wrote(), expected, "{id}: {key:?}");
+                // Held while Tonarius types, it is the same key after.
+                let hold = manager().hold_keys(id).unwrap();
+                write_session(id.into(), key.into(), None).unwrap();
+                drop(hold);
+                assert_eq!(wrote(), expected, "{id}: {key:?} held");
+                write_session(id.into(), key.into(), Some(true)).unwrap();
+                assert_eq!(wrote(), key, "{id}: {key:?} as the terminal's own");
+                manager().write(id, key.as_bytes()).unwrap();
+                assert_eq!(wrote(), key, "{id}: {key:?} of Tonarius's text");
+            }
+            for other in ["\x1b[I", "\x1b[1;3D", "\x1b\r", "\x1b[200~\n\x1b[201~", "a\nb"] {
+                write_session(id.into(), other.into(), None).unwrap();
+                assert_eq!(wrote(), other, "{id}");
+            }
+        }
+    }
+
+    /// What each CLI turns on as it has the terminal again after an editor
+    /// (Claude Code 2.1.358, Codex 0.180.0).
+    fn takes_back(provider: Provider) -> &'static str {
+        match provider {
+            Provider::Claude => {
+                "\x1b[?2004h\x1b[?2031h\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[2J\x1b[H"
+            }
+            Provider::Codex => {
+                "\x1b[?2004h\x1b[?1004h\x1b[?1049h\x1b[?1007l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?2026h\x1b[2J\x1b[H\x1b[?2026l"
+            }
+        }
+    }
+
+    /// Both forms of the new line the window sends, by the terminal's newline
+    /// mode, each with its Enter.
+    const NEW_LINES: [(&str, &str); 2] = [("\x1b\r", "\r"), ("\x1b\r\n", "\r\n")];
+
+    /// Shift+Enter is a new line to a composer, and to an editor in the same
+    /// terminal a key it does not know, or an Esc.
+    #[test]
+    fn a_new_line_is_enter_to_an_editor_in_the_terminal() {
+        for (provider, cli) in [(Provider::Codex, "codex"), (Provider::Claude, "claude")] {
+            for (name, open, close) in EDITORS {
+                let id = &format!("nl-{cli}-{name}");
+                let terminal = notice_terminal(id, provider, false);
+                let sent = |key: &str| {
+                    write_session(id.clone(), key.into(), None).unwrap();
+                    terminal.input.recv_timeout(Duration::from_secs(5)).unwrap()
+                };
+                terminal.show_output(&prompt_on_screen(provider, "", true));
+                for (key, _) in NEW_LINES {
+                    assert_eq!(sent(key), key, "{id}: the composer");
+                }
+                assert_eq!(sent("\x07"), "\x07");
+                terminal.show_output(&format!("{LETS_GO}{open}"));
+                for (key, enter) in NEW_LINES {
+                    assert_eq!(sent(key), enter, "{id}: the editor");
+                }
+                terminal.show_output(&format!("{close}{}{}", takes_back(provider), prompt_on_screen(provider, "text", true)));
+                for (key, _) in NEW_LINES {
+                    assert_eq!(sent(key), key, "{id}: the composer again");
+                }
+            }
+        }
+    }
+
+    /// A new line is never the Enter that gives an approval: one that comes up
+    /// where the prompt was once the editor has gone, in the terminal or in a
+    /// window of its own, and one asked while the editor is still open.
+    #[test]
+    fn a_new_line_is_no_enter_to_an_approval_after_an_editor() {
+        const APPROVAL: &str = "  Do you want to proceed?\r\n\x1b[1m> 1. Yes\x1b[m\r\n  2. No\r\n\x1b[?25l";
+        for (provider, cli) in [(Provider::Codex, "codex"), (Provider::Claude, "claude")] {
+            for (name, open, close) in EDITORS.into_iter().chain([("window", "", "")]) {
+                let id = &format!("na-{cli}-{name}");
+                let terminal = notice_terminal(id, provider, false);
+                let sent = |key: &str| {
+                    write_session(id.clone(), key.into(), None).unwrap();
+                    terminal.input.recv_timeout(Duration::from_secs(5)).unwrap()
+                };
+                terminal.show_output(&format!("{}{}", takes_back(provider), prompt_on_screen(provider, "", true)));
+                assert_eq!(sent("\x07"), "\x07");
+                terminal.show_output(&format!("{LETS_GO}{open}"));
+                if open.is_empty() {
+                    for (key, _) in NEW_LINES {
+                        assert_eq!(sent(key), key, "{id}: nothing in the terminal reads it");
+                    }
+                }
+                terminal.show_output(&format!("{close}{}{APPROVAL}", takes_back(provider)));
+                for (key, _) in NEW_LINES {
+                    assert_eq!(sent(key), key, "{id}: the approval");
+                }
+            }
+        }
+        // The CLI asks behind an editor that has the terminal: Enter is no longer
+        // sure to be the editor's.
+        let id = "na-asked";
+        let terminal = notice_terminal(id, Provider::Claude, false);
+        terminal.show_output(&prompt_on_screen(Provider::Claude, "", true));
+        terminal.show_output(&format!("{LETS_GO}{}", EDITORS[0].1));
+        crate::activity::started_for_test(id, manager().probe(id).unwrap().spawned_at_ms, crate::pty::AtStart::Neither);
+        let asks = serde_json::json!({ "questions": [{ "question": "Which one?", "header": "Pick", "multiSelect": false,
+            "options": [{ "label": "One", "description": "" }, { "label": "Two", "description": "" }] }] });
+        let hook = serde_json::json!({ "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": asks });
+        crate::agents::on_hook(id, &hook.to_string());
+        for (key, _) in NEW_LINES {
+            write_session(id.into(), key.into(), None).unwrap();
+            assert_eq!(terminal.input.recv_timeout(Duration::from_secs(5)).unwrap(), key, "a question stands");
+        }
+        crate::activity::forget(id);
+    }
+
     /// The key is answered by the editor it opens, not by one that has come and
     /// gone before it with nobody looking.
     #[test]
@@ -4272,7 +4427,11 @@ pub(super) mod tests {
         let hold = manager().hold_keys(id).expect("a hold");
         write("abc").unwrap();
         write("\x1b[?6c").unwrap();
-        assert_eq!(held(), Some(vec![PendingKeys { data: "abc".into(), undo: false }]), "the answer went past the hold, the text did not");
+        assert_eq!(
+            held(),
+            Some(vec![PendingKeys { data: "abc".into(), undo: false, reply: true }]),
+            "the answer went past the hold, the text did not"
+        );
         assert_eq!(counts(), (0, 0));
         drop(hold);
         assert_eq!(held(), None);

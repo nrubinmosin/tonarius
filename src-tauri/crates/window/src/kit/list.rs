@@ -1,7 +1,7 @@
 //! A source list, as the sidebar, Settings' pages and the Library's lists
 //! are: on the well, a group's heading in small dim capitals, rows that
 //! step to a lighter tone under the pointer, the selected one Snow
-//! Leopard's selection bar: a blue gradient the width of the list, inset a
+//! Leopard's selection bar: a burgundy gradient the width of the list, inset a
 //! little from its edges, gray while the window is not the active one.
 
 use super::paint::{R, ring, selected_text, selection};
@@ -44,7 +44,7 @@ pub fn row_for(p: &Palette, selected: bool, focus: &FocusHandle) -> Div {
 
 fn row_faced(p: &Palette, selected: bool, focused: Option<Focused>) -> Div {
     let (top, bottom, _) = selection(p);
-    // On the bar, whose blue the ring's would be lost on, the bar's text.
+    // On the bar, whose burgundy the ring's blue would be lost on, the bar's text.
     let ring = if selected { selected_text(p) } else { ring(p).0 };
     let look = Look::Bar { top, bottom, hover: p.raise, selected, active: p.active, ring };
     let d = div().relative().flex().flex_none().items_center().gap(u(6.)).mx(u(2.)).px(u(10.)).h(u(24.)).whitespace_nowrap();

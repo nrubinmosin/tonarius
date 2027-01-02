@@ -11,7 +11,7 @@
 //!   that number in the list.
 //! - Alt+1 to 4: the chat seated in that pane up over the board (the
 //!   peek), and the same key again puts it back, as Esc and To board do.
-//!   Neither CLI binds Alt+digit (Claude Code 2.1.325's keybindings, Codex's
+//!   Neither CLI binds Alt+digit (Claude Code 2.1.358's keybindings, Codex's
 //!   TUI keymap); one that means nothing here (one pane, an empty one) goes
 //!   on to the terminal.
 //! - Ctrl+= (or Ctrl++) and Ctrl+- (Cmd on macOS): the window's scale a step up or down;
@@ -26,12 +26,18 @@
 //!   on its dialog. Neither CLI binds it (docs/cli-compatibility.md), and none
 //!   could: the terminal sends it as Ctrl+L. It never goes on there, where
 //!   Ctrl+L clears the screen: a request can be over just before its key.
-//! - Ctrl+Tab: the next board with chats. Ctrl+Shift+Tab is Claude Code's own.
+//! - Ctrl+Tab: the next board with chats; Ctrl+Shift+Tab: the one before.
+//!   Neither CLI binds them, and a terminal could send the second only as
+//!   Shift+Tab, which changes the CLI's mode.
 //! - Ctrl+F (Cmd+F on macOS): Find while the file viewer has focus and no
 //!   panel or dialog is in front. The terminal keeps the shortcut otherwise.
-//! - Esc: what is up over the board goes back, while the peek's frame has
-//!   the keyboard; once its terminal has it, Esc is the CLI's (root.rs).
-//!   Shift+Esc closes the peek whoever has the keyboard.
+//! - Esc: what is up over the board goes back, one layer for each press, the
+//!   peek last and whoever has the keyboard; with nothing up it is the CLI's.
+//!   Shift+Esc is the peeked CLI's Esc. Neither is bound here: an action is
+//!   not told a held key's repeats from presses, so root.rs takes the key
+//!   itself (`escape_down`).
+//! - Alt+F4 and Alt+Space on Windows are nobody's here (`is_systems`): Windows
+//!   closes the window and opens its menu on them.
 //!
 //! The digits (Ctrl's and Alt's) go by the physical key, on any
 //! layout. gpui on Windows names a key by the character the layout gives
@@ -60,8 +66,8 @@
 #[cfg(any(windows, test))]
 use crate::models::Models;
 #[cfg(any(windows, test))]
-use gpui::Keystroke;
-use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, actions};
+use gpui::Subscription;
+use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, actions};
 
 /// The key context of the window's own bindings (root.rs).
 pub const CONTEXT: &str = "TonariusWindow";
@@ -120,10 +126,9 @@ actions!(
         NextWaiting,
         LookAtRequest,
         NextBoard,
+        PreviousBoard,
         FocusChatList,
         FocusPaneControls,
-        ClosePeek,
-        ForceClosePeek,
         FindFile,
         ZoomIn,
         ZoomOut,
@@ -159,6 +164,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-shift-w", NextWaiting, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-l", LookAtRequest, Some(CONTEXT)),
         KeyBinding::new("ctrl-tab", NextBoard, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-tab", PreviousBoard, Some(CONTEXT)),
         KeyBinding::new("f6", FocusChatList, Some(CONTEXT)),
         // The peek frame forwards its first key to the terminal.
         KeyBinding::new("tab", gpui::NoAction, Some(crate::board::PEEK_FRAME_CONTEXT)),
@@ -170,8 +176,6 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("tab", gpui::NoAction, Some(crate::viewer::FOLDER_CONTEXT)),
         KeyBinding::new("shift-tab", gpui::NoAction, Some(crate::viewer::FOLDER_CONTEXT)),
         KeyBinding::new("shift-f6", FocusPaneControls, Some(CONTEXT)),
-        KeyBinding::new("escape", ClosePeek, Some(CONTEXT)),
-        KeyBinding::new("shift-escape", ForceClosePeek, Some(CONTEXT)),
         primary_binding("f", FindFile, cx),
         // `+` is Shift+= on US keyboards, its own key on German ones, and
         // the keypad's; Windows names a key typed with Shift by its shifted
@@ -181,6 +185,14 @@ pub fn bind(cx: &mut App) {
         primary_binding("-", ZoomOut, cx),
         primary_binding("0", ZoomReset, cx),
     ]);
+}
+
+/// Alt+F4 and Alt+Space on Windows, which closes the window and opens its menu
+/// on them: only for a key nothing in the window has taken, so a terminal and
+/// the peek's frame leave them alone. AltGr is Ctrl with Alt, and types.
+pub(crate) fn is_systems(ks: &Keystroke) -> bool {
+    let m = &ks.modifiers;
+    cfg!(windows) && m.alt && !m.control && !m.platform && !m.function && matches!(ks.key.as_str(), "f4" | "space")
 }
 
 /// The virtual keys `digit_key` looks at (Win32's numbering, the same on
@@ -271,7 +283,7 @@ pub(crate) fn digit_row(
     down: impl Fn(u16) -> bool + 'static,
     names: impl Fn(u16) -> KeyNames + 'static,
     cx: &mut App,
-) -> gpui::Subscription {
+) -> Subscription {
     cx.intercept_keystrokes(move |event, window, cx| {
         let home = &models.home;
         if !(home.is_focused(window) || home.contains_focused(window, cx)) {

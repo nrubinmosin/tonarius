@@ -56,7 +56,7 @@ pub(super) fn gone(path: &Path) -> String {
 /// Beside a settings file that did not read, until it does or the person starts
 /// with the defaults: the next process, finding no file, knows by it that this
 /// is no first run.
-const MARKER: &str = "settings.unread";
+pub(super) const MARKER: &str = "settings.unread";
 const MARKER_SAYS: &str =
     "Tonarius could not read settings.json, which was beside this file. Tonarius removes this file once it reads the \
                            settings, or once you choose Start with the defaults.\n";

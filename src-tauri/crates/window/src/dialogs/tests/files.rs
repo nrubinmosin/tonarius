@@ -52,6 +52,19 @@ pub(super) fn put(d: &mut D<'_>, guest: &Arc<FakeHost>, request: Request) -> Res
     answer
 }
 
+/// Shift+Esc turns no file down, as it does no other request.
+#[gpui::test]
+fn shift_esc_leaves_a_file_request_as_it_is(cx: &mut TestAppContext) {
+    let (mut d, guest) = window(cx);
+    assert_eq!(put(&mut d, &guest, request("", 0)), Ok(()));
+    d.wait(600);
+    d.click("request-card-look");
+    assert_eq!(d.name(), Some("file-copy"));
+    d.press("shift-escape");
+    assert_eq!(d.name(), Some("file-copy"));
+    assert!(verdicts(&guest).is_empty());
+}
+
 /// The same once the environment may ask again.
 fn put_next(d: &mut D<'_>, guest: &Arc<FakeHost>, request: Request) -> Result<(), Refused> {
     d.wait(GAP.as_millis() as u64);

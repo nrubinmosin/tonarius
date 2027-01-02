@@ -37,16 +37,18 @@ in `test-build/` ([ADR-0006](0006-isolated-test-flavor.md)).
 
 - Install anywhere, on any drive; everything of Tonarius's is in one folder you can
   find and remove.
-- Uninstalling does not remove all of it. Tauri's uninstaller removes the files
-  it installed; Tonarius's hooks (`src-tauri/windows/hooks.nsh`) first stop the core
-  (`--stop-core`, each session asked to quit) and remove the exe copies it ran
-  from (`core/`, in the install folder or `%LOCALAPPDATA%\tonarius-data`); with "Delete
-  the application data" ticked, and never on an update, they also remove the
-  WebView profile (`webview/`: chats, layout). Retained: settings, `tonarius.log`,
-  the downloaded CLIs, `helpers.json`, `chat-ties.json`, `agents.jsonl`, answer
-  files, hook and MCP files, the library with its ledger and backups, and
-  attachments, so the install folder stays while they do. Account folders and
-  the worktrees the CLIs made are not Tonarius's and are never touched.
+- The folder holds the program, what it can make again, and what is the
+  person's, side by side, so uninstalling goes by name
+  (`src-tauri/windows/uninstall.nsh`, one entry for each of `OWN_NAMES`). Once
+  the core has stopped, what can be downloaded or made again always goes: the
+  CLIs, the cores, updates, hook, MCP, skill and role files, locks, temporary
+  files. Settings, the chat list, logs and the agents' records go only where the
+  person ticks a box. The Library with its ledger, backups and hooks, the record of
+  Docker environments and any name that is not Tonarius's stay, and with them the
+  folder. So does a folder of Tonarius's own in which accounts, the Library, a project or a
+  worktree were put, and in any other, what Tonarius did not make itself
+  (`src-tauri/src/uninstall/own.rs`). A silent uninstall removes the program and `core/` alone. Account
+  folders and the worktrees the CLIs made are not Tonarius's and are never touched.
 - The updater must install into the folder Tonarius runs from, so no bare exe is
   released ([development](../development.md#releases)).
 - Agents are kept out of this folder: no helper is rooted in or above it

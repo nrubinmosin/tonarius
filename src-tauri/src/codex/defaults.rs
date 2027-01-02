@@ -445,25 +445,17 @@ fn take(source: &str, doc: &toml_edit::DocumentMut, key: &str) -> Option<Setting
     config::string_at(doc, key).map(|value| Setting::new(value, source))
 }
 
-/// Async and off to a blocking thread: with no catalog on disk the model
-/// list comes from the CLI, which takes seconds.
-///
-/// That CLI runs with `CODEX_HOME` set to the account (`codex_models`), and
-/// a folder's `.codex/config.toml` layers are read: both paths are checked
-/// (boundary.rs). Either may be empty: no account says nothing without
-/// reading or running anything, and no folder leaves the project's files out.
+/// Reads the settings layers on a blocking thread. The window gets the
+/// catalog separately with `codex_models` and fills in catalog effort then.
 pub async fn codex_defaults(
     account_path: OrEmpty<AccountPath>,
     folder: OrEmpty<AbsPath>,
     trust_folder: Option<tonarius_window::dto::ProjectTrust>,
 ) -> CodexDefaults {
     let (account_path, folder) = (account_path.into_string(), folder.into_string());
-    crate::runtime::spawn_blocking(move || {
-        let models = if account_path.is_empty() { vec![] } else { super::models::models_for(&account_path) };
-        for_chat(&account_path, &folder, trust_folder.as_ref(), &models)
-    })
-    .await
-    .unwrap_or_else(|_| settle(Said { closed: true, ..Default::default() }, &[]))
+    crate::runtime::spawn_blocking(move || for_chat(&account_path, &folder, trust_folder.as_ref(), &[]))
+        .await
+        .unwrap_or_else(|_| settle(Said { closed: true, ..Default::default() }, &[]))
 }
 
 /// What a chat started now with `grant`, the project trusted for it in the

@@ -3,10 +3,13 @@
 Part of the [threat model](../threat-model.md), which has the assets, the
 actors with the trust contract, and the list of all parts.
 
-Automatic CLI refresh starts once in the process holding the core lock.
-Manual refresh and rollback accept a provider, not a URL, executable path
-or download destination. They use the same verification and version floor
-as automatic refresh.
+The core looks up each CLI's newest version as it starts and every six hours. It
+fetches, runs and makes current a version only on a permit for that version
+(`cli/consent.rs`, [ADR-0054](../../adr/0054-a-cli-is-installed-on-the-persons-yes.md)):
+the person's yes in the window, or the setting `automatic`. The commands for a
+look, an install and a rollback accept a provider and a version at most, not a
+URL, executable path or download destination. All use the same verification and
+version floor.
 
 Tonarius downloads and runs its own copy of each CLI (`cli.rs`): Claude Code from
 `downloads.claude.ai` (`claude/cli.rs`), Codex from `github.com/openai/codex`
@@ -52,7 +55,7 @@ trusted for these downloads until the next start.
   size, hash or signature. A version already on disk that is rolled back
   to, reused by an update pass or taken back after a lost record is held
   again to every sha256 its record kept and to the same rule, its record
-  the one file more (`reverify`); one that fails is not used: a rollback is
+  and its proof the only files more (`reverify`); one that fails is not used: a rollback is
   refused saying which file, a reuse fetches the version afresh, and a lost
   record's rebuild leaves it out.
 - Both: the version taken is what the unsigned release pointer names
@@ -106,10 +109,13 @@ through a link, and never removed, so a start waiting through a sweep holds
 the same file every later sweep locks) nor one the record names when read
 afresh, under its lock, once the sweep holds the folder (a flip may have
 named it since the sweep began). The record is written private. One lost or not parsing is rebuilt from the versions on disk
-whose every file matches its recorded sha256, the newest at or above
-the floor current (`cli.rs` `recover_in`); nothing is written where nothing
-verifies, and nothing is swept while there is no record. Its marks are lost
-with it: a release turned away may be tried once more, under the same probe
+that have their proof and whose every file matches its recorded sha256, the newest at
+or above the floor current (`cli.rs` `recover_in`); nothing is written where nothing
+verifies, and nothing is swept while there is no record. The proof
+(`tonarius-passed.json`) is written at the flip, after the probe and on the permit, and
+taken back when the version is turned away: a folder still waiting for either is not
+made current or started without the record. Its marks are lost
+with it: a release turned away is on offer once more, under the same probe
 and canary.
 
 **What an origin compromise gets.** The bucket or its CDN alone: no new code
@@ -137,7 +143,10 @@ bundled `rg.exe` held to the package checksum alone (F10).
 | D, E | The sweep deletes a version folder under a running session (Unix: a Codex session's helpers) | mitigated: a shared lock per running process, the sweep only under the exclusive one (`cli/in_use.rs`); a launch whose lock cannot be had is refused, never started unheld (`cli.rs` `launch_in`) |
 | E | The update pass, in a window started as administrator, runs a new CLI for its probe elevated | mitigated: `probe` refuses through `elevation::guard`, and an elevated window's pass fetches, probes and marks nothing (`cli.rs` `held_for_elevation`) |
 | D | A probed CLI hangs, writes without end, or leaves a process holding its output | mitigated: one deadline over the run and its output, 1 MiB kept per stream, its whole tree ended (`cli/probe.rs` `run_within`; on Windows a mandatory `procs::KillJob`, terminated whole, the CLI created suspended and taken down unrun if it will not resume in it) |
-| T | A Tonarius release raises the floor, and the version current is below it | mitigated: no launch of it, no PATH stand-in, and the next pass takes the pointer's version at or above the floor whatever ran before (`cli.rs` `launch_in`, `pass_in`, `cli/choice.rs`) |
+| T | A Tonarius release raises the floor, and the version current is below it | mitigated: no launch of it and no PATH stand-in; what is on offer then is the pointer's version at or above the floor, whatever ran before (`cli.rs` `launch_in`, `offer_of`, `cli/choice.rs`). The release is no yes to it: nothing is installed until the person's, or by `automatic` |
+| T, E | A program of the vendor's is downloaded, run or made current that the person did not agree to: at the first start, by the regular look, by a chat, helper, sign-in or model list without its CLI, or a newer one than they said yes to | mitigated: `Source::fetch` and `update_in` take a `Permit`, which `cli/consent.rs` alone makes, for one exact version. [B7-S3](#b7-s3-the-permit) |
+| E | A session says yes in the person's place, or turns `automatic` on | mitigated at Tonarius's tools: none gives a yes or changes `cliUpdates` or `appUpdates` (`mcp/settings/set.rs` refuses both), and `cli_install`, `set_cli_updates` and `set_app_updates` are refused on a connection that is no window's (`corecmd.rs` `by_the_person`). Residual, accepted with R3: a process of the same user can write `settings.json`, or stand in for the window. It gets the vendor's newest release, through every check here, and no version or source of its choosing |
+| T, E | A session in an environment writes the environment's `settings.json` to have CLIs installed there | mitigated: the core there reads the setting from no file. It is what This PC delivered, in memory, `ask` before that, and permits an install only while a control link that has brought it is open, asked again at every step (`consent.rs` `Pc`, `environments/control.rs`). What a guest says of its versions stays its claim, and only what reads as a version reaches a button (`guest_wire.rs` `cli_status`). Residual, by its name "a guest's own `automatic`": any process of the guest's user can open the control endpoint (B10-S1) and deliver `automatic` over a link of its own. [B7-S3](#b7-s3-the-permit). It can replace the guest's CLIs as well (B10) |
 | T, D | Codex's tarball, matching its checksum, unpacks without bound (a gzip bomb, a PAX size override, a huge metadata record) | mitigated: the stream, each metadata record, the entries and their bytes are capped, a PAX size override refused (`codex/cli.rs`, `unpack_capped`) |
 | T, S | Codex release origin compromised: binary and checksum replaced together | mostly mitigated on Windows (F10): every program file of the package (`.exe`, `.dll` and the like, or any file opening with `MZ`) must carry a valid Authenticode signature, chaining to a root the machine trusts, whose certificate's subject has one CN, plain text with no NUL in it, and it is "OpenAI OpCo, LLC" (a subject with no CN or several is refused). [B7-S2, with a residual](#b7-s2-the-publisher-check-on-codexs-files) |
 | T | Local replacement of the managed binary or its version record (`state.json`) | same user: accepted (R3); another OS user: the data dir's mode on Unix, its protected DACL on Windows (F4) |
@@ -196,3 +205,66 @@ Residual: ripgrep's `codex-path/rg.exe` ships unsigned, is the one name
 excused, and is held only to the checksum beside the package, so whoever
 controls both the archive and its checksum can swap that one file; no
 revocation lookup; nothing is checked off Windows
+
+### B7-S3. The permit
+
+A permit holds one version. The person's comes from `cli_install`, which takes
+only a version this core has shown on offer since it started, and is used once.
+The setting's is asked again all through the download, after it, before the
+probe and before the flip, the last time with the record's lock held, so turning to
+`ask` ends what is under way. What it leaves, at most, is a folder without a proof:
+swept with the next pass, or before the first install, where nothing is swept, kept
+until a version is in, and started by nothing. In an environment it ends
+with the last link to This PC in the same way. A yes is in memory alone: a restart in the middle forgets it, and
+a version already in `versions/` waits for another. A version turned away takes its
+offer along, and the floor, the marks and the version here are held against the yes
+again as it is carried out (`cli/choice.rs` `refusal`).
+
+A version is taken from `versions/` without the record (lost, or not to be read) only
+with its proof, which the flip writes; a rebuild asks for it again with the record's
+lock held, so it does not overtake a flip that took its proof back. So one fetched and not yet probed, or probed
+and no longer permitted, is made current by no restart, helper's start or lost record.
+
+The setting is read from the file each time. One that does not read, a word it does
+not know included, counts as `ask` on this PC at once, whatever it said before. A connected environment
+hears of that, as of any change of the setting, within seconds and not in the same
+instant: an install by `automatic` that is at its end there can still be made current
+in between. The variable by which the test build's
+scripts permit everything is compiled into the test flavor alone.
+
+Tested: `cli.rs` `without_a_word_a_pass_fetches_runs_and_switches_nothing`,
+`a_yes_installs_that_version_and_no_other`,
+`a_yes_for_a_version_that_cannot_be_had_changes_nothing`,
+`a_setting_changed_on_the_way_stops_what_it_alone_permitted`,
+`a_version_left_by_a_restart_in_the_middle_waits_for_a_yes_again`,
+`a_first_install_is_taken_up_by_nothing_before_it_has_passed_its_probe`,
+`a_record_lost_in_a_probe_brings_back_the_version_that_passed`,
+`a_setting_changed_while_the_flip_waits_for_its_lock_stops_it`,
+`a_proof_taken_back_while_a_rebuild_waits_for_the_lock_is_none`,
+`an_environments_install_ends_with_its_last_link`, and through the command and the
+pass `two_yeses_on_two_threads_are_one_install`,
+`a_yes_while_a_pass_runs_is_carried_out_after_it`,
+`a_yes_for_a_version_turned_away_meanwhile_is_withdrawn`; `cli/consent.rs`
+`a_setting_that_does_not_read_any_more_is_ask`,
+`an_environments_permit_ends_with_its_last_link`; `monitor.rs`
+`settings_that_do_not_read_take_automatic_back_from_an_environment`; for the model
+lists `cli.rs` `a_model_list_that_could_not_be_asked_for_says_which_cli_it_lacks`;
+`corecmd.rs` `what_is_updated_and_when_is_said_by_a_window_alone`; `seed.rs`
+`the_cli_updates_setting_goes_to_cores_that_know_it_and_into_no_file`.
+
+Residual: a guest's own `automatic`. The control endpoint in an environment does not
+authenticate This PC (B10-S1), so any process of the guest's own user, a session there
+included, can connect to it, deliver settings that say `automatic` and keep that link
+open. That core then installs the vendor's newest release without the person's
+yes, through every check here, in that environment alone; the setting of This PC and of
+other environments is untouched. It lasts until This PC delivers its settings over a
+newer link: on an older one they are refused as superseded. Accepted:
+the same process can replace that environment's CLIs outright.
+
+A process that can write a CLI's tree can write a proof there too, as it can the
+record (R3): it is no defense against that user. Nor is it tied to a machine: a data
+folder copied whole brings its CLIs along as current, as its `state.json` does, and no
+probe is run again.
+
+A person who leaves it at `ask` and says no runs an older CLI for
+longer, down to the floor

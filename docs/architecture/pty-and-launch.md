@@ -109,6 +109,23 @@ Claude Code still shows (`agents/delivery.rs` `stash_and_type`), and the
 composer's undo key is not sent for Ctrl+Z (`pty/control.rs` `write_for`,
 `editor_has_prompt`): to nano Claude Code's is Go To Line.
 
+The composers' new line (ESC CR, or ESC CR LF in newline mode, which the window
+sends for Shift+Enter and Alt+Enter) goes to an editor in the terminal as Enter:
+nano has no such key, and vim takes its Esc. To a CLI that Enter would give the
+approval it may draw as the editor closes, so the hold above is not enough, and
+all of this must be so (`editor_reads_keys`):
+- bracketed paste is on again after the CLI let go of it, and since then nothing
+  has turned on a mode that the CLIs take the terminal back with and nano 8.4 and
+  vim 9.1 were not seen to use (`Modes::edits`): 1003, 2026 or 2031;
+- the prompt is out (`editor_has_prompt`);
+- the CLI asks nothing that holds its turn, also where the editor is still open.
+
+In doubt ESC CR goes as it is, which answers nothing in either CLI. So it does
+with an editor in a window of its own, and with one that turns on such a mode
+itself, as Neovim may: there Shift+Enter is what that editor makes of it. What
+is left is the instant between this look and the key's arrival: if the editor
+closes in it, the Enter reaches the CLI, as a plain Enter pressed then does.
+
 Once the editor has had the prompt, the hold ends when the composer is back,
 which is read as a message is about to be typed in, so it needs nobody to focus
 the pane. The text that comes back is a draft like any other. The composer on
@@ -548,8 +565,28 @@ configuration writes.
   For Codex the writer sends printable characters as win32-input-mode sequences
   (`ESC[0;0;<utf16>;1;0;1_` and the release; surrogate halves press only), and
   Ctrl+letter as the Latin letter with Ctrl held (`ESC[67;0;99;1;8;1_` for
-  Ctrl+C). Backspace, Tab, Ctrl+J, Enter and escape sequences go as is. Claude
-  Code reads text and needs none of this.
+  Ctrl+C). Backspace, Tab, Enter, a line feed in a text and escape sequences go
+  as is. Claude Code reads text and needs none of this.
+
+  After the first such event the pseudoconsole loses some keys written as bytes,
+  or makes others of them: a lone Esc and ESC DEL never arrive, a lone line feed
+  comes as Ctrl+Enter, 0x1f as Ctrl+Shift+- and NUL as Ctrl+Shift+2. So Esc,
+  Alt+Backspace, Ctrl+J, Ctrl+/ and Ctrl+Space go as events too (`screen.rs`
+  `key_event`), but only as the key a person pressed. Bytes alone do not say that,
+  so it is decided where the keys come in, not in the writer (`control.rs`
+  `pressed`, called by `take_keys`):
+  - the write is that key and nothing else. The window makes one write of each
+    key and of each paste, so an Esc that begins a sequence, or a line feed in a
+    text, has the rest beside it;
+  - the window did not label the write as the terminal's own answer (`reply`), so
+    a part of an answer is none, whatever it holds;
+  - text a person types or composes with an input method has no control character
+    (the window's `keys::text`), nor has a paste but tab and Enter;
+  - text Tonarius types (`PtyManager::write`) does not come this way. Its line
+    feeds stay new lines of the text.
+
+  The Esc with which Tonarius asks Codex to quit is made an event the same way.
+  An event is an escape sequence to the writer, which lets it pass.
 - Codex's thread is found by the terminal title: Tonarius starts it with
   `-c tui.terminal_title=["thread-id"]` and reads OSC 0/2 off the output
   ([providers](providers.md#reading-a-codex-session)).

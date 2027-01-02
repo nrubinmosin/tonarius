@@ -472,9 +472,9 @@ pub(super) fn run() -> Result<()> {
             Provider::Claude => {
                 crate::claude::trust::trust_folder(account, cwd)?;
                 let models = crate::claude::models::from_cli(account).ok_or("fake Claude model probe failed")?;
-                assert!(models.signed_in && models.models.iter().any(|m| m.slug == MODEL));
+                assert!(models.auth == crate::claude::models::ModelAuth::Subscription && models.models.iter().any(|m| m.slug == MODEL));
             }
-            Provider::Codex => assert!(crate::codex::models::models_for(account).iter().any(|m| m.slug == MODEL)),
+            Provider::Codex => assert!(crate::codex::models::models_for(account).models.iter().any(|m| m.slug == MODEL)),
         }
         let main = chat(provider, account, cwd, None)?;
         let id = &main.0;

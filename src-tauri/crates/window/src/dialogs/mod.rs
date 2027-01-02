@@ -62,7 +62,6 @@ use std::rc::Rc;
 /// in tonarius_lib holds the host's dispatch to these too).
 pub mod cmd {
     pub const CLAUDE_DEFAULTS: &str = "claude_defaults";
-    pub const CLAUDE_DEFAULT_MODEL: &str = "claude_default_model";
     pub const CLAUDE_MODELS: &str = "claude_models";
     pub const CODEX_DEFAULTS: &str = "codex_defaults";
     pub const CODEX_MODELS: &str = "codex_models";
@@ -96,7 +95,6 @@ pub mod cmd {
 
     pub const CALLED: &[&str] = &[
         CLAUDE_DEFAULTS,
-        CLAUDE_DEFAULT_MODEL,
         CLAUDE_MODELS,
         CODEX_DEFAULTS,
         CODEX_MODELS,
@@ -121,7 +119,7 @@ pub mod cmd {
     ];
 }
 
-actions!(tonarius_dialog, [Close, Confirm]);
+actions!(tonarius_dialog, [Confirm]);
 
 /// The key context every dialog's frame sets.
 pub(crate) const CONTEXT: &str = "TonariusDialog";
@@ -129,13 +127,13 @@ pub(crate) const CONTEXT: &str = "TonariusDialog";
 const ROUND_KEYS: &str = "TonariusDialog TonariusRound";
 pub(crate) const ROUND_CONTEXT: &str = "TonariusRound";
 
-/// Esc closes the dialog up; Enter does what its main button does. With a
-/// drop-down list open in it, either closes the list alone. Enter is the
+/// Enter does what the main button of the dialog up does, and Esc closes the
+/// dialog (`TonariusWindow::escape_down`, which knows a held key's repeats).
+/// With a drop-down list open in it, either closes the list alone. Enter is the
 /// control's that the keyboard is on in the new-chat dialog (new_chat/keys.rs)
 /// and in a request, which has no main button (keys.rs).
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("escape", Close, Some(CONTEXT)),
         KeyBinding::new("enter", Confirm, Some(CONTEXT)),
         // The component root's own Tab would walk out into the window below;
         // these go round their own controls (new_chat/keys.rs, keys.rs).
@@ -652,7 +650,7 @@ impl DialogLayer {
     }
 
     /// Esc: the dialog says whether it may go (a list open, a chat being made).
-    fn ask_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ask_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let go = match &self.open {
             Some(Dialog::NewChat(v)) => v.update(cx, |v, cx| v.may_close(window, cx)),
             Some(Dialog::Helpers(v)) => v.update(cx, |v, cx| v.may_close(cx)),
@@ -697,6 +695,24 @@ pub(crate) fn window(cx: &App) -> Option<gpui::AnyWindowHandle> {
 
 pub(crate) fn showing(cx: &App) -> bool {
     cx.try_global::<Layer>().and_then(|l| l.0.upgrade()).is_some_and(|layer| layer.read(cx).open.is_some())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ModelRefresh {
+    provider: crate::term::paste::Provider,
+    pub(crate) account_path: Option<String>,
+    #[serde(default)]
+    catalog_ready: bool,
+}
+
+pub(crate) fn model_refresh(payload: serde_json::Value, origin: crate::host::Attachment, cx: &mut App) {
+    let Ok(event) = serde_json::from_value(payload) else { return };
+    if let Some(layer) = cx.try_global::<Layer>().and_then(|l| l.0.upgrade())
+        && let Some(Dialog::NewChat(chat)) = &layer.read(cx).open
+    {
+        chat.clone().update(cx, |chat, cx| chat.model_refresh(&origin, &event, cx));
+    }
 }
 
 pub(crate) fn bind_guest(models: &Models, cx: &mut App) {
@@ -887,7 +903,6 @@ impl Render for DialogLayer {
                 CONTEXT
             })
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Close, window, cx| this.ask_close(window, cx)))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm(window, cx)))
             .absolute()
             .top(crate::title_bar::height())

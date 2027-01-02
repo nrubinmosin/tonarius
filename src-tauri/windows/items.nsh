@@ -20,6 +20,8 @@ Var TonariusItemPlace
 Var TonariusItemAccess
 ; 1 where the first item may itself be a link, to be taken away.
 Var TonariusItemMayBeLink
+; 1 where the item to delete is a file of Tonarius's: a folder of its name stays.
+Var TonariusItemFileOnly
 ; What comes back: -1 for the handle when it could not be opened or is not
 ; where it is meant to be, and then why: Windows' error, "link", "moved" or
 ; "unnamed", where its drive does not tell where anything is.
@@ -35,6 +37,7 @@ Var TonariusItemForm
 
 ; What stays though it was to go, for the person: a line each.
 Var TonariusLeft
+Var TonariusLeftCount
 Var TonariusLeftLink
 Var TonariusLeftMore
 
@@ -185,6 +188,10 @@ Function ${UN}TonariusLeaveItem
     StrCpy $0 "$TonariusItem (it is not where it was)"
   ${ElseIf} $TonariusItemError == "other"
     StrCpy $0 "$TonariusItem (another Tonarius's)"
+  ${ElseIf} $TonariusItemError == "held"
+    StrCpy $0 "$TonariusItem (something of yours is in it, or may be)"
+  ${ElseIf} $TonariusItemError == "stray"
+    StrCpy $0 "$TonariusItem (not known to be Tonarius's)"
   ${ElseIf} $TonariusItemError == "unnamed"
     StrCpy $0 "$TonariusItem (its drive does not tell where it is)"
   ${ElseIf} $TonariusItemError == "long"
@@ -196,7 +203,17 @@ Function ${UN}TonariusLeaveItem
     StrCpy $0 "$TonariusItem (Windows error $TonariusItemError)"
   ${EndIf}
   DetailPrint "Left as it is: $0"
+  IntOp $TonariusLeftCount $TonariusLeftCount + 1
   Push $1
+  !if "${UN}" == "un."
+    ; All of them, for the last page (uninstall.nsh).
+    InitPluginsDir
+    FileOpen $1 "$PLUGINSDIR\left.txt" a
+    FileSeek $1 0 END
+    FileWriteUTF16LE $1 "$0$\n"
+    FileClose $1
+    ClearErrors
+  !endif
   StrLen $1 "$TonariusLeft$0"
   ${If} $1 < 500
     StrCpy $TonariusLeft "$TonariusLeft$\n$0"
@@ -242,6 +259,14 @@ Function ${UN}TonariusDeleteItem
   ${EndIf}
   StrCpy $1 $TonariusItemHandle
   StrCpy $2 $TonariusItemPlace
+  IntOp $3 $TonariusItemAttributes & 0x10 ; FILE_ATTRIBUTE_DIRECTORY
+  ${If} $3 <> 0
+  ${AndIf} $TonariusItemFileOnly = 1
+    !insertmacro TonariusCloseItem
+    StrCpy $TonariusItemError "stray"
+    Call ${UN}TonariusLeaveItem
+    Goto done
+  ${EndIf}
   IntOp $3 $TonariusItemAttributes & 0x410 ; FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY
   ${If} $3 = 0x10
     ClearErrors
@@ -335,6 +360,13 @@ FunctionEnd
     Call ${UN}TonariusDeleteItem
   ${EndIf}
   Pop $R0
+!macroend
+
+; The same for PATH, a file: a folder of that name is not this install's.
+!macro TonariusRemoveFile UN PATH
+  StrCpy $TonariusItemFileOnly 1
+  !insertmacro TonariusRemove "${UN}" "${PATH}"
+  StrCpy $TonariusItemFileOnly 0
 !macroend
 
 ; What the setup makes private: how many items it could not, the first of them

@@ -1,6 +1,6 @@
 # Agents: sessions that run sessions
 
-A chat created with **Tonarius tools** ticked (off by default) gets Tonarius as an MCP
+A chat created with **Tonarius tools** ticked (on by default) gets Tonarius as an MCP
 server, and with it tools, each named for the thing it acts on and what it does
 (`tonarius_<resource>_<verb>`; a `list` gives compact rows, a `get` one item whole):
 `tonarius_session_list`, `tonarius_session_get`, `tonarius_session_spawn`, `tonarius_session_send`,

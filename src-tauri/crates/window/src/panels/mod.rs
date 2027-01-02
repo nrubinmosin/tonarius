@@ -122,6 +122,8 @@ pub mod cmd {
     pub const CLI_STATUS: &str = "cli_status";
     pub const CLI_VERSIONS: &str = "cli_versions";
     pub const CLI_UPDATE_NOW: &str = "cli_update_now";
+    /// `{ provider, version }`: the person's yes to that version.
+    pub const CLI_INSTALL: &str = "cli_install";
     pub const CLI_ROLL_BACK: &str = "cli_roll_back";
 
     /// The window's own (`crate::cmd`): the chat list asks for it too.
@@ -262,6 +264,7 @@ pub mod cmd {
         CLI_STATUS,
         CLI_VERSIONS,
         CLI_UPDATE_NOW,
+        CLI_INSTALL,
         CLI_ROLL_BACK,
         CREATE_ACCOUNT,
         ACCOUNT_SELECTORS,
@@ -387,7 +390,7 @@ impl Default for Prefs {
 
 impl Default for NewChatStart {
     fn default() -> Self {
-        NewChatStart { worktree: true, tools: false }
+        NewChatStart { worktree: false, tools: true }
     }
 }
 
@@ -700,19 +703,15 @@ impl Open {
     }
 }
 
-actions!(tonarius_panel, [Close, Save]);
+actions!(tonarius_panel, [Save]);
 
 /// The key context every panel's frame sets.
 pub(crate) const CONTEXT: &str = "TonariusPanel";
 
-/// Esc closes the panel up (a panel with a question open, or an editor with
-/// unsaved text, takes it first); Ctrl+S (Cmd+S on macOS) saves the text
-/// in the library or account settings editor.
+/// Ctrl+S (Cmd+S on macOS) saves the text in the library or account settings
+/// editor. Esc is the root's (`TonariusWindow::escape_down`).
 pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("escape", Close, Some(CONTEXT)),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, Save, Some(CONTEXT)),
-    ]);
+    cx.bind_keys([KeyBinding::new(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, Save, Some(CONTEXT))]);
 }
 
 /// The layer the panels sit on, over the whole window (root.rs): nothing at
@@ -826,16 +825,14 @@ impl PanelLayer {
         }
     }
 
-    /// Esc, or a click on the scrim: the panel says whether it may go
-    /// (a question open, text not saved).
+    /// The sign-in terminal has the keyboard: Esc is its CLI's.
+    pub(crate) fn login_has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        matches!(&self.open, Some(Open::Accounts(v)) if v.read(cx).login_has_keyboard(window, cx))
+    }
+
+    /// Esc: the panel says whether it may go (a question open, text not
+    /// saved).
     pub(crate) fn ask_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The sign-in terminal has the keyboard: Esc is its CLI's.
-        if let Some(Open::Accounts(v)) = &self.open
-            && v.read(cx).login_has_keyboard(window, cx)
-        {
-            cx.propagate();
-            return;
-        }
         if self.may_go(window, cx) {
             self.close(cx);
         }
@@ -1183,7 +1180,6 @@ impl Render for PanelLayer {
                     }
                 })
             })
-            .on_action(cx.listener(|this, _: &Close, window, cx| this.ask_close(window, cx)))
             .absolute()
             .top(crate::title_bar::height())
             .left_0()

@@ -113,6 +113,13 @@ fn write_record(dir: &Path, job: &Record) {
     }
 }
 
+/// A job's record in the data folder `data`, for uninstall/own.rs.
+#[cfg(test)]
+pub(crate) fn record_for_test(data: &Path, id: &str) {
+    let record = Record { id: id.into(), mark: mark_of(id), boot: None, container_start: None, also: None, since: 0, leaders: Vec::new() };
+    write_record(&data.join(records_dir().file_name().unwrap()), &record);
+}
+
 /// A job let go of must not be there for the next core to end.
 fn remove_record(dir: &Path, mark: &str) {
     let path = record_file(dir, mark);

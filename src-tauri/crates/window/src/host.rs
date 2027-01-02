@@ -631,6 +631,8 @@ pub mod event {
     pub const HELPER_APPROVAL: &str = "helper-approval://ask";
     /// A chat in an environment has a file for This PC (`file_copy::wire::Event`).
     pub const FILE_COPY: &str = "file-copy://ask";
+    /// A CLI was installed or an account finished signing in on this core.
+    pub const MODEL_REFRESH: &str = "models://refresh";
 
     /// Every event the inbox takes beside the desktop's and the status bar's
     /// (`desktop::event`, `status::event`); any other is dropped before it is
@@ -656,6 +658,7 @@ pub mod event {
         DOCKER_HELD,
         HELPER_APPROVAL,
         FILE_COPY,
+        MODEL_REFRESH,
     ];
     /// Of those, the ones where only the latest counts: one waits in the
     /// inbox at most, a newer replacing it, and where the payload carries a

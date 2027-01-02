@@ -25,6 +25,15 @@ pub fn plugin_name(slug: &str) -> String {
     format!("{PLUGIN_PREFIX}{slug}")
 }
 
+/// Whether the folder `dir` is a plugin `write_plugins` made, by the name its
+/// manifest has.
+pub(crate) fn is_plugin(dir: &Path) -> bool {
+    let manifest = crate::boundary::read_settings_file(&dir.join(".claude-plugin").join("plugin.json"), crate::boundary::SETTINGS_MAX);
+    let manifest = manifest.ok().flatten().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let slug = dir.file_name().and_then(|name| name.to_str());
+    manifest.zip(slug).is_some_and(|(manifest, slug)| manifest["name"] == plugin_name(slug))
+}
+
 /// One library folder's skills for one session, with the files each has now:
 /// the plugin `tonarius-<slug>`, its skills listed as `tonarius-<slug>:<skill>`.
 #[derive(Default, Debug, PartialEq, Clone)]

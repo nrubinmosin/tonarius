@@ -235,7 +235,20 @@ field. The waiting texts of Settings → New chats have a capability of their ow
 beside it (`seed.rs` `CAPABILITIES`): both a launch envelope and a live update
 leave them out for a core that has none, which would refuse either whole. The
 Library's hooks have the third, for the list in the envelope and for control
-v6 ([library](library.md#hooks-in-environments)). A host without them sends the plain v4 envelope and a guest keeps
+v6 ([library](library.md#hooks-in-environments)). The CLI updates setting has the
+fourth (`cliUpdates` in the same document). The guest writes it to no file of
+its own, which a session there could change: `cli/consent.rs` keeps it in
+memory, as `ask` until the first delivery and from a host that sends none. Under
+`automatic` it permits an install only while a control link that has brought a
+delivery is open (`control.rs` `session`, `consent::linked`): after a break the
+setting told last may be out of date, so a pass holds off, one in the middle of a
+download or a probe stops before its next step, and it runs again once
+settings have come over the new link. While This PC's settings do not read, its
+observer sends once what it read last with `ask` in it (`seed.rs`
+`Snapshot::asking`, `monitor.rs` `Delivery::bring`), and the delivery goes on
+showing as failed. A yes for an environment's CLI is
+`cli_install` on the window's own link to that core
+([ADR-0054](../adr/0054-a-cli-is-installed-on-the-persons-yes.md)). A host without them sends the plain v4 envelope and a guest keeps
 installed environment text and cached facts. The seeded launch supplies the environment
 name as a fallback. The guest checks the ID, size, and connection order
 of each snapshot. It retains a private
@@ -824,6 +837,13 @@ an offer. An offer belongs to one registry entry, by its fingerprint, and goes
 as the entry changes, which it can do with no event of its own (a proxy made
 again just after a rollback). The `Store` asks once more for each entry that it
 has not asked for, and reads a row again whose offer came for a newer entry.
+Each of these looks is the window's own (`manual: false`). With `appUpdates`
+`never`, or a `settings.json` that does not read, the host then has the core ask
+nobody and answers `updatesOff`, the reason, which the panel shows
+(native/environments.rs `list_with`). `manual: true` comes from **Check now** over the
+panel, **Check again** after a look that failed, and **Check again** on the page of a
+mismatched environment; what it found stays (`offers_kept`) for the entries it
+was made for until the next look or the next core.
 Per-target native busy entries and the coordinator's
 target lock exclude competing maintenance. Quit still uses the coordinator's
 existing shutdown admission and recovery journals.

@@ -168,9 +168,8 @@ impl Fixture<'_> {
         self.host.calls().iter().filter(|(c, _)| !crate::status::cmd::CALLED.contains(&c.as_str())).count()
     }
 
-    /// Esc, as the panel's key context takes it.
     fn escape(&mut self) {
-        self.cx.dispatch_action(super::Close);
+        self.cx.simulate_keystrokes("escape");
         self.cx.run_until_parked();
     }
 
@@ -1162,7 +1161,7 @@ fn a_clis_check_goes_to_the_host_and_its_pass_is_followed(cx: &mut TestAppContex
     let versions = f.calls(cmd::CLI_VERSIONS).len();
     // The pass, as `cli://status` tells it.
     let status =
-        |phase: &str| json!({ "provider": "codex", "phase": phase, "version": "0.170.0", "latest": "0.171.0", "got": 5, "total": 10 });
+        |phase: &str| json!({ "provider": "codex", "phase": phase, "version": "0.170.0", "target": "0.171.0", "got": 5, "total": 10 });
     assert!(f.mailbox.event(super::event::CLI_STATUS, status("downloading")));
     f.cx.run_until_parked();
     assert_eq!(s.read_with(f.cx, |v, _| crate::settings::cli_line(v, Provider::Codex)).as_deref(), Some("Downloading 0.171.0: 50%"));
@@ -1698,6 +1697,25 @@ fn escape_leaves_the_events_then_the_hook_form_then_library(cx: &mut TestAppCont
     }
     assert!(panel.update_in(f.cx, |v, window, cx| v.may_close(window, cx)));
     assert!(f.calls(cmd::CHANGE_ACCOUNT_HOOK).is_empty());
+}
+
+#[gpui::test]
+fn a_held_escape_leaves_one_of_them(cx: &mut TestAppContext) {
+    let mut f = hooks_of(cx, "claude", "work");
+    hooks_act(&mut f, "add", "");
+    let panel = f.library();
+    panel.update(f.cx, |v, cx| v.toggle_menu("lib-hook-events", cx));
+    f.cx.run_until_parked();
+    let keystroke = gpui::Keystroke::parse("escape").unwrap();
+    for (form, library, what) in [(true, true, "the events"), (false, true, "the form"), (false, false, "Library")] {
+        for is_held in [false, true, true, true] {
+            f.cx.simulate_event(gpui::KeyDownEvent { keystroke: keystroke.clone(), is_held, prefer_character_input: false });
+            f.cx.run_until_parked();
+        }
+        f.cx.simulate_event(gpui::KeyUpEvent { keystroke: keystroke.clone() });
+        let left = (panel.read_with(f.cx, |v, cx| v.hook_form_open(cx)), f.open().is_some());
+        assert_eq!(left, (form, library), "{what}");
+    }
 }
 
 #[gpui::test]
@@ -2643,6 +2661,14 @@ fn the_sign_in_close_box_is_reachable_from_every_keyboard_state(cx: &mut TestApp
             f.host.sends_of(crate::cmd::WRITE_SESSION).iter().filter(|a| a["id"] == id).map(|a| a["data"].as_str().unwrap()).collect();
         assert_eq!(writes, "\t\x1b[Z\x1b");
         assert!(terminal_has_keyboard(&mut f));
+        // A peek under it takes neither Esc nor Shift+Esc from it.
+        let board = f.view.read_with(f.cx, |v, _| v.models().workspace.clone());
+        let peek = Some(crate::state::Peek::Chat("c-notes".into()));
+        board.update(f.cx, |w, _| w.state.peek = peek.clone());
+        f.cx.simulate_keystrokes("escape shift-escape");
+        let sent = f.host.sends_of(crate::cmd::WRITE_SESSION);
+        assert_eq!(sent.iter().filter(|a| a["id"] == id && a["data"] == "\x1b").count(), 3);
+        assert_eq!(board.update(f.cx, |w, _| w.state.peek.take()), peek);
         exit_of(&mut f, id, 1);
         f.cx.simulate_keystrokes("escape");
         assert!(a.read_with(f.cx, |v, _| v.login().is_some()), "the failed terminal keeps its output and focus");

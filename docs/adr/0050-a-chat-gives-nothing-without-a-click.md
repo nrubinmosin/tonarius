@@ -1,6 +1,8 @@
 # ADR-0050: A chat reads Tonarius's settings, and gives nothing without a click
 
-- **Status:** Accepted, amended by [ADR-0053](0053-a-request-outlives-its-call.md)
+- **Status:** Accepted, amended by [ADR-0053](0053-a-request-outlives-its-call.md),
+  and by [ADR-0054](0054-a-cli-is-installed-on-the-persons-yes.md), which adds the
+  choices on updates and the yes to a CLI version, the person's alone
 - **Date:** 2026-12-25
 
 ## Context
