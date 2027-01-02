@@ -66,6 +66,9 @@ impl NewChat {
             })
             .ok()
             .flatten()?;
+        if self.temp.fresh && next.read(cx).models.workspace == self.models.workspace {
+            next.update(cx, |v, cx| v.choose_new(cx));
+        }
         self.stage = Stage::Retired;
         self.browser = None;
         self._subs.clear();

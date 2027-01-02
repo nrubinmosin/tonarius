@@ -155,6 +155,7 @@ const OWN_NAMES: &[&str] = &[
     // The installer's, beside the exe (windows/installer.nsi). Lowercase:
     // names are compared so.
     "third-party-notices.txt",
+    crate::temp_folders::RECORDS,
     "tied-jobs",
     // Records this version could not read (records.rs).
     crate::records::ASIDE,

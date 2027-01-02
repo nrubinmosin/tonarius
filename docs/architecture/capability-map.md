@@ -180,6 +180,10 @@ The commands the window passes to a core (`corecmd.rs` `COMMANDS`).
 | `codex_defaults` | Reads what a Codex start would use | none: automatic in New chat (window crate `dialogs/`) | `tonarius_account_get` (a helper's defaults) | both |
 | `codex_models` | Reads Codex's models | none: automatic in New chat (window crate `dialogs/`) | `tonarius_account_get` | both |
 | `chat_folder_check` | Says why a folder would not do before **Start chat** | none: automatic in New chat (window crate `dialogs/new_chat.rs`) | none: the dialog's own check (`pty/folder.rs`) | both |
+| `temporary_folders` | Lists the folders Tonarius made for chats, where the window's chat list is whole, and where new ones go | none: automatic in New chat, in **Delete…** of a chat and on Settings → **Disk space** (window crate `temp_folders.rs`) | none: which of them have no chat is told by the window's own list of chats (`temp_folders.rs`) | both |
+| `temporary_folder_make` | Makes one | New chat → **Temporary folder** → **Start chat** | none: it has no MCP entry (threat model B2) | both |
+| `temporary_folder_size` | Says how much is in one | none: automatic on Settings → Disk space (window crate `settings/disk.rs`) | none: the page's own read (window crate `settings/disk.rs`) | both |
+| `temporary_folder_delete` | Deletes one and all in it | Settings → Disk space → **Delete…** → **Delete folder**; Delete… of its chat → **Delete chat and folder** | none: it deletes a person's files (threat model B2) | both |
 | `claude_folder_trusted` | Reads whether an account trusts a folder | none: automatic in New chat (window crate `dialogs/`) | none: the dialog's own check (window crate `dialogs/`) | both |
 | `claude_trusted_folders` | Lists the folders a Claude Code account trusts, and what the CLI does in each without its mark | Accounts → a Claude Code account → **Trusted folders** | `tonarius_settings_get` (the folders marked as trusted, on This PC, for one account asked for by name and open to agents, ADR-0050) | both |
 | `list_accounts` | Lists the accounts | **Accounts** and every account picker (automatic) | `tonarius_account_list` (only accounts agents may use) | both |
@@ -203,11 +207,11 @@ The commands the window's host answers itself (`native.rs` and `native/`).
 | --- | --- | --- | --- | --- |
 | `core_state` | Reads how the link to the core stands | the core banner and Settings → Updates → **What runs your sessions** (automatic) | none: the window's own link to its core (`native.rs`) | both |
 | `core_restart` | Replaces the core; its sessions quit and resume | Tonarius core → **Restart** or **Start**; the banner's **Restart the core** | none: it stops the person's chats (threat model §3) | This PC |
-| `window_state` | Reads the saved panes and boards | none: automatic at start (window crate) | none: the window's own layout (`native.rs`) | both |
+| `window_state` | Reads the saved panes and boards and acknowledges a chat list loss notice | automatic at start, **OK** on the notice (window crate) | none: the window's own state (`native.rs`) | both |
 | `flush_window_state` | Writes them out before the window goes | none: automatic (window crate) | none: the window's own layout (`native.rs`) | both |
 | `save_window_state` | Saves them as they change | none: automatic (window crate) | none: the window's own layout (`native.rs`) | both |
 | `read_text_file` | Reads a file for the viewer | **Ctrl**+click (**Cmd** on macOS) on a file path in a chat; the viewer's **Reload** | none: the window's own viewer (`native/target.rs` `owns_desktop`) | This PC |
-| `open_session_folder` | Opens a session's folder in the file manager | Properties → **Open** | none: desktop launchers are not endpoint commands (threat model B2) | This PC |
+| `open_session_folder` | Opens a session's folder in the file manager | Properties → **Open**; Settings → Disk space → **Open** | none: desktop launchers are not endpoint commands (threat model B2) | This PC |
 | `open_linked_folder` | Opens a folder a terminal names in the file manager | **Ctrl**+click (**Cmd** on macOS) on a folder path in a chat | none: desktop launchers are not endpoint commands (threat model B2) | This PC |
 | `open_text_file_folder` | Opens the viewed file's folder | the viewer's **Open folder** | none: desktop launchers are not endpoint commands (threat model B2) | This PC |
 | `open_text_file_editor` | Opens the viewed file in the editor | the viewer's **Open in editor**; the core banner's **Open the file** (Tonarius's settings file) | none: desktop launchers are not endpoint commands (threat model B2) | This PC |

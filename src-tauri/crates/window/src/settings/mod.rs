@@ -8,6 +8,7 @@
 //! Long work (a CLI's check, an update's download) says where it is in
 //! words; nothing spins.
 
+mod disk;
 mod parts;
 pub(crate) mod signal;
 mod updates;
@@ -33,11 +34,12 @@ pub enum Page {
     Helpers,
     Trust,
     Pc,
+    Disk,
     Updates,
 }
 
 impl Page {
-    pub const ALL: [Page; 6] = [Page::Window, Page::Chats, Page::Helpers, Page::Trust, Page::Pc, Page::Updates];
+    pub const ALL: [Page; 7] = [Page::Window, Page::Chats, Page::Helpers, Page::Trust, Page::Pc, Page::Disk, Page::Updates];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -46,6 +48,7 @@ impl Page {
             Page::Helpers => "Helpers",
             Page::Trust => "Trusted folders",
             Page::Pc => "This PC",
+            Page::Disk => "Disk space",
             Page::Updates => "Updates",
         }
     }
@@ -57,6 +60,7 @@ impl Page {
             Page::Helpers => "helpers",
             Page::Trust => "trust",
             Page::Pc => "pc",
+            Page::Disk => "disk",
             Page::Updates => "updates",
         }
     }

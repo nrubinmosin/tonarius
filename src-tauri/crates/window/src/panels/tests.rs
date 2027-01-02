@@ -5,6 +5,8 @@
 mod accounts_page;
 mod accounts_targets;
 #[cfg(debug_assertions)]
+mod disk;
+#[cfg(debug_assertions)]
 mod environment_refusals;
 mod library_environment;
 mod library_hooks;

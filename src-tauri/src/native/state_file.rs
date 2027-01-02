@@ -22,6 +22,7 @@
 //!   on Unix the single instance's lock makes it at start, so the writer
 //!   often finds it there and would never have synced its entry).
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,7 @@ use tonarius_window::state::{Lost, WindowState};
 /// list and the copies kept of it.
 pub(crate) const DIR: &str = "window";
 const FILE: &str = "chats.json";
+const LOSS: &str = "chats.loss.json";
 /// The largest chat list read, and so the largest written: far past any real
 /// one, short of a file that is not one being read whole.
 const MAX: u64 = 64 << 20;
@@ -39,7 +41,7 @@ const MAX: u64 = 64 << 20;
 /// Whether a file in `DIR` is of Tonarius's making, by its name: the list, or what
 /// `fresh_name` gives.
 pub(crate) fn is_own(name: &str) -> bool {
-    name == FILE || ["kept", "unreadable"].iter().any(|what| is_copy(name, what))
+    name == FILE || name == LOSS || ["kept", "unreadable"].iter().any(|what| is_copy(name, what))
 }
 
 fn is_copy(name: &str, what: &str) -> bool {
@@ -149,6 +151,65 @@ fn fresh_name(dir: &Path, what: &str) -> PathBuf {
     dir.join(format!("chats.{what}-{secs}-{}.json", crate::secret::random_hex(3)))
 }
 
+#[derive(Default, Deserialize, Serialize)]
+struct Loss {
+    /// Also the identity of this notice. Empty if the marker itself did not read.
+    copy: String,
+    /// Why a list that read in part was copied, or None if it was put aside whole.
+    what: Option<String>,
+    acknowledged: bool,
+}
+
+impl Loss {
+    fn read(dir: &Path) -> Option<Self> {
+        match crate::secret::read_private(&dir.join(LOSS), 128 << 10) {
+            Ok(None) => None,
+            Ok(Some(bytes)) => Some(serde_json::from_slice(&bytes).unwrap_or_default()),
+            Err(_) => Some(Self::default()),
+        }
+    }
+
+    fn write(&self, dir: &Path) -> io::Result<()> {
+        sync_parent_once(dir)?;
+        crate::secret::write_private_synced(&dir.join(LOSS), &serde_json::to_vec(self)?)
+    }
+
+    fn show(&self, answer: &mut Value) {
+        if self.acknowledged {
+            answer["lossAcknowledged"] = json!(true);
+            return;
+        }
+        answer["lossMark"] = json!(self.copy);
+        if let Some(what) = &self.what {
+            answer["kept"] = json!(self.copy);
+            answer["keptReason"] = json!(what);
+        } else if !self.copy.is_empty() {
+            answer["aside"] = json!(self.copy);
+        }
+    }
+}
+
+/// Reads and acknowledgments share a lock. An OK for one notice cannot clear a
+/// newer notice, and a repair cannot replace the list before its loss is recorded.
+pub(super) fn call(data: &Path, guest: bool, args: &Value) -> Result<Value, String> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(copy) = args.get("acknowledgeLoss").and_then(Value::as_str) {
+        let dir = data.join(DIR);
+        if let Some(mut loss) = Loss::read(&dir) {
+            if loss.copy != copy {
+                return Err("The notice has changed. Read the chat list again.".into());
+            }
+            if !loss.acknowledged {
+                loss.acknowledged = true;
+                loss.write(&dir).map_err(|e| e.to_string())?;
+            }
+        }
+        return Ok(Value::Null);
+    }
+    Ok(if guest { load_guest(data) } else { load(data) })
+}
+
 /// `window_state`'s answer (tonarius_window's `cmd::WINDOW_STATE`) for the data
 /// dir `data`.
 pub(super) fn load(data: &Path) -> Value {
@@ -165,9 +226,17 @@ pub(super) fn load_guest(data: &Path) -> Value {
 fn load_for(data: &Path, guest: bool) -> Value {
     let dir = data.join(DIR);
     let file = dir.join(FILE);
+    let mut loss = Loss::read(&dir);
+    let shown = |loss: Option<Loss>, saved: Value| {
+        let mut answer = json!({ "saved": saved });
+        if let Some(loss) = loss {
+            loss.show(&mut answer);
+        }
+        answer
+    };
     let bytes = match read(&file) {
         Ok(Some(bytes)) => bytes,
-        Ok(None) => return json!({ "saved": null }),
+        Ok(None) => return shown(loss, Value::Null),
         Err(e) => return json!({ "readError": format!("{}: {e}", file.display()) }),
     };
     let value = match serde_json::from_slice::<Value>(&bytes) {
@@ -178,10 +247,14 @@ fn load_for(data: &Path, guest: bool) -> Value {
                 return json!({ "readError": format!("{} does not read ({why}). Restore the file and retry.", file.display()) });
             }
             let aside = fresh_name(&dir, "unreadable");
+            let loss = Loss { copy: aside.display().to_string(), ..Loss::default() };
+            if let Err(e) = loss.write(&dir) {
+                return json!({ "readError": format!("{} does not read ({why}) and its loss could not be recorded: {e}", file.display()) });
+            }
             return match std::fs::rename(&file, &aside) {
                 Ok(()) => {
                     crate::log::warn("window", &format!("the chat list does not read ({why}), put aside as {}", aside.display()));
-                    json!({ "saved": null, "aside": aside.display().to_string() })
+                    shown(Some(loss), Value::Null)
                 }
                 Err(e) => json!({ "readError": format!("{} does not read ({why}) and could not be put aside: {e}", file.display()) }),
             };
@@ -190,18 +263,28 @@ fn load_for(data: &Path, guest: bool) -> Value {
     let Some((_, lost)) = WindowState::read(&value) else {
         return json!({ "readError": format!("{} holds no chat list", file.display()) });
     };
-    let mut answer = json!({ "saved": value });
     if lost.any() {
         match keep(&dir, &bytes) {
             Ok(kept) => {
                 crate::log::warn("window", &format!("the chat list did not all read ({}), kept as {}", lost.words(), kept.display()));
-                answer["kept"] = kept.display().to_string().into();
+                let copy = kept.display().to_string();
+                if guest && lost.catalog_incomplete() {
+                    // The guest window refuses this catalog and keeps its source intact.
+                    return json!({ "saved": value, "kept": copy });
+                }
+                if loss.as_ref().is_none_or(|old| old.copy != copy) {
+                    let new = Loss { copy, what: Some(lost.words()), acknowledged: false };
+                    if let Err(e) = new.write(&dir) {
+                        return json!({ "readError": format!("{} did not all read and its loss could not be recorded: {e}", file.display()) });
+                    }
+                    loss = Some(new);
+                }
             }
             // Not to be written over unseen: the window waits for a read.
             Err(e) => return json!({ "readError": format!("{} did not all read and could not be copied aside: {e}", file.display()) }),
         }
     }
-    answer
+    shown(loss, value)
 }
 
 /// A copy of `bytes` kept in `dir`, where it stays; one kept before with
@@ -390,9 +473,41 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), text);
         assert_eq!(chats_of(&answer), 1);
         assert_eq!(load(&data)["kept"], answer["kept"], "the same copy");
-        // A list that reads whole keeps nothing.
+        // A new save cannot acknowledge the notice, even though it reads whole.
         write(&data, &list(2)).unwrap();
-        assert!(load(&data).get("kept").is_none());
+        assert_eq!(load(&data)["kept"], answer["kept"]);
+        assert!(call(&data, false, &json!({ "acknowledgeLoss": "stale" })).is_err());
+        call(&data, false, &json!({ "acknowledgeLoss": answer["lossMark"] })).unwrap();
+        assert!(load(&data).get("lossMark").is_none());
+        // The same partial list still on disk need not be acknowledged a second time.
+        write(&data, &text).unwrap();
+        assert!(load(&data).get("lossMark").is_none());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_list_put_aside_stays_lost_until_acknowledged_even_with_a_new_list() {
+        let data = scratch("aside-ack");
+        write(&data, "{").unwrap();
+        let first = load(&data);
+        assert_eq!(load(&data)["lossMark"], first["aside"]);
+        write(&data, &list(0)).unwrap();
+        assert!(first["aside"].is_string());
+        assert_eq!(load(&data)["aside"], first["aside"]);
+        call(&data, false, &json!({ "acknowledgeLoss": first["lossMark"] })).unwrap();
+        assert!(load(&data).get("aside").is_none());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn an_unreadable_loss_marker_is_a_loss_notice_for_its_own_list() {
+        let data = scratch("unreadable-loss");
+        write(&data, &list(2)).unwrap();
+        crate::secret::write_private_synced(&data.join(DIR).join(LOSS), b"{").unwrap();
+        assert_eq!(load_guest(&data)["lossMark"], "");
+        assert_eq!(chats_of(&load_guest(&data)), 2);
+        call(&data, true, &json!({ "acknowledgeLoss": "" })).unwrap();
+        assert!(load_guest(&data).get("lossMark").is_none());
         let _ = std::fs::remove_dir_all(&data);
     }
 }

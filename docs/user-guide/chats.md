@@ -129,7 +129,9 @@ for the folder. Flipping one is for that chat only: **Back** undoes it, and
 the other as it was. Kept as Settings has both anyway, the folder goes back
 to following Settings. Picking another folder starts the boxes the way that
 one does, and a chat made with Ctrl+Shift+N takes that start.
-The folders are listed by name in alphabetical order, each with where it is
+The first row, **Temporary folder**, gives the chat a new empty folder
+([below](#a-chat-in-a-temporary-folder)). Under **Recent folders** are the folders
+Tonarius knows, by name in alphabetical order, each with where it is
 and how many chats it holds, the selected one highlighted where it stands.
 New chat selects the folder you opened it on, the last folder you made a
 chat in there, or the only listed folder. With none selected the page says
@@ -421,6 +423,68 @@ when you need to choose a folder or account. Quick chat passes no setting, so
 the CLI goes by its own files, and uses the folder's saved choices for worktree and Tonarius tools. A new
 chat opens in a free pane or grows the board when **Auto-tile** is on. If
 there is no room to add a pane, the chat opens full size over the board.
+
+### A chat in a temporary folder
+
+For a question or a trial that belongs to no project, choose **Temporary folder**,
+the first row of the list. Tonarius makes an empty folder as you click **Start chat**,
+not before: a page you cancel leaves none. It is named for the day, as in
+`chat-2027-01-02-3fa94c`, and no name is used twice.
+
+The chat in it is a chat like any other. It has the same tools, settings and
+skills, writes to your other chats and is written to, and starts helpers, which
+work in the same folder unless it names another.
+
+**Where it is.** Under the lists the page says where new ones go:
+
+| Accounts folder | Temporary folders |
+| --- | --- |
+| Tonarius's own, in Documents | `tonarius-temp` in Documents, beside it |
+| one you chose, such as `D:\work\accounts` | `temp\tonarius-chats` beside it: `D:\work\temp\tonarius-chats` |
+| one you chose at the top of a drive, such as `D:\accounts` | `D:\tonarius-temp` |
+| in an environment | `~/projects/tonarius-temp`, in its volume |
+
+Changing the accounts folder later moves none: those you have stay where they are, and
+Tonarius still knows them. It makes none inside its own data folder, the accounts
+folder or the Library, nor on a drive where it could not tell the folder from a later one
+(FAT, exFAT, a network share), and says why.
+If Documents is kept in OneDrive, so are they.
+
+**Trust.** Neither CLI has seen the folder, and each treats it as any other new one.
+The box on the page gives the trust ahead:
+
+- **Claude Code** asks "Trust this folder?" as the chat opens, unless the account
+  already trusts a folder above it; the page then says which. The tick trusts the new
+  folder alone, on that account.
+- **Codex** goes by its trust for the folder itself; that of a folder above does
+  not count, but for the [trusted folders](settings.md#trusted-folders) in Settings, as
+  `~/projects` is in an environment at first. Codex 0.180.0 asks "Trust this folder?"
+  only where a folder has a `.codex/config.toml` of its own, so in an empty one it
+  asked nothing. Older versions asked in every new folder. The tick trusts the new
+  folder alone, for this chat.
+
+**Deleting the chat** asks what becomes of the folder, with its whole path:
+
+- **Delete chat, keep folder** leaves the folder and its files where they are.
+- **Delete chat and folder** deletes both. There is no way back, and the files do not
+  go through the Recycle Bin. In a folder that OneDrive or another cloud keeps in step
+  they go from the cloud too.
+
+The second is not offered while another chat works in the folder, or a helper that
+stays. If the folder cannot be deleted, the chat is gone all the same, and Tonarius says why the
+folder is still there.
+
+**A folder left without a chat** stays until you delete it: Tonarius deletes none by
+itself and does not remind you. They are listed in New chat under **Temporary folders
+without a chat**, where choosing one starts a chat in it with its files, and in
+Settings under [Disk space](settings.md#disk-space), where you can delete them. While your
+chat list is still loading or could not be read, neither lists any: Tonarius cannot tell
+then which have a chat.
+
+Tonarius knows a folder by the record of having made it, not by its name. One
+you rename where it is stays known by its new name. One you move elsewhere is yours
+alone: Tonarius neither lists nor deletes it, until you move it back. So is a copy of one,
+and one you bring back from a backup.
 
 ## The pane title bar
 

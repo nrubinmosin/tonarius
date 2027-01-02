@@ -65,7 +65,7 @@ pub(crate) mod test_support;
 pub(crate) use test_support::sweep_includes;
 mod wait;
 
-pub(crate) use admission::{command_prefix, command_reach_now, refuse_tonarius};
+pub(crate) use admission::{command_prefix, command_reach_now, inside_tonarius, own_places, place_key, refuse_tonarius, within};
 #[cfg(test)]
 pub use answer::answer;
 pub(crate) use answer::QUOTING;

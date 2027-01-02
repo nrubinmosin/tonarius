@@ -883,13 +883,14 @@ Invoke-Case 'accounts and Library elsewhere, some out of reach' {
     Add-File "$installs\my library\roles\tester.md"
     $before = Get-Tree "$installs\my accounts"
     $library = Get-Tree "$installs\my library"
-    Set-Told "A$installs\my accounts", 'UQ:\more accounts', "L$installs\my library", "F$installs\my project", 'GQ:\other project', 'Eworkshop', 'Egreenhouse', 'Pclaude account quill, Stop: tool.exe'
+    Set-Told "A$installs\my accounts", 'UQ:\more accounts', "L$installs\my library", "F$installs\my project", 'GQ:\other project', "T$installs\tonarius-temp", 'VQ:\temp\tonarius-chats', 'Eworkshop', 'Egreenhouse', 'Pclaude account quill, Stop: tool.exe'
     $run = Invoke-Window $mine -Tick -Picture 'elsewhere'
     Test-That 'they are as they were' ((Get-Tree "$installs\my accounts") -eq $before -and (Get-Tree "$installs\my library") -eq $library)
     Test-Gone 'the settings that named them are gone' $mine $says
     Test-That 'the last page says where they are' ($run.Said.Contains("$installs\my accounts") -and $run.Said.Contains("$installs\my library"))
     Test-That 'and which cannot be reached' ($run.Said.Contains('Q:\more accounts (cannot be reached now)') -and $run.Said.Contains('Q:\other project (cannot be reached now)'))
     Test-That 'and where projects are' ($run.Said.Contains("$installs\my project"))
+    Test-That 'and where temporary folders are' ($run.Said.Contains("$installs\tonarius-temp") -and $run.Said.Contains('Q:\temp\tonarius-chats (cannot be reached now)'))
     Test-That 'and names the environments and the hook' ($run.Said.Contains('workshop') -and $run.Said.Contains('greenhouse') -and $run.Said.Contains('account quill, Stop'))
 }
 

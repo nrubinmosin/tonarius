@@ -1422,6 +1422,10 @@ pub(crate) fn drive(verb: &str, rest: &str, window: &mut Window, cx: &mut App) -
             }
             None => false,
         },
+        ("settings-yes", Some(Open::Settings(v))) => {
+            v.clone().update(cx, |v, cx| v.yes(window, cx));
+            true
+        }
         ("settings-ask", Some(Open::Settings(v))) => v.clone().update(cx, |v, cx| v.drive_ask(rest, window, cx)),
         ("setting", Some(Open::Settings(v))) => match rest.split_once(' ') {
             Some(("sound", on)) => {

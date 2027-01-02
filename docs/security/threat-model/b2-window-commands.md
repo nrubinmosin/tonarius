@@ -31,6 +31,14 @@ component can race that open (B5). These calls are outside the core and MCP comm
 | T, E, D | A question page, which an agent fills, brings markup or a file of another kind to the person, makes the window decode something huge, or fills the drive | mitigated, and no tool hands one over yet (`questions/page.rs`, `questions/picture.rs`). The form is closed and of plain text, every bound is checked before anything is kept, and a picture is drawn anew. [B2-S20](#b2-s20-question-pages) |
 | T, I, R, D | A question page or the person's answers are lost, changed, mixed up between chats or read by another user | mitigated, with residuals (`questions/store.rs`): an owner-only folder reached by handle, a digest in each file, a revision for each edit, room refused to the new page and never taken from an old one. [B2-S20](#b2-s20-question-pages) |
 
+`temporary_folders`, `temporary_folder_make`, `temporary_folder_size` and
+`temporary_folder_delete` are core commands on the Call lane. None takes a path to act
+on: the delete names a folder by its id on record, and the path beside it only
+has to match, and nothing goes unless the window says that the chats it names are all it has
+([B5-S9](b5-account-and-project-folders.md#b5-s9-temporary-folders)). The core
+makes and deletes one over a window connection alone (`corecmd.rs` `by_a_window`, test
+`a_temporary_folder_is_made_and_deleted_over_a_window_connection_alone`).
+
 The account settings editor uses `native/panels.rs` to adapt Read, Check,
 Format and Save to the core's Call lane and standard endpoint admission.
 A same-user admitted peer can

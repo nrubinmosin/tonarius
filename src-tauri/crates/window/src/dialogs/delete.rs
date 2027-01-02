@@ -4,9 +4,12 @@
 //! attachments; the transcript is kept), owns "stop or keep its helpers", and
 //! then deletes: the helpers it was told to, the chat's session and the row.
 //! Tonarius removes no worktree (ADR-0030): one the CLI made stays on disk.
+//! A folder Tonarius made for the chat (temp_folders.rs) stays too, unless the
+//! person takes the button that deletes both.
 //! Nor does it pass a helper to another chat: a helper left alone answers
 //! to no chat and deletes itself once idle.
 
+use super::approval::ARM;
 use super::rows::{self, AtStake, Choices, Helper, Line};
 use super::{DialogLayer, cmd};
 use crate::host::Attachment;
@@ -14,7 +17,9 @@ use crate::kit::{self as ui, OnClick, Tipped, Tone};
 use crate::models::Models;
 use crate::panels::ask;
 use crate::scale::u;
+use crate::selector::Selector;
 use crate::state::Chat;
+use crate::temp_folders::{self, TempFolder, TempFolders};
 use gpui::{Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Task, WeakEntity, Window, div};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -31,6 +36,9 @@ pub struct DeleteChat {
     stake: HashMap<String, AtStake>,
     pub choices: Choices,
     pub error: Option<String>,
+    /// The temporary folder it works in, once the core has said so.
+    folder: Option<TempFolder>,
+    delete_ready: bool,
     _looking: Option<Task<()>>,
 }
 
@@ -60,9 +68,12 @@ impl DeleteChat {
             stake: HashMap::new(),
             choices: Choices::default(),
             error: None,
+            folder: None,
+            delete_ready: false,
             _looking: None,
         };
         dialog.look(cx);
+        dialog.look_for_folder(cx);
         dialog
     }
 
@@ -95,6 +106,43 @@ impl DeleteChat {
         }));
     }
 
+    fn look_for_folder(&self, cx: &mut Context<Self>) {
+        let chats = self.models.workspace.read(cx).chat_folders();
+        let asked = ask::<TempFolders>(&self.scope, cmd::TEMPORARY_FOLDERS, temp_folders::args(&chats));
+        cx.spawn(async move |this, cx| {
+            let answer = asked.await;
+            let arm = this.update(cx, |v, cx| {
+                v.folder = answer
+                    .ok()
+                    .and_then(|TempFolders { folders, .. }| folders.into_iter().find(|folder| folder.chats.contains(&v.chat.id)));
+                v.delete_ready = v.folder.is_none();
+                cx.notify();
+                !v.delete_ready
+            });
+            // The folder choices can appear under a pointer on the old dialog.
+            if arm.unwrap_or(false) {
+                cx.background_executor().timer(ARM).await;
+                let _ = this.update(cx, |v, cx| {
+                    v.delete_ready = true;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Why the folder cannot go with the chat: something else works in it.
+    fn folder_held(&self, folder: &TempFolder) -> Option<&'static str> {
+        let all_helpers = self.choices.with_helpers && (self.choices.stop_working || self.lines().iter().all(|l| l.working.is_none()));
+        if folder.chats.iter().any(|chat| *chat != self.chat.id) {
+            Some("Another chat works in this folder too, so it stays.")
+        } else if folder.helpers && !all_helpers {
+            Some("A helper works in this folder, so it stays as long as the helper does.")
+        } else {
+            None
+        }
+    }
+
     fn lines(&self) -> Vec<Line> {
         rows::lines(&self.helpers, &self.stake)
     }
@@ -102,7 +150,20 @@ impl DeleteChat {
     /// True once the chat is off the list and the core has been asked to
     /// delete its session and any helpers the person chose.
     pub fn confirm(&mut self, cx: &mut Context<Self>) -> bool {
-        match self.start_delete(cx) {
+        self.delete(None, cx)
+    }
+
+    /// The same, and the chat's temporary folder after it.
+    pub fn confirm_with_folder(&mut self, cx: &mut Context<Self>) -> bool {
+        let folder = self.folder.clone().filter(|folder| self.folder_held(folder).is_none());
+        folder.is_some() && self.delete(folder, cx)
+    }
+
+    fn delete(&mut self, folder: Option<TempFolder>, cx: &mut Context<Self>) -> bool {
+        if !self.delete_ready {
+            return false;
+        }
+        match self.start_delete(folder, cx) {
             Ok(()) => true,
             Err(why) => {
                 self.error = Some(why);
@@ -112,7 +173,7 @@ impl DeleteChat {
         }
     }
 
-    fn start_delete(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+    fn start_delete(&mut self, folder: Option<TempFolder>, cx: &mut Context<Self>) -> Result<(), String> {
         // Nothing is stopped or deleted that the list could not then drop.
         self.models.workspace.read(cx).unfrozen()?;
         if !self.core_up(cx) {
@@ -133,7 +194,13 @@ impl DeleteChat {
         }
         self.scope.ensure_current()?;
         let chat = self.chat.id.clone();
-        self.models.workspace.update(cx, |w, cx| w.begin_delete(&self.scope, &chat, cx))?;
+        let ended = self.models.workspace.update(cx, |w, cx| {
+            let ended = w.begin_delete(&self.scope, &chat, cx)?;
+            if folder.is_some() {
+                w.admit()?;
+            }
+            Ok::<_, String>(ended)
+        })?;
         let lines = self.lines();
         let shown: Vec<String> = lines.iter().map(|l| l.id.clone()).collect();
         let host = self.scope.clone();
@@ -146,12 +213,26 @@ impl DeleteChat {
                 (d.id, call)
             })
             .collect();
-        cx.spawn(async move |_, _| {
+        let workspace = self.models.workspace.clone();
+        cx.spawn(async move |_, cx| {
+            let ended = ended.await;
             for (id, call) in helpers {
                 if let Err(e) = call.await {
                     log::warn!("deleting helper {id} failed: {e}");
                 }
             }
+            // Last: what ran in it is over, and the core looks again whether it is.
+            let Some(TempFolder { id, path, .. }) = folder else { return };
+            let gone = match cx.update(|cx| workspace.read(cx).chat_folders()) {
+                _ if !ended => Err("the chat's session may still run in it.".into()),
+                Err(why) => Err(why),
+                chats => {
+                    let mut args = temp_folders::args(&chats);
+                    (args["id"], args["path"]) = (json!(id), json!(path));
+                    ask::<Value>(&host, cmd::TEMPORARY_FOLDER_DELETE, args).await.map(|_| ())
+                }
+            };
+            cx.update(|cx| workspace.update(cx, |w, cx| w.finish_folder(&path, gone, cx)));
         })
         .detach();
         Ok(())
@@ -203,6 +284,16 @@ impl Render for DeleteChat {
                 vec![paths.full_display(path).into_owned().into()],
             ));
         }
+        if let Some(folder) = &self.folder {
+            let paths = self.scope.session_paths();
+            // Whole: in a folder a cloud keeps in step, its files go there too.
+            let path = paths.full_display(&folder.path).into_owned();
+            let path = div().id("delete-folder-path").selector(|| "delete-folder-path".into()).px(u(8.)).py(u(4.)).bg(p.well).child(path);
+            body = body
+                .child(div().child("Choose what happens to its temporary folder and the files in it."))
+                .child(path)
+                .children(self.folder_held(folder).map(|why| ui::note(&p, why)));
+        }
         if !lines.is_empty() {
             let mut stakes = div().id("delete-helpers").flex().flex_col().gap(u(2.));
             for l in &lines {
@@ -251,20 +342,33 @@ impl Render for DeleteChat {
             ));
         }
         // The buttons stay in reach on a short screen: the body scrolls under them.
-        let foot = div()
-            .flex()
-            .flex_none()
-            .justify_end()
-            .gap(u(6.))
-            .p(u(8.))
-            .child(ui::button("delete-cancel", &p, "Cancel", true, close.clone()))
-            .child(ui::Button::new("delete-yes", "Delete").danger().on_click_rc(confirm).render(&p));
+        let foot = div().flex().flex_none().justify_end().gap(u(6.)).p(u(8.)).child(ui::button(
+            "delete-cancel",
+            &p,
+            "Cancel",
+            true,
+            close.clone(),
+        ));
+        let foot = match &self.folder {
+            None => foot.child(ui::Button::new("delete-yes", "Delete").danger().enabled(self.delete_ready).on_click_rc(confirm).render(&p)),
+            Some(folder) => {
+                let both = self.act(cx, |v, window, cx| {
+                    if v.confirm_with_folder(cx) {
+                        let _ = v.layer.update(cx, |l, cx| l.close(window, cx));
+                    }
+                });
+                let open = self.delete_ready && self.folder_held(folder).is_none();
+                let both = ui::Button::new("delete-both", "Delete chat and folder").danger_outline().enabled(open).on_click_rc(both);
+                let keep = ui::Button::new("delete-yes", "Delete chat, keep folder").gel().enabled(self.delete_ready).on_click_rc(confirm);
+                foot.child(both.render(&p)).child(keep.render(&p))
+            }
+        };
         let scroll = ui::scroll("delete-scroll", &p, div().flex_1().min_h_0().child(body));
         ui::frame(
             &p,
             "delete",
             format!("Delete \"{name}\"?"),
-            u(520.),
+            u(if self.folder.is_some() { 600. } else { 520. }),
             close,
             div().flex().flex_col().flex_1().min_h_0().child(scroll).child(ui::fade(&p)).child(foot),
         )

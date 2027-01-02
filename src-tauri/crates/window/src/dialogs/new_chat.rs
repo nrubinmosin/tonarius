@@ -8,11 +8,13 @@
 //! chat goes through create.rs, the path the quick chat takes too.
 //!
 //! Here is what the dialog knows and does; view.rs draws it, say.rs says it
-//! in words, keys.rs is its keyboard and targets.rs its places.
+//! in words, keys.rs is its keyboard, targets.rs its places and temp.rs the
+//! folders Tonarius makes for chats.
 
 pub(super) mod keys;
 mod say;
 mod targets;
+mod temp;
 mod view;
 
 use keys::Keys;
@@ -106,6 +108,7 @@ pub struct NewChat {
     pub folder: String,
     /// A row clicked here takes precedence over the opening folder on reconnect.
     folder_picked: bool,
+    temp: temp::Temp,
     pub account: Option<Account>,
     pub worktree: bool,
     pub tools: bool,
@@ -212,6 +215,7 @@ impl NewChat {
             also: folder,
             folder: start,
             folder_picked: false,
+            temp: temp::Temp::default(),
             account,
             worktree,
             tools,
@@ -252,6 +256,7 @@ impl NewChat {
         dialog.models.workspace.update(cx, |w, cx| w.refresh_accounts(cx));
         if dialog.stage == Stage::Ready {
             dialog.refresh(cx);
+            dialog.ask_temp(cx);
         }
         dialog
     }
@@ -278,7 +283,7 @@ impl NewChat {
             // Its rows come in above the chosen one too.
             self.show_folder = SHOW_FOLDER;
         }
-        if list_came && self.folder.is_empty() {
+        if list_came && self.folder.is_empty() && !self.temp.fresh {
             let start = self.models.workspace.read(cx).new_chat_folder(self.also.as_deref());
             if let Some(start) = start {
                 self.choose_folder(&start, cx);
@@ -297,6 +302,7 @@ impl NewChat {
             }
         }
         self.list_wait = wait;
+        self.follow_list(cx);
         self.let_go_of_gone(cx);
         if self.account.is_none() && !self.account_picked {
             let ws = self.models.workspace.read(cx);
@@ -366,7 +372,7 @@ impl NewChat {
             self.model_account_signed_in = None;
             self.model_request += 1;
             self.trust = Some((self.key(), FolderTrust::Open));
-            self.check = Some((self.key(), Check { refusal: None, worktree_ok: false }));
+            self.check = self.check_unasked().map(|check| (self.key(), check));
             cx.notify();
             return;
         };
@@ -379,7 +385,7 @@ impl NewChat {
         }
         // Whether the account trusts the folder.
         if !folder.is_empty() {
-            let (host, account, folder, key) = (host.clone(), account.clone(), folder.clone(), key.clone());
+            let (host, account, folder, key) = (host.clone(), account.clone(), self.asks_trust_of(account.provider), key.clone());
             cx.spawn(async move |this, cx| {
                 let trusted = create::folder_trust(&host, account.provider, &account.path, &folder).await;
                 let unread = trusted.is_err();
@@ -387,7 +393,7 @@ impl NewChat {
                 let _ = this.update(cx, |v, cx| {
                     if host.ensure_current().is_ok() && v.key() == key {
                         let before = v.preview_trust().cloned();
-                        v.trust = Some((key, trusted));
+                        v.trust = Some((key, v.trust_in_new(trusted)));
                         v.trust_unread = unread;
                         // Back at a folder ticked before, or its project is
                         // another now: the files are not the ones asked of.
@@ -404,7 +410,7 @@ impl NewChat {
         }
         // What the chat would meet in the folder, said before Create; and
         // whether a worktree is possible there.
-        if !folder.is_empty() {
+        if !folder.is_empty() && !self.temp.fresh {
             let (host, folder, key) = (host, folder, key);
             cx.spawn(async move |this, cx| {
                 let asked = ask::<FolderCheck>(&host, cmd::CHAT_FOLDER_CHECK, json!({ "folder": folder, "worktree": false }));
@@ -421,9 +427,15 @@ impl NewChat {
             })
             .detach();
         } else {
-            self.check = Some((key, Check { refusal: None, worktree_ok: false }));
+            self.check = self.check_unasked().map(|check| (key, check));
         }
         cx.notify();
+    }
+
+    /// What is known of no folder, and of one that is not made yet.
+    fn check_unasked(&self) -> Option<Check> {
+        let refusal = if self.temp.fresh { self.temp_refusal()? } else { None };
+        Some(Check { refusal, worktree_ok: false })
     }
 
     fn refresh_defaults(&mut self, cx: &mut Context<Self>) {
@@ -610,8 +622,13 @@ impl NewChat {
     /// made for the first was not made for this one. One made before there
     /// was a folder was made for the chat, and stays.
     pub fn choose_folder(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.set_folder(path, false, cx);
+    }
+
+    fn set_folder(&mut self, path: &str, fresh: bool, cx: &mut Context<Self>) {
         let flipped = self.folder.is_empty() && self.flipped("tools", cx);
         self.folder = self.models.host.session_paths().expand(path).into_owned();
+        (self.temp.fresh, self.temp.failed) = (fresh, false);
         let (worktree, tools) = self.models.workspace.read(cx).start_in(&self.folder);
         self.worktree = worktree;
         self.tools = if flipped { self.tools } else { tools };
@@ -748,7 +765,7 @@ impl NewChat {
         }
         let target = self.origin.clone();
         if target.session_paths().is_guest() {
-            let initial = if self.folder.is_empty() { SessionPaths::PROJECTS } else { &self.folder };
+            let initial = if self.folder.is_empty() || self.temp.fresh { SessionPaths::PROJECTS } else { &self.folder };
             let browser = cx.new(|cx| crate::guest_folders::Browser::new(self.models.clone(), initial, window, cx));
             let sub = cx.subscribe(&browser, |v, _, picked: &crate::guest_folders::Picked, cx| {
                 v.browser = None;
@@ -927,18 +944,32 @@ impl NewChat {
         make.worktree = self.worktree_on();
         make.tools = self.tools;
         let host = self.origin.clone();
-        if self.trust_it() && self.ticked.as_ref().is_some_and(|(_, _, consent)| consent.same(&host)) {
+        let fresh = self.temp.fresh;
+        let trusted = self.trust_it() && self.ticked.as_ref().is_some_and(|(_, _, consent)| consent.same(&host));
+        if trusted {
             make.trust = make.account.provider == Provider::Claude;
             make.codex_trust = self.trust_project().cloned();
         }
         self.creating = true;
         self.error = None;
+        self.temp.failed = false;
         let models = self.models.clone();
         let layer = self.layer.clone();
         let handle = window.window_handle();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let made = create::create(&models, &host, make, cx).await;
+            // What would refuse the chat in any folder is asked before one is made.
+            let folder = match fresh {
+                true => match create::may_start(&models, &host, &make.account, cx).await {
+                    Ok(()) => temp::make_folder(&host, &mut make, trusted).await.map(Some).map_err(|why| (why, true)),
+                    Err(why) => Err((why, false)),
+                },
+                false => Ok(None),
+            };
+            let (made, folder) = match folder {
+                Ok(folder) => (create::create(&models, &host, make, cx).await.map_err(|why| (why, false)), folder),
+                Err(why) => (Err(why), None),
+            };
             let _ = handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |v, cx| {
                     v.creating = false;
@@ -947,9 +978,13 @@ impl NewChat {
                             let id = cx.entity_id();
                             let _ = layer.update(cx, |l, cx| l.close_done(id, window, cx));
                         }
-                        Err(e) => {
+                        Err((e, no_folder)) => {
                             crate::diagnostics::report("dialog-action-failed", "create-chat", 1);
+                            if let Some(folder) = folder {
+                                v.keep_made(folder, cx);
+                            }
                             v.error = Some(e);
+                            v.temp.failed = no_folder;
                             v.models.workspace.update(cx, |w, cx| w.refresh_accounts(cx));
                         }
                     }
@@ -1014,8 +1049,7 @@ impl NewChat {
         if self.show_folder == 0 && was == list.size.height {
             return;
         }
-        let paths = self.models.host.session_paths();
-        let Some(row) = self.folder_rows(cx).iter().position(|row| paths.same(&row.path, &self.folder)) else { return };
+        let Some(row) = self.chosen_entry(&self.entries(cx)) else { return };
         let end = self.folder_scroll.bounds_for_item(row).map(|row| row.bottom() + self.folder_scroll.offset().y);
         if self.show_folder == 0 && end.is_none_or(|end| end > list.top() + was + px(1.)) {
             return;
@@ -1034,13 +1068,16 @@ impl NewChat {
     /// The folders offered, by name and then by where they are: whichever is
     /// chosen, the rows stay where they are. So the last chat's folder, chosen
     /// as the dialog opened, keeps its row too where the list does not have it.
+    /// A temporary folder without a chat is in a group of its own (temp.rs).
     pub(super) fn folder_rows(&self, cx: &gpui::App) -> Vec<FolderRow> {
-        let selected = (!self.folder.is_empty()).then_some(self.folder.as_str());
+        let selected = (!self.folder.is_empty() && !self.temp.fresh).then_some(self.folder.as_str());
         let paths = self.models.host.session_paths();
+        let left = self.left(cx);
         let workspace = self.models.workspace.read(cx);
         let last = workspace.state.new_chat.last_folder.as_deref().filter(|path| !path.is_empty()).map(|path| paths.expand(path));
         let offered = workspace.offered_folders(selected, self.also.as_deref().or(last.as_deref()));
         let mut rows: Vec<_> = offered
+            .filter(|path| !left.iter().any(|folder| paths.same(&folder.path, path)))
             .map(|path| {
                 let (name, place) = split(paths, path);
                 FolderRow {

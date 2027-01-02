@@ -126,6 +126,9 @@ risk more than an attacker's: a file of theirs must not go with Tonarius's.
   can be started again and knows what it knew. An exe that cannot go keeps
   `uninstall.exe`, the entry in Installed apps and the shortcuts; the last page and a
   silent run, which exits with 2, say that Tonarius is not uninstalled yet.
+- Temporary folders (B5-S9) are never deleted by an uninstall, ticked box or not. The last page
+  names the places that hold them. Where their record does not read, it names the place
+  they would go to now.
 - The last page names what stayed and never offers it for deletion: something of
   the person's may be in it.
 - The person's answers to question pages (`question-pages`) are of the kind that

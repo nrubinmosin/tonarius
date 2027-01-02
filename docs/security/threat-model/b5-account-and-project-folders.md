@@ -205,6 +205,7 @@ also exercises 8.3 names on volumes that assign them.
 | T, S | A new account's first sign-in runs on another folder: the accounts root (a link) retargeted, or another folder put at the account's name, between the create and the login, or a live login of the same name on another folder attached to | mitigated: `create_account` makes the folder through the provider's held handle and answers its identity on the drive (`CreatedAccount`); the login carries it (`accountId`), the core starts the CLI only while the folder at that path is still that one (`still_the_account`), and attaches only to a live session whose own folder had that identity as it started (`pty::spawn` `same_account`, `accounts::folder_identity`). Residual, accepted (R10): the CLI opens the folder by path after the check, and a same-user process can retarget the root in that window; it already reaches every account folder (R3). |
 | T, D | An account's deletion is led elsewhere: its provider's folder or its own planted as a link or junction, a mount inside it, or the folder swapped between the question and the yes | mitigated: the folder is held to `boundary::account_in` first (neither the provider's folder nor the account's a link or junction, and the account inside the accounts root once both are resolved). [B5-S2, with residuals, R6 among them](#b5-s2-deleting-an-accounts-folder) |
 | T | Tonarius deletes a worktree it should not, or one a session or helper is in | **closed** ([ADR-0030](../../adr/0030-scope-of-the-native-window.md)): Tonarius creates, inspects and removes no worktree; no chat's delete, helper's delete or sweep touches one, and `tonarius_session_spawn` and `tonarius_session_delete` refuse the `worktree` and `dropWorktree` arguments (`mcp/args.rs` `worktree_instead`). [B5-S3, with a residual (R13)](#b5-s3-worktrees-are-only-read) |
+| T, D | A temporary folder's deletion takes what is not one: a folder of the person's with such a name, one put at its path, what a link or junction in it or on the way to it leads to, or one that something still uses; or an agent writes the record so that another folder is offered | mitigated (`temp_folders.rs`, `held.rs`): only a folder whose identity is on record, at its recorded parent, and only on a person's click that showed the path. [B5-S9, with residuals](#b5-s9-temporary-folders) |
 | I | OAuth refresh exposes tokens | fixed (F5); errors are logged without token values |
 | T, E | The settings sync copies one Codex account's hook trust (`hooks.state`: each reviewed hook's source and hash, 0.169.0) into every other, so hooks nobody there reviewed run there, and drops the account's own | **fixed** (F16): the sync keeps the child's `hooks.state` and never writes the parent's, as it keeps its trusted `projects`; the hooks themselves, taste, still travel; the child's kept tables go under headers of their own whatever form it wrote them in, and the copy is parsed before it is written (`account_settings/sync.rs` `CODEX_KEEP_UNDER`, `headed`; test `a_sync_keeps_each_accounts_own_hook_trust`) |
 | T, E, I | The list of a Claude Code account's trusted folders, or taking one back, writes outside the account, widens what it trusts, hides a trust, or looks where the config leads | mitigated: the account is an `AccountPath`; `claude_untrust_folder` takes a name of the list as text, opens no path by it and can only remove that entry's mark (`claude/trust.rs`), under the CLI's lock and never through a link (`claude/config.rs` `edit`). [B5-S4, with a residual](#b5-s4-taking-back-a-trusted-folder) |
@@ -467,3 +468,50 @@ ordinary probe runs a fixture FSMonitor hook while the isolated probe does
 not.
 
 Residual: R13.
+
+### B5-S9. Temporary folders
+
+Tonarius makes these folders and can delete them with all they hold
+([temporary folders](../../architecture/temporary-folders.md)). No MCP tool makes, lists or deletes
+one; an admitted same-user process can call the core's commands, which gives it
+no more than it has (R3).
+
+- **Which folder.** A record counts only with a plain name and an absolute parent whose last
+  name is one Tonarius gives (`tonarius-temp`, `tonarius-chats`); in an environment only with
+  the one parent Tonarius uses there. One that names a share is passed over before the host is
+  asked for anything. The folder at that parent must have the recorded identity: on Windows
+  a file id that is given out once, elsewhere the inode with the time of birth, on the
+  parent's device. Only a path with nothing at it counts as gone; anything else there, or an error,
+  leaves the record and deletes nothing. The record is a private file in the data folder, where
+  no helper of this PC may work.
+- **Links.** The way to the parent is opened part by part from the drive, each as itself,
+  so a link put there is refused. In the folder each entry is opened as itself: a link or
+  junction is removed as such, a mount is refused.
+- **Use.** Chats, sessions and helpers are compared by the identity of each folder from
+  theirs upward, so one opened through another path counts. So are Tonarius's own folders as
+  Settings has them at that moment: with the data folder, the accounts folder, a session's
+  account or the Library in it, the folder stays, and so it does while the settings cannot be read.
+  The window says with its chats that they are all there are, and the core refuses without
+  that word: a list still loading, unread or read in part is not "no chats". While a
+  deletion runs, no session starts in the folder. A program that works in it or runs
+  from it, a file held open or a worktree elsewhere that belongs to a repository in it
+  stops the deletion before anything goes, as far as
+  [the look can tell](../../architecture/temporary-folders.md#programs-that-use-it).
+- **What was shown.** The path the person saw has to be the folder's path still.
+- **Replies of a guest** are held to shape and bounds (`TempFolders::plain`), and its
+  folders are deleted by the guest's own core, never by this PC's.
+
+Residuals: in an environment an agent runs as the user that owns the record, so it can
+put another folder of `~/projects/tonarius-temp` on record, which it could delete itself; the
+person is still shown the path. A program that opens a file after the look, or that the look does
+not see (on Windows one whose own file is read-only), leaves the folder
+deleted in part, which is said. On Linux files go from under a library that is loaded and no
+longer open, and from under another user's process. A chat that is on another window's list alone and does not run
+is not seen; its folder can be deleted, with its path shown. Nor is a session that passed
+its look at the folder in the instant before the deletion began and does not run yet: it
+then fails to start, or its program stops the deletion.
+
+Tests: `temp_folders/tests.rs`, `held.rs` (`a_tree_with_a_mount_inside_is_left_whole`,
+`a_folder_without_a_time_of_birth_has_no_lasting_identity`), `agents/admission.rs`
+`helpers_work_in_temporary_folders_as_anywhere`, and in the window crate
+`panels/tests/disk.rs` and `dialogs/tests/temp_folders.rs`.

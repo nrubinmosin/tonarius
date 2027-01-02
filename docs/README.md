@@ -34,6 +34,8 @@
   sessions, the Codex sandbox
 - [Accounts and account files](architecture/accounts.md): limits, OAuth, trust,
   shared settings, safe writes
+- [Temporary folders](architecture/temporary-folders.md): how Tonarius knows the
+  folders it made for chats, and how one is deleted
 - [Library](architecture/library.md)
 - [Capability map](architecture/capability-map.md): every command and setting,
   its control in the window and its MCP tool
@@ -107,6 +109,7 @@
 | [0053](adr/0053-a-request-outlives-its-call.md) | A request to the person outlives its call, and a notice brings the outcome | Accepted |
 | [0054](adr/0054-a-cli-is-installed-on-the-persons-yes.md) | A CLI is installed on the person's yes, or by a setting they chose | Accepted |
 | [0055](adr/0055-question-pages.md) | A question page is a checked form, kept on This PC by the window | Accepted |
+| [0056](adr/0056-temporary-folders-go-on-the-persons-yes.md) | Temporary folders are known by record and deleted only on the person's yes | Accepted |
 | [0057](adr/0057-question-page-window.md) | A question page is answered in a browser window of its own | Accepted |
 
 New decisions start from the [template](adr/0000-template.md).

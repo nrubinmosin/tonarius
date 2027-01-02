@@ -199,12 +199,26 @@ pub struct Confirm {
 
 impl Confirm {
     pub fn render(self, p: &Palette, id: &str) -> Div {
+        self.drawn(p, id, false)
+    }
+
+    /// The same with the yes as what opened it: a button in a red line.
+    pub fn render_outlined(self, p: &Palette, id: &str) -> Div {
+        self.drawn(p, id, true)
+    }
+
+    fn drawn(self, p: &Palette, id: &str, outlined: bool) -> Div {
         let Confirm { title, body, yes, danger, on_yes, on_no } = self;
         let no = |label| Button::new(format!("{id}-no"), label).on_click_rc(on_no.clone());
         let buttons = match on_yes {
             Some(on_yes) => {
                 let yes = Button::new(format!("{id}-yes"), yes).on_click_rc(on_yes);
-                vec![no("Cancel"), if danger { yes.danger() } else { yes.gel() }]
+                let yes = match danger {
+                    true if outlined => yes.danger_outline(),
+                    true => yes.danger(),
+                    false => yes.gel(),
+                };
+                vec![no("Cancel"), yes]
             }
             None => vec![no("Close").gel()],
         };

@@ -1,6 +1,6 @@
 # Settings
 
-Open **Menu → Settings** in the title bar. On the left is a list of six pages,
+Open **Menu → Settings** in the title bar. On the left is a list of seven pages,
 each with a line on how its settings stand now; on the right is the page you
 chose. In a small window the two take turns: a click opens a page, and
 **‹ List** goes back. Tab and Enter work too. Esc and the close button dismiss
@@ -62,6 +62,7 @@ If the file is damaged or goes while Tonarius runs, Tonarius keeps to what it re
 | Helpers | How many helpers one chat can have at work, when their long conversations are shortened, the accounts they may not use, and whether chats may read and change Tonarius's settings. |
 | Trusted folders | The folders whose projects Codex trusts, on This PC and in each environment. |
 | This PC | Whether it stays awake while sessions work, and where Tonarius keeps the accounts and the library. |
+| Disk space | The temporary folders whose chat is gone, in each place, to open or delete. |
 | Updates | Tonarius, what runs your sessions, and Claude Code and Codex in each place. A **!** in the list says that something here waits for you. See [Updates](updates.md). |
 
 ### Window
@@ -165,6 +166,43 @@ and New chat asks where that is needed.
   Tonarius asks first: it moves nothing, and lists what it finds in the new folder.
   To keep the accounts you have, move their folders there first. The same can be
   done in Accounts and in Library.
+
+### Disk space
+
+Shows the [temporary folders](chats.md#a-chat-in-a-temporary-folder) that are left
+without a chat, on This PC and in each environment that runs, with the path and the size
+of each. An environment that does not run is not started for it: its folders show once
+it runs.
+
+- **Open** shows the folder in the file manager, or an environment's in Tonarius's
+  viewer. To go on working in one, choose it in New chat.
+- **Delete…** asks first, with the whole path. The files do not go through the
+  Recycle Bin, and a folder that a cloud keeps in step goes from the cloud too.
+
+Tonarius deletes none of these by itself and does not remind you of them.
+
+Tonarius looks first, and deletes nothing where it finds that something still uses the
+folder: a chat, a running session, a helper, a program that runs in it or has a file in
+it open, or a worktree elsewhere whose repository is in it. It says which, and you can
+try again. The folder also stays while your accounts folder or the Library is in it.
+Tonarius does not follow a link or junction in the folder: the link goes, what it leads to
+stays.
+
+It cannot see every program. On Windows a file that another program lets others delete
+goes although it is open, and in an environment so do files of another user's programs. Close
+what you still work with in the folder before you delete it.
+
+If a deletion breaks off half way, as when the PC goes off or a program takes hold of a
+file meanwhile, the folder stays in the list with **Not fully deleted**, and **Delete…**
+finishes it.
+
+While your chat list is loading, could not be read or is held for an update, the page lists
+no folders and says why. If some chats of the list were lost, choose **OK** on the notice above
+the board first: one of them may have worked in a folder here. The notice stays until
+you choose **OK**, even if you restart Tonarius. An environment goes by its own list.
+
+The size is counted without downloading anything: files that are only in the cloud are
+left out, and the page says there are more.
 
 ### Updates
 

@@ -8,7 +8,7 @@
 !define TONARIUS_ASK_ALWAYS "What Tonarius can download or make again goes with it, such as its own copies of Claude Code and Codex."
 !define TONARIUS_ASK_BOX "Also delete Tonarius's settings, list of chats and logs"
 !define TONARIUS_ASK_BOX_MORE "With them goes what Tonarius keeps of its agents, their messages and questions, and your answers. This cannot be undone. The chats themselves are in your accounts and stay."
-!define TONARIUS_ASK_NEVER "These always stay: your accounts, your Library and its backups, projects, worktrees, Docker environments with their volumes, and files Tonarius does not know. The last page says where they are."
+!define TONARIUS_ASK_NEVER "These always stay: your accounts, your Library and its backups, projects, worktrees, temporary folders, Docker environments with their volumes, and files Tonarius does not know. The last page says where they are."
 
 ; The last page.
 !define TONARIUS_STAYS_TITLE "Tonarius is uninstalled"
@@ -23,6 +23,7 @@
 !define TONARIUS_STAYS_ACCOUNTS "Your accounts:"
 !define TONARIUS_STAYS_LIBRARY "Your Library, with its backups, conflicts and hooks:"
 !define TONARIUS_STAYS_PROJECTS "Your projects and worktrees that you had chats in:"
+!define TONARIUS_STAYS_TEMPORARY "The temporary folders of your chats, with what is in them:"
 !define TONARIUS_STAYS_ENVIRONMENTS "Your Docker environments. They and their volumes are in Docker:"
 !define TONARIUS_STAYS_ENVIRONMENTS_UNREAD "Their list could not be read. Docker Desktop shows them."
 !define TONARIUS_STAYS_ASKED "Tonarius's settings, list of chats and logs:"

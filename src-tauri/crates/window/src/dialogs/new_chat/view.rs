@@ -8,6 +8,7 @@ use super::super::choice::{
 };
 use super::super::create::FolderTrust;
 use super::say::{self, Facts, Level, Model, Modes, Sandbox};
+use super::temp::Entry;
 use super::{Account, FolderRow, NewChat, Stage};
 use crate::dto::{ClaudeTrust, CliLacks, CodexOwnSandbox};
 use crate::kit::{self as ui, Button, Dropdown, Gel, Line, MenuItem, Segment, Segmented, Tipped, Tone};
@@ -87,6 +88,7 @@ impl Render for NewChat {
                 .children(self.alerts(&p, tips, cx))
                 .children(self.places(&p, tips, cx))
                 .child(self.lists(&p, tips, compact, window, cx))
+                .children(self.temp_note(&p, tips, cx))
                 .child(self.settings_card(&p, tips, compact, cx));
         } else {
             body = body.children(self.places(&p, tips, cx));
@@ -144,6 +146,7 @@ impl NewChat {
         let account = self.account.as_ref()?;
         let paths = self.models.host.session_paths();
         let folder = (!self.folder.is_empty()).then(|| paths.full_display(&super::split(paths, &self.folder).0).into_owned());
+        let folder = if self.temp.fresh { Some("a new temporary folder".to_owned()) } else { folder };
         let place = paths.is_guest().then(|| crate::target_name(self.origin.target(), cx)).flatten();
         let unread = self.unread_file().is_some();
         let set = |field: &str| self.in_force(field);
@@ -165,7 +168,8 @@ impl NewChat {
                     approval: approval.as_deref(),
                     reviewer: reviewer.as_deref(),
                     allows: unread || self.codex.said.allow_rules != Some(false),
-                    trust_open: self.codex.said.trust_open,
+                    // No project of its own is shown for a folder not made yet.
+                    trust_open: self.codex.said.trust_open && !(self.temp.fresh && self.trust_it()),
                     blocked: self.sandbox_blocked(),
                 },
             };
@@ -232,8 +236,9 @@ impl NewChat {
             |line: Stateful<Div>, text: &str| line.tip(tips && paths.is_guest(), p, vec![paths.full_display(text).into_owned().into()]);
         let mut out = Vec::new();
         if let Some(e) = &self.error {
-            let line =
-                self.alert(p, Tone::Trouble, "newchat-error", format!("The chat was not made: {}", paths.display_message(e)), vec![]);
+            let said = paths.display_message(e);
+            let text = if self.temp.failed { said.into_owned() } else { format!("The chat was not made: {said}") };
+            let line = self.alert(p, Tone::Trouble, "newchat-error", text, vec![]);
             out.push(tip_path(line, e));
         }
         if let Some(wait) = &self.list_wait {
@@ -359,16 +364,28 @@ impl NewChat {
     }
 
     fn folders(&self, p: &Palette, tips: bool, compact: bool, window: &Window, cx: &Context<Self>) -> Div {
-        let paths = self.models.host.session_paths();
-        let rows = self.folder_rows(cx);
-        let chosen = rows.iter().position(|row| paths.same(&row.path, &self.folder));
-        let stop = self.keys.stop_row("newchat-folder", rows.len(), chosen, window);
+        let entries = self.entries(cx);
+        let chosen = self.chosen_entry(&entries);
+        let ids: Vec<_> = entries.iter().map(Entry::id).collect();
+        let stop = self.keys.stop_row(&ids, chosen, window);
         let mut list = Self::list_well(p);
-        if rows.is_empty() {
-            list = list.child(ui::note(p, "No folders yet. Browse to one to work in.").px(u(12.)).py(u(4.)));
-        }
-        for (i, row) in rows.into_iter().enumerate() {
-            list = list.child(self.folder_row(p, tips, i, row, chosen == Some(i), stop == i, compact, cx));
+        for (i, (entry, id)) in entries.into_iter().zip(ids).enumerate() {
+            let (id, on, stop) = (id.unwrap_or_default(), chosen == Some(i), stop == i);
+            list = list.child(match entry {
+                Entry::New => self.new_row(p, id, on, stop, cx).into_any_element(),
+                Entry::Heading(text) => {
+                    ui::note(p, text).flex_none().px(u(12.)).pt(u(5.)).pb(u(2.)).font_weight(FontWeight::BOLD).into_any_element()
+                }
+                Entry::NoneYet => ui::note(p, "No folders yet. Browse to one to work in.").px(u(12.)).py(u(4.)).into_any_element(),
+                Entry::Waits(why) => {
+                    ui::note(p, why).flex_none().px(u(12.)).py(u(4.)).selector(|| "newchat-left-waits".into()).into_any_element()
+                }
+                Entry::Recent(_, row) => {
+                    let forget = row.chats == 0;
+                    self.folder_row(p, tips, id, row, forget, on, stop, compact, cx).into_any_element()
+                }
+                Entry::Left(_, row) => self.folder_row(p, tips, id, row, false, on, stop, compact, cx).into_any_element(),
+            });
         }
         let browse = Button::new("newchat-browse", "Browse…").small().on_click_rc(self.act(cx, Self::pick_folder)).render(p);
         div()
@@ -377,8 +394,40 @@ impl NewChat {
             .flex_1()
             .min_w_0()
             .child(self.list_head(p, "Folder", self.stop("newchat-browse", browse, cx)))
-            .child(ui::scroll("newchat-folders", p, list).tracked(&self.folder_scroll))
+            .child(ui::scroll("newchat-folders", p, list).tracked(&self.folder_scroll).in_a_page())
             .child(self.trust_line(p, tips, compact, cx))
+    }
+
+    /// The row for a folder Tonarius makes.
+    fn new_row(&self, p: &Palette, id: String, on: bool, stop: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let focus = self.keys.control(&id, cx).tab_stop(stop);
+        let sel = id.clone();
+        let choose = self.act(cx, |v, _, cx| {
+            v.choose_new(cx);
+            v.show_folder = 0;
+        });
+        let says = div().relative().flex_none().font_weight(FontWeight::NORMAL).when(!on, |d| d.text_color(p.text_dim)).child("New folder");
+        ui::list::row_for(p, on, &focus)
+            .id(SharedString::from(id))
+            .selector(move || sel.clone())
+            .track_focus(&focus)
+            .on_click(move |_, window, cx| choose(window, cx))
+            .child(div().relative().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child("Temporary folder"))
+            .child(says)
+    }
+
+    /// Under the lists: where a folder made for the chat goes, and that it stays.
+    fn temp_note(&self, p: &Palette, tips: bool, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let paths = self.models.host.session_paths();
+        let (said, path) = if self.temp.fresh {
+            let place = self.temp_place()?.to_owned();
+            (format!("Tonarius keeps the folder until you choose to delete it. New folders go in {}.", paths.display(&place)), place)
+        } else {
+            let path = self.folder.clone();
+            self.on_left(cx).then(|| (format!("The chat opens in the folder with its files: {}", paths.display(&path)), path))?
+        };
+        let note = div().flex_none().px(u(4.)).child(ui::note(p, said).truncate()).selector(|| "newchat-temporary-note".into());
+        Some(note.id("newchat-temporary-note").tip(tips, p, vec![paths.full_display(&path).into_owned().into()]))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -386,8 +435,9 @@ impl NewChat {
         &self,
         p: &Palette,
         tips: bool,
-        i: usize,
+        id: String,
         row: FolderRow,
+        forget: bool,
         on: bool,
         stop: bool,
         compact: bool,
@@ -395,11 +445,10 @@ impl NewChat {
     ) -> Stateful<Div> {
         let FolderRow { name, place, path, chats } = row;
         let paths = self.models.host.session_paths();
-        let id = format!("newchat-folder-{i}");
         let (sel, x_id) = (id.clone(), format!("{id}-x"));
         let focus = self.keys.control(&id, cx).tab_stop(stop);
         let (pick, gone) = (path.clone(), path.clone());
-        let x = (chats == 0).then(|| {
+        let x = forget.then(|| {
             let (sel, focus) = (x_id.clone(), self.keys.control(&x_id, cx).tab_stop(stop));
             let forget = self.act(cx, move |v, window, cx| {
                 v.forget(&gone, cx);
@@ -474,7 +523,7 @@ impl NewChat {
             let who = if codex { "Codex".to_owned() } else { name };
             return line.child(ui::note(p, format!("{who} trusts this folder.")).truncate());
         }
-        if codex && self.trust_project().is_none() {
+        if codex && self.trust_project().is_none() && !self.temp.fresh {
             return line.child(ui::note(p, "Codex asks in the chat whether to trust this folder.").truncate());
         }
         let (label, kept) = if codex {
@@ -521,7 +570,7 @@ impl NewChat {
         }
         let accounts = accounts.unwrap_or_default();
         let chosen = accounts.iter().position(|a| self.account.as_ref() == Some(a));
-        let stop = self.keys.stop_row("newchat-account", accounts.len(), chosen, window);
+        let stop = self.keys.stop_row(&super::keys::account_ids(accounts.len()), chosen, window);
         for (i, a) in accounts.iter().enumerate() {
             let on = chosen == Some(i);
             let id = format!("newchat-account-{i}");
@@ -948,10 +997,11 @@ impl NewChat {
             });
             self.stop(&id, ui::link(id.clone(), p, label, true, click), cx)
         };
-        let ways = vec![
-            way(format!("newchat-back-{which}"), "Back".into(), Self::box_back),
-            way(format!("newchat-keep-{which}"), format!("Keep for {folder}"), Self::keep_box),
-        ];
+        let mut ways = vec![way(format!("newchat-back-{which}"), "Back".into(), Self::box_back)];
+        // There is no folder yet to keep it for.
+        if !self.temp.fresh {
+            ways.push(way(format!("newchat-keep-{which}"), format!("Keep for {folder}"), Self::keep_box));
+        }
         self.just_here(p, compact, ways)
     }
 
@@ -967,6 +1017,8 @@ impl NewChat {
             });
             let tick = ui::check("newchat-worktree", p, "A copy of the files, for this chat alone", self.worktree, true, flip);
             (div().child(self.stop("newchat-worktree", tick, cx)), self.box_source(p, compact, "worktree", cx))
+        } else if self.temp.fresh {
+            (ui::note(p, "A new folder is not in git: the chat works in the folder itself."), nothing())
         } else if self.check().is_some_and(|c| c.refusal.is_none()) {
             let name = short(&paths.full_display(&super::split(paths, &self.folder).0), 40);
             (ui::note(p, format!("{name} is not in git: the chat works in the folder itself.")), nothing())
@@ -1185,7 +1237,8 @@ impl NewChat {
         let blocked = self.sandbox_blocked();
         match () {
             () if self.creating || self.can_create() => None,
-            () if self.folder.is_empty() => Some("Choose a folder."),
+            () if self.temp.fresh && self.check().is_none() => Some("Looking up where temporary folders go…"),
+            () if self.folder.is_empty() && !self.temp.fresh => Some("Choose a folder."),
             () if self.account.is_none() => Some("Choose an account."),
             () if self.list_wait.is_some() => Some("The chat list has to come first."),
             () if refused => Some("Choose another folder."),
@@ -1197,11 +1250,15 @@ impl NewChat {
 
     fn foot(&self, p: &Palette, full: bool, cx: &Context<Self>) -> Div {
         let why = full.then(|| self.wants()).flatten();
-        let folder = full && self.folder.is_empty();
+        let folder = full && self.folder.is_empty() && !self.temp.fresh;
         let cancel = self.act(cx, |v, window, cx| v.close(window, cx));
         let cancel = ui::button("newchat-cancel", p, "Cancel", !self.creating, cancel);
         let can = full && self.can_create();
-        let label = if self.creating { "Starting…" } else { "Start chat" };
+        let label = match self.creating {
+            true => "Starting…",
+            false if self.temp.failed => "Try again",
+            false => "Start chat",
+        };
         let start = ui::primary("newchat-create", p, label, can, self.act(cx, |v, window, cx| v.create(window, cx)));
         div()
             .flex()

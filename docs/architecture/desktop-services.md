@@ -706,7 +706,7 @@ their own:
 | --- | --- | --- |
 | `core` | the exe's copies the core ran from | always goes, by a silent run and an update too |
 | `remade` | the CLIs, `environment-cores`, `updates`, `hooks`, `mcp`, `session-skills`, `role-layers`, `question-browser`, the model cache, locks, run files, temporary files | always goes |
-| `asked` | logs, the agents' and helpers' records, `question-pages` with the person's answers, drafts, job receipts, the window's place | goes where the box is ticked |
+| `asked` | logs, the agents' and helpers' records, the record of temporary folders, `question-pages` with the person's answers, drafts, job receipts, the window's place | goes where the box is ticked |
 | `says` | `settings.json`, `window` | the same, last, and only where no folder is held |
 | `library`, `environments`, `nvidia` | the Library with its ledger, backups, conflicts and hooks; the environments' record; the G-SYNC record | stays |
 | none | anything else | stays, and is listed |
@@ -717,7 +717,8 @@ it looked in, and then a line for each entry in it that is of Tonarius's own mak
 (`uninstall/own.rs`): a file at its top, or what is directly in one of the
 folders that can go, known by the form Tonarius writes there. Then follow
 each accounts folder, a Library the person moved, each project and worktree in
-the chat list, each environment, each name in the
+the chat list, each place that holds temporary folders still ([chat folders](temporary-folders.md);
+the folders in it are not told one by one), each environment, each name in the
 data folder that is *held*, as accounts, the Library, a project or a worktree
 are in it, and each hook of an account that calls a program there. It reads the
 settings without marking them unread and asks nothing of another machine's
@@ -741,7 +742,7 @@ Installed apps, the shortcuts and the records stay, the last page's title says t
 Tonarius is not uninstalled yet, and the exit code is 2.
 
 The last page (`un.TonariusStaysPage`) lists what could not go, the accounts, the
-Library, the projects, the environments and what is left in the folder by kind. A silent run
+Library, the projects, the places of temporary folders, the environments and what is left in the folder by kind. A silent run
 prints the same. Tonarius takes no hook out of an account: it writes none there but the
 Library's, whose scripts stay, and those of a session are passed to either CLI as it
 starts (`--settings` for Claude Code, `-c hooks.…` for Codex).

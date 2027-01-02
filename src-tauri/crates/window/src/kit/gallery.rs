@@ -173,6 +173,7 @@ fn states(p: &Palette, window: &mut Window, cx: &mut App) -> Div {
         ("Button", Box::new(|id, on| Button::new(id, "Check").enabled(on).render(p).into_any_element())),
         ("Main", Box::new(|id, on| Button::new(id, "Save").gel().enabled(on).render(p).into_any_element())),
         ("Danger", Box::new(|id, on| Button::new(id, "Delete").danger().enabled(on).render(p).into_any_element())),
+        ("Red line", Box::new(|id, on| Button::new(id, "Delete…").danger_outline().enabled(on).render(p).into_any_element())),
         ("Small", Box::new(|id, on| Button::new(id, "Rename").small().enabled(on).render(p).into_any_element())),
         ("Flat", Box::new(|id, on| Button::new(id, "Flat").flat().enabled(on).render(p).into_any_element())),
         (

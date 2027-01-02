@@ -494,6 +494,23 @@ mod tests {
         }
     }
 
+    /// The words of a button in a red line, on a card and in a dialog, under the pointer
+    /// too.
+    #[test]
+    fn red_words_are_read_wherever_they_stand() {
+        use crate::kit::paint::{danger_text, link_shade, mix};
+
+        for p in [Palette::dark(), Palette::light()] {
+            let (red, shade) = (danger_text(&p), link_shade(&p));
+            for fill in [p.surface, p.board] {
+                for ground in [fill, mix(fill, shade.opacity(1. / shade.a), shade.a)] {
+                    let ratio = contrast(red, ground);
+                    assert!(ratio >= 4.5, "dark={}: {ratio:.2}:1", p.dark);
+                }
+            }
+        }
+    }
+
     #[test]
     fn menu_text_meets_aa_on_both_themes() {
         use crate::kit::paint::{menu_danger_text, menu_ground, menu_highlight, mix};

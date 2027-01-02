@@ -288,6 +288,11 @@ pub fn menu_danger_text(p: &Palette) -> Hsla {
     if p.dark { mix(c(gb::BRIGHT_RED), c(gb::LIGHT0), 0.35) } else { c(gb::NEUTRAL_RED) }
 }
 
+/// Red words on a card or a region, and the line round them.
+pub fn danger_text(p: &Palette) -> Hsla {
+    if p.dark { menu_danger_text(p) } else { c(gb::FADED_RED) }
+}
+
 /// What dims the window under a dialog.
 pub fn scrim(p: &Palette) -> Hsla {
     if p.dark { c(gb::DARK0_H).opacity(0.62) } else { c(gb::DARK1).opacity(0.38) }
@@ -490,6 +495,13 @@ pub trait Ringed: InteractiveElement + Styled + Sized {
     fn ring_inside(self, p: &Palette, radius: f32) -> Self {
         let (ring, glow) = ring(p);
         ringed(self, radius, stack([shadow(0., 0., 0., 1.5, ring, true), shadow(0., 0., 4., 1.5, glow, true)]))
+    }
+
+    /// Inside the line, 1 px wide, that is all the face of one is: the line covers
+    /// as much of the ring.
+    fn ring_in_line(self, p: &Palette, radius: f32) -> Self {
+        let (ring, glow) = ring(p);
+        ringed(self, radius, stack([shadow(0., 0., 0., 1. + RING, ring, true), shadow(0., 0., 4., 1. + RING, glow, true)]))
     }
 }
 

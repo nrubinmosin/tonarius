@@ -37,6 +37,9 @@ pub fn folder_check(folder: &str, worktree: bool) -> FolderCheck {
         let why = if dir.exists() { format!("{folder} is a file, not a folder") } else { format!("the folder {folder} does not exist") };
         return FolderCheck { refusal: Some(why), unavailable: true, ..Default::default() };
     }
+    if crate::temp_folders::being_deleted(dir) {
+        return FolderCheck { refusal: Some(format!("{folder} is being deleted")), ..Default::default() };
+    }
     let in_git = in_git_repository(dir);
     let refusal = (worktree && !in_git).then(|| {
         format!("{folder} is not in a git repository, and a worktree needs one: start without one, or in a folder of a repository")

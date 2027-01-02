@@ -34,6 +34,7 @@ pub fn scroll(id: impl Into<ElementId>, p: &Palette, area: Div) -> Scroll {
         area,
         handle: None,
         gutter_on_overflow: false,
+        in_a_page: false,
         #[cfg(feature = "shots")]
         pose: crate::glow::pose(),
     }
@@ -104,11 +105,19 @@ pub struct Scroll {
     area: Div,
     handle: Option<ScrollHandle>,
     gutter_on_overflow: bool,
+    in_a_page: bool,
     #[cfg(feature = "shots")]
     pose: Option<crate::glow::Pose>,
 }
 
 impl Scroll {
+    /// A list in a page that scrolls too: the wheel over it moves it alone until it
+    /// is at its end. gpui moves both at once.
+    pub fn in_a_page(mut self) -> Self {
+        self.in_a_page = true;
+        self
+    }
+
     /// Scrolled by a handle the caller keeps (to read or move it).
     pub fn tracked(mut self, handle: &ScrollHandle) -> Self {
         self.handle = Some(handle.clone());
@@ -126,7 +135,7 @@ impl RenderOnce for Scroll {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         #[cfg(feature = "shots")]
         let pose = self.pose;
-        let Scroll { id, p, mut area, handle, gutter_on_overflow, .. } = self;
+        let Scroll { id, p, mut area, handle, gutter_on_overflow, in_a_page, .. } = self;
         let handle =
             handle.unwrap_or_else(|| window.use_keyed_state((id.clone(), "scroll"), cx, |_, _| ScrollHandle::new()).read(cx).clone());
         let gutter = !gutter_on_overflow || shows_lane(handle.bounds(), &handle);
@@ -136,6 +145,16 @@ impl RenderOnce for Scroll {
                 _ => px(0.),
             };
             area = area.pr(right + u(LANE));
+        }
+        if in_a_page {
+            // Told once the area has scrolled by the event.
+            let (handle, seen) = (handle.clone(), Cell::new(handle.offset().y));
+            area = area.on_scroll(move |_, _, cx| {
+                let at = handle.offset().y;
+                if seen.replace(at) != at {
+                    cx.stop_propagation();
+                }
+            });
         }
         let inner = area.id(id.clone()).overflow_y_scroll().track_scroll(&handle);
         Lane {

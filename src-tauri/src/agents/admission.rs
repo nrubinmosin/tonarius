@@ -136,6 +136,22 @@ impl Kept {
         })
     }
 
+    /// Which of these folders `at`, a `place`, is or is in. `test`: the data folder is
+    /// the test build's.
+    fn holds(&self, at: &str, test: bool) -> Option<String> {
+        let in_any = |roots: &[String]| roots.iter().any(|root| within(at, root));
+        if !test && within(at, &self.data) {
+            return Some("is in Tonarius's own folder".into());
+        }
+        if let Some(why) = &self.unread {
+            return Some(format!("cannot be told from Tonarius's accounts and Library folders: {why}"));
+        }
+        if in_any(self.accounts.as_slice()) || in_any(&self.sessions) {
+            return Some("is in the accounts folder".into());
+        }
+        in_any(self.library.as_slice()).then(|| "is in the Library's folder".into())
+    }
+
     /// The folder Codex puts a worktree in that `real`, a resolved path, is or lies
     /// in, by its place alone: `<accounts>/openai/<account>/worktrees/<4 hex>/<repo>`
     /// (`CODEX_HOME` is the account), or in such an account elsewhere that sessions are
@@ -229,6 +245,34 @@ pub(crate) fn refuse_tonarius(dir: &str) -> Result<(), String> {
     })
 }
 
+/// Which of Tonarius's folders `dir` is or is in, said after its name: the folders it
+/// makes for chats go in none of them (temp_folders.rs), as nothing an agent works
+/// on does. The test build's own folder is left out: its accounts are in it, and so
+/// is what goes beside them.
+pub(crate) fn inside_tonarius(dir: &Path) -> Option<String> {
+    Kept::now().holds(&place(dir), crate::paths::is_test())
+}
+
+/// Tonarius's own folders as they are now, each a `place`, with what is said of a folder
+/// that holds it: the deletion of one would take them along (temp_folders.rs). An error
+/// while it cannot be told where they are.
+pub(crate) fn own_places() -> Result<Vec<(String, &'static str)>, String> {
+    let Kept { data, accounts, sessions, library, unread } = Kept::now();
+    if let Some(why) = unread {
+        return Err(format!("it cannot be told whether Tonarius's accounts or Library are in it: {why}"));
+    }
+    let mut places = vec![(data, "Tonarius's own folder is in this folder, so it stays.")];
+    places.extend(accounts.map(|at| (at, "The accounts folder is in this folder, so it stays. Choose another for the accounts first.")));
+    places.extend(sessions.into_iter().map(|at| (at, "An account that sessions are still on is in this folder, so it stays.")));
+    places.extend(library.map(|at| (at, "The Library is in this folder, so it stays. Choose another folder for the Library first.")));
+    Ok(places)
+}
+
+/// `place` for what compares paths with `within` outside the checks here.
+pub(crate) fn place_key(path: &Path) -> String {
+    key(path)
+}
+
 /// The refusal of the project the worktree `dir` belongs to, where no Git
 /// registration is left to tell it by (`checkout::project_of`). The caller is not
 /// told its path.
@@ -268,7 +312,7 @@ fn within_or_above(a: &str, b: &str) -> bool {
 
 /// `inner` is `outer` or inside it. A Unix root's key is empty, and holds
 /// everything.
-pub(super) fn within(inner: &str, outer: &str) -> bool {
+pub(crate) fn within(inner: &str, outer: &str) -> bool {
     outer.is_empty() || inner == outer || inner.strip_prefix(outer).is_some_and(|r| r.starts_with(std::path::MAIN_SEPARATOR))
 }
 
@@ -340,6 +384,55 @@ mod tests {
         assert!(!within_or_above(&k("/projects/x"), &data));
         assert!(why(&crate::paths::data_dir().join("sub")).contains("own folder"));
         assert_eq!(why(&std::env::temp_dir().join("tonarius-some-project")), "");
+    }
+
+    /// A chat in a temporary folder is a chat like any other: its helpers work where it
+    /// does, by default in its folder.
+    #[test]
+    fn helpers_work_in_temporary_folders_as_anywhere() {
+        let at = Outside::new("temporary-folders");
+        let accounts = at.path("work/cli-accounts");
+        for place in [
+            crate::temp_folders::place_beside(Some(&accounts), Err("no Documents".into())).unwrap(),
+            crate::temp_folders::place_beside(None, Ok(accounts.clone())).unwrap(),
+        ] {
+            assert_eq!(inside_tonarius(&place), None, "{}", place.display());
+            let folder = place.join("chat-2027-01-02-0a1b2c");
+            std::fs::create_dir_all(folder.join("notes")).unwrap();
+            for dir in [&place, &folder, &folder.join("notes")] {
+                assert_eq!(why(dir), "");
+            }
+        }
+        // It writes to others, here and in an environment, and is written to.
+        use crate::agents::registry::{authorize_send, authorize_view, register};
+        use crate::agents::teardown::forget;
+        use crate::provider::Provider;
+        let account = accounts.join("anthropic").join("quill");
+        let start = |id: &str, folder: &str, parent: Option<&str>| {
+            register(id, Provider::Claude, folder, account.to_str().unwrap(), parent, true, serde_json::json!({}))
+        };
+        let here = at.path("work/tonarius-temp/chat-2027-01-02-0a1b2c");
+        for (i, folder) in [here.to_str().unwrap(), "/home/agent/projects/tonarius-temp/chat-2027-01-02-0a1b2c"].into_iter().enumerate() {
+            let [chat, other, helper] = ["chat", "other", "helper"].map(|who| format!("temporary-folder-{who}-{i}"));
+            assert!(start(&chat, folder, None).is_some(), "it has Tonarius's tools");
+            start(&other, at.path("work/project").to_str().unwrap(), None);
+            start(&helper, folder, Some(&chat));
+            for (from, to) in [(&chat, &other), (&other, &chat), (&chat, &helper)] {
+                assert!(authorize_send(from, to).is_ok() && authorize_view(from, to).is_ok(), "{from} to {to}");
+            }
+            for id in [&helper, &other, &chat] {
+                forget(id);
+            }
+        }
+        // And where a helper could not work, none is made.
+        for (inside, which) in [
+            (crate::paths::data_dir().join("tonarius-temp"), "own folder"),
+            (accounts.join("tonarius-temp"), "accounts folder"),
+            (at.path("work/library/tonarius-temp"), "Library's folder"),
+        ] {
+            let holds = Kept::now().holds(&place(&inside), false);
+            assert!(holds.as_deref().is_some_and(|why| why.contains(which)), "{}: {holds:?}", inside.display());
+        }
     }
 
     /// Accounts and a Library kept outside the data folder, in a folder of
@@ -811,6 +904,8 @@ mod tests {
         let on = account.to_str().unwrap();
         crate::agents::registry::register(id, crate::provider::Provider::Codex, &folder, on, None, true, serde_json::json!({})).unwrap();
         at.keep(&at.path("next/accounts"), &at.path("work/library"));
+        let own = own_places().unwrap();
+        assert!(own.iter().any(|(at, says)| *at == place(&account) && says.contains("sessions are still on")));
         for closed in [account.clone(), account.join("sessions"), tree.parent().unwrap().to_owned()] {
             assert!(why(&closed).contains(STILL), "{}: {}", closed.display(), why(&closed));
         }

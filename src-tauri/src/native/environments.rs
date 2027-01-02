@@ -1916,7 +1916,6 @@ fn workspace_writer(id: &str) -> Arc<GuestSave> {
 
 pub(super) fn workspace_call(id: &str, generation: u64, cmd: &str) -> Option<Result<Value, String>> {
     Some(match cmd {
-        "window_state" => Ok(state_file::load_guest(&workspace_data(id))),
         "flush_window_state" => {
             sent_saves_are_put();
             if let Err(why) = check_workspace(id, generation) {

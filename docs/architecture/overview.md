@@ -289,6 +289,7 @@ root, misses none.
 | Background helpers | [background-helpers.md](background-helpers.md) | `background/`, `agents/persist.rs`, `agents/spawn/settle.rs` |
 | pty and launch | [pty-and-launch.md](pty-and-launch.md) | `pty/`, `claude/launch.rs`, `codex/launch.rs`, `golden.rs` |
 | Providers | [providers.md](providers.md) | `claude/`, `codex/`, `cli.rs`, `provider.rs` |
+| Temporary folders | [temporary-folders.md](temporary-folders.md) | `temp_folders.rs`, `held.rs`, `crates/window/src/temp_folders.rs` |
 | Accounts and account files | [accounts.md](accounts.md) | `accounts.rs`, `account_settings/`, `account_use.rs`, `claude/trust.rs`, `codex/trust.rs` |
 | Library | [library.md](library.md) | `library/` |
 | Power and lifecycle | [power-and-lifecycle.md](power-and-lifecycle.md) | `activity/`, `procs/`, `keeper/`, `power/`, `coreproc.rs`, `lifecycle.rs` |

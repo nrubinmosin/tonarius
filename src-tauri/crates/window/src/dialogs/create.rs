@@ -166,6 +166,16 @@ async fn still_listed(host: &Attachment, account: &Account) -> Result<(), String
     }
 }
 
+/// What would refuse a chat in any folder, asked before one is made for it.
+pub(super) async fn may_start(models: &Models, host: &Attachment, account: &Account, cx: &mut AsyncApp) -> Result<(), String> {
+    cx.update(|cx| {
+        let ws = models.workspace.read(cx);
+        ws.creation_wait(cx).map_or(Ok(()), Err)?;
+        ws.unfrozen()
+    })?;
+    still_listed(host, account).await
+}
+
 /// What the start would refuse, and the trust the person ticked, written
 /// before the session spawns. Nothing is written for a refused account or folder.
 async fn prepare(host: &Attachment, make: &Make) -> Result<(), String> {

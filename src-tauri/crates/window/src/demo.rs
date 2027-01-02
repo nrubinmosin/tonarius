@@ -475,6 +475,7 @@ impl Scene {
                 | "settings-updates-environments"
                 | "settings-updates-offers"
                 | "settings-back-stopped"
+                | "settings-disk"
         ) {
             host.answer(
                 crate::panels::cmd::ENVIRONMENT_LIST,
@@ -624,6 +625,7 @@ impl Scene {
             "settings-pc" => {
                 host.answer(crate::panels::cmd::GET_ACCOUNTS_ROOT, json!({ "path": "D:\\accounts", "isDefault": false }));
             }
+            "settings-disk" | "settings-disk-delete" | "settings-disk-not-deleted" => crate::dialogs::demo::disk(&host),
             "settings-updates" => {
                 crate::panels::demo::troubled_clis(&host);
                 crate::panels::demo::update_out(&host);
@@ -745,6 +747,7 @@ impl Scene {
                     | "settings-trust-browser"
                     | "settings-updates-environments"
                     | "settings-back-stopped"
+                    | "settings-disk"
                     | "settings-updates-offers"
                     | "status-clis-panel"
                     | "status-clis-installing"
@@ -882,6 +885,9 @@ impl Scene {
             if self.name.starts_with("environments") || clis {
                 crate::panels::demo::clis(&guest);
                 guest.answer(crate::panels::cmd::CODEX_TRUSTED_ROOTS, json!(["/home/agent/projects"]));
+            }
+            if self.name == "settings-disk" {
+                crate::dialogs::demo::disk_of_a_guest(&guest);
             }
             crate::status::demo::clis(&guest, self.name, true);
             if matches!(self.name, "settings-trust" | "settings-trust-browser") {

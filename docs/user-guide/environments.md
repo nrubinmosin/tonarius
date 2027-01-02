@@ -53,6 +53,12 @@ volume and its projects in a separate volume. While it runs, its page shows:
 - **Settings and Library from This PC**: whether the shared settings and the
   Library arrived, and what did not.
 
+A chat in a [temporary folder](chats.md#a-chat-in-a-temporary-folder) works there in
+`~/projects/tonarius-temp`, in the projects volume. Removing the environment removes
+these folders with it. In a volume you restored from a backup Tonarius does not know
+them any more: they stay there as folders like any other, and Disk space does not list
+them.
+
 The shared Library has an editable copy in every environment. Changes from an
 environment reach This PC after you accept them in
 [Library Review](library.md#edits-from-docker-environments). Edit an

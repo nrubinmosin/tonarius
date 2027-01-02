@@ -152,7 +152,7 @@ fn waits_for(left: Duration) -> Clock {
 
 /// A size as Windows' own lists have it: a MB there is 1,024 KB, and a whole number
 /// has no decimal.
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     crate::viewer::size_text(bytes).replace("iB", "B").replace(".0 ", " ")
 }
 

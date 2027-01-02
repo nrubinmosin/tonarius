@@ -861,7 +861,7 @@ starts and again as it is listed; the new-chat dialog says "Loading
 chats..." meanwhile). Nothing is written before the host's state has
 come.
 
-Reading it back (`window_state`, `{ saved, kept, aside, readError }`):
+Reading it back (`window_state`):
 
 - A file that is there and cannot be read (shared, denied, a folder in its
   place) is `readError`: the window writes nothing and
@@ -888,6 +888,10 @@ Reading it back (`window_state`, `{ saved, kept, aside, readError }`):
   to `chats.kept-<secs>-<hex>.json` (synced; one with the same bytes kept
   before is reused), or, failing that, answers `readError`; the window uses
   what it read and names the copy in a line until OK.
+- The loss notice lives beside the list in `chats.loss.json` before a replacement
+  list can be saved. OK sends the notice's `lossMark` back as `acknowledgeLoss`.
+  The host keeps that acknowledgment for the same copy. If the record itself
+  cannot be read, it counts as an unacknowledged loss.
 
 **Settings in the CLIs' words.** A chat's `model`, `effort`, `perm`,
 `approval`, `reviewer`, `sandbox` and `network` are what was picked for it, in
@@ -2622,7 +2626,7 @@ checks its commands (`panels::cmd`) alongside `cmd::ALL`.
 | Module | Shows | Commands |
 | --- | --- | --- |
 | `library/` | a list and a page for each skill, instructions file, hook of an account and text of Tonarius's, with gpui-component's Markdown editor; **Check a session**; Review ([Library](library.md#the-window)) | `library_*`, `set_library_draft` (sent), `account_hooks`, `account_hook_effects`, `change_account_hook` |
-| `settings/` | a list of six pages with a line on how each stands, and the page chosen (`view.rs`): Window, New chats, Helpers, Trusted folders and This PC (`parts.rs`), Updates with Tonarius, its core and each CLI (`updates.rs`) | `window_prefs`, `set_window_prefs` (sent), the helpers', `codex_trusted_roots`, `copy_on_select`, `set_copy_on_select`, the accounts' folder and the library's, `cli_status`, `cli_versions`, `cli_update_now`, `cli_install`, `cli_roll_back`, `update_settings`, `set_cli_updates`, `set_app_updates`, the updater's |
+| `settings/` | a list of seven pages with a line on how each stands, and the page chosen (`view.rs`): Window, New chats, Helpers, Trusted folders and This PC (`parts.rs`), Disk space (`disk.rs`, [temporary folders](temporary-folders.md)), Updates with Tonarius, its core and each CLI (`updates.rs`) | `window_prefs`, `set_window_prefs` (sent), the helpers', `codex_trusted_roots`, `copy_on_select`, `set_copy_on_select`, the accounts' folder and the library's, `temporary_folders`, `temporary_folder_size`, `temporary_folder_delete`, `cli_status`, `cli_versions`, `cli_update_now`, `cli_install`, `cli_roll_back`, `update_settings`, `set_cli_updates`, `set_app_updates`, the updater's |
 | `accounts/` | the accounts of every place in a list, and the page of the one chosen: how it stands, its limits, who may use it, its settings, hooks and trusted folders; what the accounts of a CLI share; names kept from helpers without an account | `list_accounts`, `create_account`, `account_selectors`, `rename_account`, `move_account_selectors`, `account_identity`, `delete_account_checked`, `account_limits`, `codex_limits`, the settings sync and accounts folder commands, `agent_blocked_accounts`, `set_agent_account`, `account_hooks`, `claude_trusted_folders`, `claude_untrust_folder`, `codex_trusted_roots`, `ensure_*_session`, `kill_session`, the ADR-0038 editor commands |
 | `shortcuts/` | every key of Tonarius, Claude Code and Codex ([The Shortcuts page](#the-shortcuts-page)) | `cli_keybindings`, `open_text_file_editor` (window host) |
 | `panels/properties.rs` | a session's Identity, Launch, State, MCP, and Library | `session_properties` (core), `open_session_folder` (window host) |
@@ -3591,7 +3595,8 @@ glow.rs's `drop_shadows` settle: a blur radius is twice the standard
 deviation gpui takes, the first shadow listed is the topmost, and a spread
 grows the corners it rounds. gpui draws no text shadow and no blur behind a
 dialog's scrim, and draws a gel's caustic in columns.
-The components: `Button` (plain, the gel, the red gel, flat, on, disabled,
+The components: `Button` (plain, the gel, the red gel, red words in a red line for what
+destroys beside another button or in a row, flat, on, disabled,
 small), `link` (an action in a line of text: bold words in the text's color over
 a line in the accent, on a shade of their own under the pointer) and `Segmented`
 (flat segments in a well, the chosen one a gel that pops); `check`, `radio` and `switch`, drawn, never a font's glyph;

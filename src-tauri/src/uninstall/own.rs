@@ -293,6 +293,7 @@ mod tests {
                 "window",
                 &[
                     "chats.json",
+                    "chats.loss.json",
                     "chats.kept-1783990000-a1b2c3.json",
                     "chats.unreadable-1783990000-a1b2c3.json",
                     &format!("environment-{half}/chats.json"),
@@ -413,7 +414,7 @@ mod tests {
             "updates",
             "window",
         ];
-        assert_eq!(of.map(times), [5, 5, 1, 2, 1, 1, usize::from(cfg!(unix)), 4, 2, 4]);
+        assert_eq!(of.map(times), [5, 5, 1, 2, 1, 1, usize::from(cfg!(unix)), 4, 2, 5]);
     }
 
     /// The names the writers give what they write, by the writers themselves.
@@ -504,7 +505,7 @@ mod tests {
             ("core_dir()", "ipc.rs", 5),
             ("core_dir()", "pty/start.rs", 3),
             ("core_dir()", "relay.rs", 2),
-            ("data.join(DIR)", "native/state_file.rs", 4),
+            ("data.join(DIR)", "native/state_file.rs", 5),
             ("join(\"hooks\")", "pty/probe.rs", 1),
             ("join(\"hooks\")", "pty/start.rs", 2),
             ("join(\"mcp\")", "pty/start.rs", 1),
@@ -546,7 +547,7 @@ mod tests {
             ("keeper/ties.rs", 2),
             ("library/role.rs", 4),
             ("native.rs", 1),
-            ("native/state_file.rs", 3),
+            ("native/state_file.rs", 4),
             ("paths.rs", 3),
             ("procs/win/keep.rs", 1),
             ("pty/probe.rs", 11),

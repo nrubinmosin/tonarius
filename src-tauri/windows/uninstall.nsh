@@ -83,6 +83,7 @@ Var TonariusStaysSaid
   !insertmacro TonariusName asked "question-answers.json"
   !insertmacro TonariusName asked "question-pages"
   !insertmacro TonariusName asked "settings.unread"
+  !insertmacro TonariusName asked "temporary-folders.json"
   !insertmacro TonariusName asked "tied-jobs"
   !insertmacro TonariusName asked "tonarius.log"
   !insertmacro TonariusName asked "tonarius.log.1"
@@ -885,6 +886,7 @@ Function un.TonariusTellStays
   StrCpy $0 $TonariusStaysHead
   !insertmacro TonariusTellKind library "$0"
   !insertmacro TonariusTellPlaces "F" "G" "${TONARIUS_STAYS_PROJECTS}"
+  !insertmacro TonariusTellPlaces "T" "V" "${TONARIUS_STAYS_TEMPORARY}"
   !insertmacro TonariusTellPlaces "E" "none" "${TONARIUS_STAYS_ENVIRONMENTS}"
   Call un.TonariusTellUnread
   StrCpy $0 $TonariusStaysHead

@@ -130,7 +130,7 @@ pub struct GsyncOffer {
     pub apps: GsyncProfileApps,
 }
 
-/// What the host's answer said of the chat list's file, this run only.
+/// What the host's answer said of the chat list's file.
 #[derive(Default)]
 struct FileNotices {
     /// It could not be read: nothing is written over it until it is.
@@ -140,6 +140,9 @@ struct FileNotices {
     kept: Option<(String, String)>,
     /// It was no JSON, and the host put it aside here.
     aside: Option<String>,
+    /// The loss notice on disk. An empty mark means it could not be read.
+    loss_mark: Option<String>,
+    loss_ack_error: Option<String>,
     /// The host's last write of it failed, and it tries again.
     save_error: Option<String>,
     /// The app was to quit and the host could not write the latest state.
@@ -828,6 +831,9 @@ impl Workspace {
         }
         self.notices.read_error = None;
         self.notices.aside = text("aside");
+        self.notices.loss_mark = text("lossMark");
+        self.notices.loss_ack_error = None;
+        self.notices.kept = text("keptReason").zip(text("kept"));
         let saved = answer.get("saved").filter(|v| !v.is_null());
         let (mut state, write) = match saved {
             Some(saved) => {
@@ -839,12 +845,12 @@ impl Workspace {
                 // A missing guest record is not proof of deletion. Keep
                 // the source intact across restarts and let Retry read it
                 // once it is whole.
-                if self.host.session_paths().is_guest() && (lost.chats > 0 || lost.folders > 0 || lost.twice > 0 || lost.boards) {
+                if self.host.session_paths().is_guest() && lost.catalog_incomplete() {
                     self.notices.read_error = Some(format!("{}. Restore the environment list and retry", lost.words()));
                     cx.notify();
                     return;
                 }
-                if lost.any() {
+                if lost.any() && self.notices.loss_mark.is_none() && answer["lossAcknowledged"] != true {
                     let what = lost.words();
                     log::warn!("the chat list did not all read: {what}");
                     self.notices.kept = Some((what, text("kept").unwrap_or_else(|| "nowhere: the host kept no copy".into())));
@@ -921,6 +927,17 @@ impl Workspace {
                 format!("The chat list's file did not read and was put aside as {path}; the list starts empty."),
                 false,
                 true,
+            ));
+        }
+        if self.notices.loss_mark.as_deref() == Some("") {
+            out.push(n("loss", "The notice about a lost chat list could not be read.".into(), false, true));
+        }
+        if let Some(why) = &self.notices.loss_ack_error {
+            out.push(n(
+                "loss-save",
+                format!("The chat list notice could not be acknowledged ({why}). Choose OK again to retry."),
+                false,
+                false,
             ));
         }
         if let Some(text) = &self.gpu_hint {
@@ -1410,6 +1427,30 @@ impl Workspace {
     /// A notice's OK.
     pub fn dismiss(&mut self, key: &str, cx: &mut Context<Self>) {
         match key {
+            "kept" | "aside" | "loss" if self.notices.loss_mark.is_some() => {
+                let mark = self.notices.loss_mark.clone().unwrap();
+                let answer = self.host.call(cmd::WINDOW_STATE, json!({ "acknowledgeLoss": mark }));
+                cx.spawn(async move |this, cx| {
+                    let result = answer.await;
+                    let _ = this.update(cx, |w, cx| {
+                        if w.notices.loss_mark.as_ref() != Some(&mark) {
+                            return;
+                        }
+                        match result {
+                            Ok(_) => {
+                                w.notices.loss_mark = None;
+                                w.notices.loss_ack_error = None;
+                                w.notices.kept = None;
+                                w.notices.aside = None;
+                            }
+                            Err(why) => w.notices.loss_ack_error = Some(why),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                return;
+            }
             "kept" => self.notices.kept = None,
             "aside" => self.notices.aside = None,
             "gpu" => self.gpu_hint = None,
@@ -1448,6 +1489,13 @@ impl Workspace {
             Some(_) => "The chat list could not be read: Retry above the board first.".to_owned(),
             None => "Loading chats...".to_owned(),
         })
+    }
+
+    /// Chats that were on the list and did not read, until the person has put the
+    /// notice of them away.
+    pub(crate) fn list_lost(&self) -> Option<String> {
+        let lost = self.notices.loss_mark.is_some() || self.notices.kept.is_some() || self.notices.aside.is_some();
+        lost.then(|| "Some of the chat list could not be read. Choose OK on the notice above the board first.".to_owned())
     }
 
     pub(crate) fn read_failed(&self) -> bool {
@@ -2530,7 +2578,8 @@ impl Workspace {
     }
 
     /// Unlist at once, but hold the update's last write until the core replies.
-    pub(crate) fn begin_delete(&mut self, scope: &crate::host::Attachment, id: &str, cx: &mut Context<Self>) -> Result<(), String> {
+    /// The task says whether the core deleted the session.
+    pub(crate) fn begin_delete(&mut self, scope: &crate::host::Attachment, id: &str, cx: &mut Context<Self>) -> Result<Task<bool>, String> {
         if self.deleting.contains_key(id) {
             return Err("This chat is already being deleted.".into());
         }
@@ -2553,12 +2602,23 @@ impl Workspace {
             log::warn!("the answers kept for a deleted chat: {e}");
         }
         let answer = scope.call(dialogs_cmd::DELETE_SESSION, json!({ "id": id }));
-        cx.spawn(async move |this, cx| {
+        Ok(cx.spawn(async move |this, cx| {
             let error = answer.await.err();
+            let deleted = error.is_none();
             let _ = this.update(cx, |w, cx| w.finish_delete(id, error, cx));
-        })
-        .detach();
-        Ok(())
+            deleted
+        }))
+    }
+
+    /// The temporary folder that was to go with its chat: off the folders offered,
+    /// or said to be there still. It was `admit`ted with the chat.
+    pub(crate) fn finish_folder(&mut self, path: &str, gone: Result<(), String>, cx: &mut Context<Self>) {
+        match gone {
+            Ok(()) => _ = self.forget_folder(path, cx),
+            Err(why) => self.delete_errors.push(format!("The temporary folder {path} was not deleted with its chat: {why}")),
+        }
+        cx.notify();
+        self.release(cx);
     }
 
     fn finish_delete(&mut self, id: String, error: Option<String>, cx: &mut Context<Self>) {

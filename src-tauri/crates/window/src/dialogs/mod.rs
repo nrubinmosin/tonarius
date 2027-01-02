@@ -95,6 +95,14 @@ pub mod cmd {
     /// `{}`: what the record of the run before says of how it ended, or null
     /// when it ended by itself: `{ reason, at, log }`.
     pub const CRASH_REPORT: &str = "crash_report";
+    /// `{ chats, whole }` (temp_folders.rs `args`): the folders made for chats, and
+    /// where new ones go.
+    pub const TEMPORARY_FOLDERS: &str = "temporary_folders";
+    pub const TEMPORARY_FOLDER_MAKE: &str = "temporary_folder_make";
+    /// `{ id }`: how much is in one.
+    pub const TEMPORARY_FOLDER_SIZE: &str = "temporary_folder_size";
+    /// `{ id, path, chats, whole }`, the path as the person was shown it.
+    pub const TEMPORARY_FOLDER_DELETE: &str = "temporary_folder_delete";
     /// `{}`: a new window of this kind, the core left alone (the tray's
     /// Restart window).
     pub const RESTART_WINDOW: &str = "restart_window";
@@ -122,6 +130,10 @@ pub mod cmd {
         HELD_READING,
         CRASH_REPORT,
         RESTART_WINDOW,
+        TEMPORARY_FOLDERS,
+        TEMPORARY_FOLDER_MAKE,
+        TEMPORARY_FOLDER_SIZE,
+        TEMPORARY_FOLDER_DELETE,
     ];
 }
 
@@ -1192,6 +1204,7 @@ pub(crate) fn drive(verb: &str, rest: &str, window: &mut Window, cx: &mut App) -
                 }
                 "start" => v.start_place(cx),
                 "folder" => v.picked(arg, cx),
+                "temporary" => v.choose_new(cx),
                 "browse" => v.pick_folder(window, cx),
                 "new-folder" => {
                     if let Some((browser, _)) = &v.browser {
@@ -1243,6 +1256,10 @@ pub(crate) fn drive(verb: &str, rest: &str, window: &mut Window, cx: &mut App) -
         ("deletechat", Some(Dialog::Delete(v))) => {
             if rest == "yes" {
                 layer.update(cx, |l, cx| l.confirm(window, cx));
+            } else if rest == "both" {
+                if v.update(cx, |v, cx| v.confirm_with_folder(cx)) {
+                    layer.update(cx, |l, cx| l.close(window, cx));
+                }
             } else {
                 v.update(cx, |v, cx| {
                     match rest {

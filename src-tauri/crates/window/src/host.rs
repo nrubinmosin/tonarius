@@ -483,7 +483,8 @@ pub mod cmd {
     /// or null when there is none; `kept` where the host kept a copy of a
     /// file that did not all read (`WindowState::read`'s `Lost`), `aside`
     /// where it put one that was no JSON. `readError` says the file is there
-    /// and could not be read: nothing is to be written then.
+    /// and could not be read: nothing is to be written then. `lossMark` stays
+    /// across restarts until a call with that mark as `acknowledgeLoss`.
     pub const WINDOW_STATE: &str = "window_state";
     /// Keeps the window's state: `{ text, seq }`, the whole of it, which
     /// replaces what was kept. Sent, so the host has the states in the order

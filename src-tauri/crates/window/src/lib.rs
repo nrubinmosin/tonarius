@@ -57,6 +57,7 @@ mod sidebar;
 pub mod state;
 pub mod status;
 pub mod submission;
+pub mod temp_folders;
 mod term;
 mod theme;
 mod title_bar;

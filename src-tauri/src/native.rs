@@ -415,6 +415,7 @@ impl NativeHost {
                 }
                 return match what.as_str() {
                     "core_state" => environments::guest_state(guest.generation),
+                    "window_state" => state_file::call(&environments::workspace_data(&guest.id), true, &args),
                     _ => match environments::workspace_call(&guest.id, guest.generation, &what) {
                         Some(answer) => answer,
                         None => {
@@ -909,13 +910,9 @@ impl<T: Send + 'static> Writer<T> {
     }
 }
 
-/// `{ saved, kept, aside, readError }` (tonarius_window's
-/// `cmd::WINDOW_STATE`): the chat list kept (native/state_file.rs). One read
-/// at a time: a Retry's read never runs beside another.
-fn window_state(_: Value) -> Result<Value, String> {
-    static READ: Mutex<()> = Mutex::new(());
-    let _one = READ.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(state_file::load(&crate::paths::data_dir()))
+/// The saved chat list and any loss notice, or the acknowledgment of a notice.
+fn window_state(args: Value) -> Result<Value, String> {
+    state_file::call(&crate::paths::data_dir(), false, &args)
 }
 
 /// How long `flush_window_state` waits for the chat list to be written.

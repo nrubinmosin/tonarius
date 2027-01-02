@@ -1,11 +1,11 @@
 //! Buttons: an Aqua lozenge with its label; the burgundy gel for the main one
-//! or one that is on, the red gel for what destroys, a flat one that only
-//! lights under the pointer; a choice of a few as segments in a well, the
+//! or one that is on, the red gel for what destroys, red words in a red line for
+//! the same beside another button, a flat one that only lights under the pointer; a choice of a few as segments in a well, the
 //! chosen one a gel that pops; a link in a line of text. Each lifts and
 //! glows under the pointer and sinks while held (glow.rs). One that takes no
 //! click is a faint gray, whatever it is for.
 
-use super::paint::{Gel, H, H_SMALL, R, Ringed, link_shade, r, sunk};
+use super::paint::{Gel, H, H_SMALL, R, Ringed, danger_text, link_shade, r, sunk};
 use crate::glow::{gel, wash};
 use crate::scale::u;
 use crate::selector::Selector;
@@ -33,6 +33,9 @@ pub enum Kind {
     Gel,
     /// The red gel: what deletes or closes for good.
     Danger,
+    /// Red words in a red line: the same where it is not the main action, or stands in
+    /// a row of a list. Beside the burgundy gel a red one is taken for a second of it.
+    DangerOutline,
     /// No face until the pointer is over it: a close box, a quiet action.
     Flat,
 }
@@ -69,6 +72,11 @@ impl Button {
 
     pub fn danger(mut self) -> Self {
         self.kind = Kind::Danger;
+        self
+    }
+
+    pub fn danger_outline(mut self) -> Self {
+        self.kind = Kind::DangerOutline;
         self
     }
 
@@ -114,7 +122,7 @@ impl Button {
     }
 
     pub fn render(self, p: &Palette) -> Stateful<Div> {
-        let (id, enabled, flat) = (self.id.clone(), self.enabled, self.kind == Kind::Flat);
+        let (id, enabled, kind) = (self.id.clone(), self.enabled, self.kind);
         let on_click = self.on_click.clone();
         let face = self.face(p);
         let selector = id.clone();
@@ -122,7 +130,11 @@ impl Button {
             .id(id_of(&id))
             .selector(move || selector.clone())
             .flex_none()
-            .map(|d| if flat { d.ring_inside(p, R) } else { d.ring_round(p, R) })
+            .map(|d| match kind {
+                Kind::Flat => d.ring_inside(p, R),
+                Kind::DangerOutline => d.ring_in_line(p, R),
+                _ => d.ring_round(p, R),
+            })
             .child(face)
             .when_some(on_click.filter(|_| enabled), |d, f| {
                 d.on_click(move |_: &ClickEvent, window, cx| {
@@ -141,10 +153,12 @@ impl Button {
         let fg = match (enabled, kind) {
             (false, _) => off_text(p),
             (true, Kind::Flat) => p.text,
+            (true, Kind::DangerOutline) => danger_text(p),
             (true, _) => g.text,
         };
         let back = match kind {
             Kind::Flat => wash(p.raise, r()).enabled(enabled),
+            Kind::DangerOutline => wash(link_shade(p), r()).enabled(enabled),
             _ => gel(g, r()).enabled(enabled).hover(),
         };
         div()
@@ -156,6 +170,7 @@ impl Button {
             .h(h)
             .when_some(width, |d, w| d.w(w).px_0())
             .rounded(r())
+            .when(kind == Kind::DangerOutline, |d| d.border_1().border_color(fg))
             .text_color(fg)
             .font_weight(FontWeight::BOLD)
             .whitespace_nowrap()
@@ -178,6 +193,7 @@ fn gel_of(p: &Palette, kind: Kind, enabled: bool) -> Gel {
         Kind::Plain | Kind::Flat => Gel::neutral(p),
         Kind::Gel => Gel::primary(p),
         Kind::Danger => Gel::danger(p),
+        Kind::DangerOutline => Gel::neutral(p),
     }
 }
 
@@ -387,7 +403,7 @@ mod tests {
     #[test]
     fn a_button_that_is_off_is_read_and_looks_off() {
         for p in [Palette::dark(), Palette::light()] {
-            for kind in [Kind::Gel, Kind::Danger, Kind::Plain] {
+            for kind in [Kind::Gel, Kind::Danger, Kind::DangerOutline, Kind::Plain] {
                 let off = gel_of(&p, kind, false);
                 assert_eq!(off, Gel::neutral(&p), "{kind:?}");
                 // The label stands over the middle of the face, which is

@@ -76,6 +76,7 @@ mod settings;
 mod stamped;
 mod starts;
 mod sysmenu;
+mod temp_folders;
 mod throttle;
 mod to_compact;
 mod token_use;

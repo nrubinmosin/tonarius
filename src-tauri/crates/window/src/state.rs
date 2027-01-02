@@ -637,6 +637,11 @@ pub struct Lost {
 }
 
 impl Lost {
+    /// An environment's catalog also owns the evidence for pruning the shared board.
+    pub fn catalog_incomplete(&self) -> bool {
+        self.chats > 0 || self.folders > 0 || self.twice > 0 || self.boards
+    }
+
     /// Anything was left out, or the file is of another version.
     pub fn any(&self) -> bool {
         *self != Lost::default()

@@ -95,6 +95,59 @@ enum FileAccess {
     Settle,
 }
 
+/// How many folders deep `check_removable` and `survey` go: each level takes of the
+/// thread's stack, and nobody but a program gone wrong nests further.
+const DEEPEST: usize = 512;
+
+/// An identity that is no other folder's, now or later: the inode with the time it was
+/// made, as an inode is given out again. The device is left out: its number may be
+/// another after a restart. None where the file system keeps no such time.
+#[cfg(unix)]
+fn lasting(meta: &std::fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let born = meta.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some(format!("{:x}:{born:x}", meta.ino()))
+}
+
+/// `Dir::lasting_id` of the folder `path` leads to.
+pub(crate) fn lasting_id_at(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        lasting(&std::fs::metadata(path).ok().filter(std::fs::Metadata::is_dir)?)
+    }
+    #[cfg(not(unix))]
+    {
+        crate::checkout::directory_stamp(path)?.1
+    }
+}
+
+/// What `Dir::survey` found.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(crate) struct Survey {
+    /// The sizes of its files on this drive, together.
+    pub(crate) bytes: u64,
+    /// Files are in it whose content is only in the cloud: they are not in `bytes`.
+    pub(crate) in_cloud: bool,
+    /// A folder in it could not be looked into.
+    pub(crate) unread: bool,
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    /// Simulates an unlink refusal before or after the first successful unlink.
+    pub(crate) static REFUSE_UNLINK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Where an error arose, from the folder asked about down.
+#[cfg(windows)]
+fn below(name: &str, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{name}{}{e}", if e.raw_os_error().is_some() { ": " } else { std::path::MAIN_SEPARATOR_STR }))
+}
+
+fn too_deep() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, format!(": its folders are nested more than {DEEPEST} deep"))
+}
+
 /// A link, a junction or another reparse point, where a plain folder or file
 /// was asked for.
 fn not_plain(name: &str) -> io::Error {
@@ -506,7 +559,7 @@ impl Dir {
         if dir.id()? != id {
             return Err(not_plain(name));
         }
-        sys::restore_attachment_access(&dir.file)?;
+        sys::restore_attachment_access(&dir.file, usize::MAX)?;
         self.remove_tree(name, Some(id))
     }
 
@@ -639,6 +692,80 @@ impl Dir {
         sys::remove_empty_dir(&self.file, &opened, name)
     }
 
+    /// A folder made here at `name`, which nothing may be at: of two that ask for
+    /// one name only one gets it (`AlreadyExists`).
+    pub(crate) fn make_dir(&self, name: &str) -> io::Result<Dir> {
+        one_name(name)?;
+        let file = sys::make_dir(&self.file, name)?;
+        sys::plain_dir(&file).map_err(|_| not_plain(name))?;
+        Ok(Dir { file })
+    }
+
+    /// What tells this folder from every other on its drive, over a restart too: on
+    /// Windows its `id`, on Unix `lasting`. None where the drive has nothing that
+    /// does: a volume of Windows' that gives ids out again or makes them up, a share
+    /// and FAT among them (`Volume::stable_ids`), or one that keeps no birth times.
+    pub(crate) fn lasting_id(&self) -> io::Result<Option<String>> {
+        #[cfg(unix)]
+        {
+            Ok(lasting(&self.file.metadata()?))
+        }
+        #[cfg(not(unix))]
+        {
+            #[cfg(windows)]
+            if crate::desktop::volume::directory_stamp(&self.file).is_none_or(|(_, id)| id.is_none()) {
+                return Ok(None);
+            }
+            self.id().map(Some)
+        }
+    }
+
+    /// The folder `name` as itself, in the way of nobody who deletes or renames it
+    /// meanwhile. To be told by its identity alone, or `listed` too.
+    pub(crate) fn glance(&self, name: &str, listed: bool) -> io::Result<Dir> {
+        one_name(name)?;
+        let file = sys::glance(&self.file, name, listed)?;
+        sys::plain_dir(&file).map_err(|_| not_plain(name))?;
+        Ok(Dir { file })
+    }
+
+    /// The names of the plain folders in this one, links left out. One that is no
+    /// text is left out too, and so is one that went meanwhile.
+    pub(crate) fn folder_names(&self) -> io::Result<Vec<String>> {
+        sys::folder_names(&self.file)
+    }
+
+    /// How much is in this folder, by what its listings say: no file is opened, so
+    /// none that is only in the cloud is fetched, and no link or mount is entered. It
+    /// ends early once `go_on` says no, which each folder asks.
+    pub(crate) fn survey(&self, go_on: &dyn Fn() -> bool) -> io::Result<Survey> {
+        let mut found = Survey::default();
+        sys::survey(&self.file, sys::device(&self.file)?, DEEPEST, go_on, &mut found);
+        Ok(found)
+    }
+
+    /// Whether `remove_tree` of the folder `name`, held to `id`, can go through, as
+    /// far as a look over all of it tells, before anything goes, and how many entries
+    /// are in it: no mount is in it, it is not nested past `DEEPEST`, and on Windows no
+    /// program runs from it or has something in it open without sharing its deletion,
+    /// its working folder included. On Linux the owner gets access to each folder of
+    /// it back, without which it cannot be emptied.
+    pub(crate) fn check_removable(&self, name: &str, id: &str) -> io::Result<u64> {
+        one_name(name)?;
+        #[cfg(target_os = "linux")]
+        if let Some(dir) = self.attachment_child(name)?.filter(|dir| dir.id().is_ok_and(|held| held == id)) {
+            sys::restore_attachment_access(&dir.file, DEEPEST)?;
+        }
+        let dir = sys::child_dir(&self.file, name, Make::No, true)?;
+        sys::plain_dir(&dir).map_err(|_| not_plain(name))?;
+        if sys::id(&dir)? != id {
+            return Err(io::Error::other(format!("{name} is not the folder you were asked about: it was replaced")));
+        }
+        let top = sys::device(&self.file)?;
+        same_device(top, sys::device(&dir)?, name)?;
+        sys::check_removable(&self.file, &dir, name, top)
+    }
+
     #[cfg(any(test, target_os = "linux"))]
     pub(crate) fn try_clone(&self) -> io::Result<Self> {
         Ok(Self { file: self.file.try_clone()? })
@@ -651,6 +778,12 @@ impl Dir {
     /// junction inside removed as itself and never followed, a mount inside
     /// refused before anything goes. Ok(false): nothing was at the name.
     pub fn remove_tree(&self, name: &str, id: Option<&str>) -> io::Result<bool> {
+        self.remove_tree_told(name, id, &mut false)
+    }
+
+    /// The same, and `gone` is true from the first of it that goes, so that a removal
+    /// that fails can be told from one that took nothing.
+    pub(crate) fn remove_tree_told(&self, name: &str, id: Option<&str>, gone: &mut bool) -> io::Result<bool> {
         one_name(name)?;
         let dir = match sys::child_dir(&self.file, name, Make::No, true) {
             Ok(file) => file,
@@ -665,7 +798,7 @@ impl Dir {
         }
         let top = sys::device(&self.file)?;
         same_device(top, sys::device(&dir)?, name)?;
-        sys::remove_tree(&self.file, dir, name, top)?;
+        sys::remove_tree(&self.file, dir, name, top, gone)?;
         Ok(true)
     }
 }
@@ -691,8 +824,8 @@ mod sys {
     use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
     use windows::Wdk::Storage::FileSystem::{
         FileRenameInformation, NtCreateFile, NtSetInformationFile, RtlSetThreadPlaceholderCompatibilityMode, FILE_CREATE,
-        FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION,
-        FILE_SYNCHRONOUS_IO_NONALERT, NTCREATEFILE_CREATE_DISPOSITION, NTCREATEFILE_CREATE_OPTIONS,
+        FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OPEN_NO_RECALL, FILE_OPEN_REPARSE_POINT,
+        FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT, NTCREATEFILE_CREATE_DISPOSITION, NTCREATEFILE_CREATE_OPTIONS,
     };
     use windows::Win32::Foundation::{
         LocalFree, RtlNtStatusToDosError, ERROR_NO_MORE_FILES, HANDLE, HLOCAL, OBJ_CASE_INSENSITIVE, UNICODE_STRING,
@@ -702,13 +835,13 @@ mod sys {
     use windows::Win32::Storage::FileSystem::{
         FileAttributeTagInfo, FileBasicInfo, FileDispositionInfo, FileDispositionInfoEx, FileFullDirectoryInfo,
         FileFullDirectoryRestartInfo, FileIdInfo, GetFileInformationByHandleEx, SetFileInformationByHandle, DELETE, FILE_ACCESS_RIGHTS,
-        FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
-        FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO,
-        FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_FULL_DIR_INFO, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, READ_CONTROL,
-        SYNCHRONIZE,
+        FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE,
+        FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_INFO,
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+        FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, READ_CONTROL, SYNCHRONIZE,
     };
     use windows::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -752,6 +885,20 @@ mod sys {
         )
     }
 
+    /// With a right to nothing but its attributes, no other's way to open it matters.
+    pub fn glance(parent: &File, name: &str, listed: bool) -> io::Result<File> {
+        let list = if listed { FILE_LIST_DIRECTORY.0 } else { 0 };
+        create(
+            parent,
+            &wide(name),
+            list | FILE_READ_ATTRIBUTES.0 | SYNCHRONIZE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_OPEN,
+            FILE_OPEN_REPARSE_POINT | FILE_OPEN_NO_RECALL | FILE_SYNCHRONOUS_IO_NONALERT,
+            None,
+        )
+    }
+
     pub fn host_path_component(parent: &File, name: &str, traverse: bool, shared: bool) -> io::Result<File> {
         let access = FILE_READ_ATTRIBUTES | SYNCHRONIZE | if traverse { FILE_TRAVERSE } else { FILE_ACCESS_RIGHTS(0) };
         let share = if shared { FILE_SHARE_READ | FILE_SHARE_WRITE } else { FILE_SHARE_READ };
@@ -764,22 +911,39 @@ mod sys {
         create(parent, &wide(name), FILE_GENERIC_READ.0, share, FILE_OPEN, options, None)
     }
 
-    pub fn in_cloud(file: &File) -> io::Result<bool> {
-        // IO_REPARSE_TAG_CLOUD and its variants (IO_REPARSE_TAG_CLOUD_MASK).
+    /// While it is kept, this thread sees the files and folders of a cloud
+    /// provider as what they are. Windows decides by itself which programs do, and
+    /// shows them to Tonarius as plain ones (build 26100).
+    struct Placeholders(i8);
+
+    impl Placeholders {
+        fn seen() -> Self {
+            const PHCM_EXPOSE_PLACEHOLDERS: i8 = 2;
+            // SAFETY: sets a mode of this thread, put back as this is dropped.
+            Self(unsafe { RtlSetThreadPlaceholderCompatibilityMode(PHCM_EXPOSE_PLACEHOLDERS) })
+        }
+    }
+
+    impl Drop for Placeholders {
+        fn drop(&mut self) {
+            if self.0 >= 0 {
+                // SAFETY: the mode this thread had.
+                unsafe { RtlSetThreadPlaceholderCompatibilityMode(self.0) };
+            }
+        }
+    }
+
+    /// IO_REPARSE_TAG_CLOUD and its variants (IO_REPARSE_TAG_CLOUD_MASK).
+    fn cloud_tag(tag: u32) -> bool {
         const CLOUD: u32 = 0x9000_001A;
         const VARIANT: u32 = 0x0000_F000;
-        const PHCM_EXPOSE_PLACEHOLDERS: i8 = 2;
-        // Windows decides by itself which programs see them as what they are,
-        // and shows them to Tonarius as plain files (build 26100).
-        // SAFETY: both calls set a mode of this thread, back to what it was.
-        let before = unsafe { RtlSetThreadPlaceholderCompatibilityMode(PHCM_EXPOSE_PLACEHOLDERS) };
-        let tag = tag_info(file);
-        if before >= 0 {
-            // SAFETY: as above.
-            unsafe { RtlSetThreadPlaceholderCompatibilityMode(before) };
-        }
-        let tag = tag?;
-        Ok(tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 && tag.ReparseTag & !VARIANT == CLOUD)
+        tag & !VARIANT == CLOUD
+    }
+
+    pub fn in_cloud(file: &File) -> io::Result<bool> {
+        let _seen = Placeholders::seen();
+        let tag = tag_info(file)?;
+        Ok(tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 && cloud_tag(tag.ReparseTag))
     }
 
     pub fn vanishes(file: &File, on: bool) -> io::Result<()> {
@@ -1022,6 +1186,18 @@ mod sys {
         )
     }
 
+    pub fn make_dir(parent: &File, name: &str) -> io::Result<File> {
+        create(
+            parent,
+            &wide(name),
+            DIR_ACCESS,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_CREATE,
+            FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+            None,
+        )
+    }
+
     pub fn read_child(parent: &File, name: &str) -> io::Result<File> {
         create(
             parent,
@@ -1144,9 +1320,22 @@ mod sys {
         .map_err(win)
     }
 
+    /// An entry of a folder, as its listing has it.
+    struct Listed {
+        name: Vec<u16>,
+        attributes: u32,
+        size: u64,
+        /// Of a reparse point.
+        tag: u32,
+    }
+
     /// The names in the folder `dir` is open on, `.` and `..` aside, with
     /// their attributes.
     fn list(dir: &File) -> io::Result<Vec<(Vec<u16>, u32)>> {
+        Ok(listed(dir)?.into_iter().map(|entry| (entry.name, entry.attributes)).collect())
+    }
+
+    fn listed(dir: &File) -> io::Result<Vec<Listed>> {
         let mut out = Vec::new();
         let mut buf = vec![0u64; 8 * 1024];
         let mut class = FileFullDirectoryRestartInfo;
@@ -1169,15 +1358,18 @@ mod sys {
                 // SAFETY: the call wrote whole entries into the buffer, each
                 // at an offset the one before names and aligned to 8; the
                 // name lies within the entry.
-                let (next, attrs, name) = unsafe {
+                let (next, entry) = unsafe {
                     let entry = base.add(at).cast::<FILE_FULL_DIR_INFO>();
                     let len = (*entry).FileNameLength as usize / 2;
                     let name = std::slice::from_raw_parts((&raw const (*entry).FileName).cast::<u16>(), len).to_vec();
-                    ((*entry).NextEntryOffset as usize, (*entry).FileAttributes, name)
+                    let size = u64::try_from((*entry).EndOfFile).unwrap_or(0);
+                    // `EaSize` has the tag of a reparse point, as Microsoft documents.
+                    let listed = Listed { name, attributes: (*entry).FileAttributes, size, tag: (*entry).EaSize };
+                    ((*entry).NextEntryOffset as usize, listed)
                 };
-                let dots = name == [b'.' as u16] || name == [b'.' as u16, b'.' as u16];
+                let dots = entry.name == [b'.' as u16] || entry.name == [b'.' as u16, b'.' as u16];
                 if !dots {
-                    out.push((name, attrs));
+                    out.push(entry);
                 }
                 if next == 0 {
                     break;
@@ -1233,8 +1425,8 @@ mod sys {
     /// its handle and deletes it. A reparse point inside is opened and
     /// deleted as itself, never followed; a mount point is one. `parent` and
     /// `name` are Unix's.
-    pub fn remove_tree(_parent: &File, dir: File, _name: &str, top: u64) -> io::Result<()> {
-        empty(&dir, top)?;
+    pub fn remove_tree(_parent: &File, dir: File, _name: &str, top: u64, gone: &mut bool) -> io::Result<()> {
+        empty(&dir, top, gone)?;
         delete(&dir)
     }
 
@@ -1242,26 +1434,125 @@ mod sys {
         delete(dir)
     }
 
-    fn empty(dir: &File, top: u64) -> io::Result<()> {
+    pub fn folder_names(dir: &File) -> io::Result<Vec<String>> {
+        let plain = |attrs: u32| attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0 && attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0;
+        Ok(list(dir)?.into_iter().filter(|(_, attrs)| plain(*attrs)).filter_map(|(name, _)| String::from_utf16(&name).ok()).collect())
+    }
+
+    pub fn survey(dir: &File, top: u64, deep: usize, go_on: &dyn Fn() -> bool, found: &mut super::Survey) {
+        if !go_on() {
+            return;
+        }
+        let away = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0 | FILE_ATTRIBUTE_RECALL_ON_OPEN.0 | FILE_ATTRIBUTE_OFFLINE.0;
+        let listed = {
+            let _seen = Placeholders::seen();
+            listed(dir)
+        };
+        let Ok(listed) = listed else {
+            found.unread = true;
+            return;
+        };
+        for entry in listed {
+            let folder = entry.attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+            if folder && entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 && !cloud_tag(entry.tag) {
+                continue;
+            }
+            if entry.attributes & away != 0 {
+                found.in_cloud = true;
+            } else if !folder {
+                found.bytes = found.bytes.saturating_add(entry.size);
+            } else {
+                let child = create(
+                    dir,
+                    &entry.name,
+                    FILE_LIST_DIRECTORY.0 | FILE_READ_ATTRIBUTES.0 | SYNCHRONIZE.0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    FILE_OPEN,
+                    // Windows takes no FILE_DIRECTORY_FILE beside the "no recall": what
+                    // it opened is looked at below.
+                    FILE_OPEN_REPARSE_POINT | FILE_OPEN_NO_RECALL | FILE_SYNCHRONOUS_IO_NONALERT,
+                    None,
+                );
+                match child {
+                    Ok(child) if device(&child).is_ok_and(|device| device != top) => {}
+                    Ok(child) if deep > 0 && kind(&child).is_ok_and(|kind| kind == super::EntryKind::Directory) => {
+                        survey(&child, top, deep - 1, go_on, found);
+                    }
+                    _ => found.unread = true,
+                }
+            }
+        }
+    }
+
+    /// Each entry opened as `empty` opens it, and left.
+    pub fn check_removable(_parent: &File, dir: &File, _name: &str, top: u64) -> io::Result<u64> {
+        look_over(dir, top, super::DEEPEST)
+    }
+
+    /// Whether the file `name` is a program that runs or a library one has loaded.
+    /// Windows opens such a file for its deletion and then refuses that, so the look
+    /// asks to write to it, which is refused at once (ERROR_SHARING_VIOLATION).
+    /// Nothing is written; any other refusal, as of a read-only file, says nothing.
+    fn runs(dir: &File, name: &[u16]) -> io::Result<()> {
+        const SHARING_VIOLATION: i32 = 32;
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        let options = FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT;
+        match create(dir, name, FILE_WRITE_DATA.0 | SYNCHRONIZE.0, share, FILE_OPEN, options, None) {
+            Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    fn look_over(dir: &File, top: u64, deep: usize) -> io::Result<u64> {
+        // Of these nothing can run, and to write to one could fetch it.
+        let away = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0 | FILE_ATTRIBUTE_RECALL_ON_OPEN.0 | FILE_ATTRIBUTE_OFFLINE.0;
+        let listed = {
+            let _seen = Placeholders::seen();
+            listed(dir)?
+        };
+        let mut entries = listed.len() as u64;
+        for Listed { name, attributes: listed, .. } in listed {
+            let shown = String::from_utf16_lossy(&name);
+            let child = to_remove(dir, &name).map_err(|e| super::below(&shown, e))?;
+            let attrs = attributes(&child).map_err(|e| super::below(&shown, e))?;
+            if attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0 && attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
+                same_device(top, device(&child)?, &shown)?;
+                if deep == 0 {
+                    return Err(super::too_deep());
+                }
+                entries += look_over(&child, top, deep - 1).map_err(|e| super::below(&shown, e))?;
+            } else if attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 && listed & away == 0 {
+                runs(dir, &name).map_err(|e| super::below(&shown, e))?;
+            }
+        }
+        Ok(entries)
+    }
+
+    /// What is at `name`, as itself, to be looked into and deleted.
+    fn to_remove(dir: &File, name: &[u16]) -> io::Result<File> {
+        create(
+            dir,
+            name,
+            DELETE.0 | FILE_LIST_DIRECTORY.0 | FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0 | SYNCHRONIZE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_OPEN,
+            FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+            None,
+        )
+    }
+
+    fn empty(dir: &File, top: u64, gone: &mut bool) -> io::Result<()> {
         for (name, attrs) in list(dir)? {
             let shown = String::from_utf16_lossy(&name);
-            let child = create(
-                dir,
-                &name,
-                DELETE.0 | FILE_LIST_DIRECTORY.0 | FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0 | SYNCHRONIZE.0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                FILE_OPEN,
-                FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
-                None,
-            )
-            .map_err(|e| io::Error::new(e.kind(), format!("{shown}: {e}")))?;
+            let child = to_remove(dir, &name).map_err(|e| io::Error::new(e.kind(), format!("{shown}: {e}")))?;
             // The handle's word, not the listing's: what is at the name now.
             let now = attributes(&child).unwrap_or(attrs);
             if now & FILE_ATTRIBUTE_DIRECTORY.0 != 0 && now & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
                 same_device(top, device(&child)?, &shown)?;
-                empty(&child, top)?;
+                empty(&child, top, gone)?;
             }
             delete(&child).map_err(|e| io::Error::new(e.kind(), format!("{shown}: {e}")))?;
+            *gone = true;
         }
         Ok(())
     }
@@ -1317,6 +1608,14 @@ mod sys {
         let name = c(name)?;
         // SAFETY: the held folder's descriptor and a NUL-terminated name.
         own(unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), COMPARISON_FLAGS) })
+    }
+
+    pub fn glance(parent: &File, name: &str, listed: bool) -> io::Result<File> {
+        if listed {
+            open_dir_at(parent, &c(name)?)
+        } else {
+            comparison_child(parent, name, false)
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -1399,6 +1698,11 @@ mod sys {
         let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         // SAFETY: the held folder's descriptor and a NUL-terminated name.
         own(unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) })
+    }
+
+    pub fn make_dir(parent: &File, name: &str) -> io::Result<File> {
+        create_directory_mode(parent, name, 0o777)?;
+        open_dir_at(parent, &c(name)?)
     }
 
     #[cfg(target_os = "linux")]
@@ -1611,14 +1915,23 @@ mod sys {
         }
     }
 
+    /// A second descriptor of `dir`, which no program started meanwhile gets, as it would
+    /// one of `dup`: it would have the folder open for as long as it runs, and a deletion
+    /// of the folder refused for it (temp_folders.rs `program_in`).
+    pub(super) fn copy_of(dir: &File) -> io::Result<libc::c_int> {
+        // SAFETY: a descriptor open through the call; the copy is the caller's.
+        let copy = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+        if copy < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(copy)
+        }
+    }
+
     /// The names in the folder `dir` is open on, `.` and `..` aside.
     fn list(dir: &File) -> io::Result<Vec<CString>> {
-        // SAFETY: dup of a descriptor open through the call; fdopendir owns
-        // the copy, closedir closes it.
-        let copy = unsafe { libc::dup(dir.as_raw_fd()) };
-        if copy < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        // fdopendir owns the copy, closedir closes it.
+        let copy = copy_of(dir)?;
         // SAFETY: a descriptor of a folder, handed over.
         let stream = unsafe { libc::fdopendir(copy) };
         if stream.is_null() {
@@ -1761,7 +2074,7 @@ mod sys {
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn restore_attachment_access(dir: &File) -> io::Result<()> {
+    pub(super) fn restore_attachment_access(dir: &File, deep: usize) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let proc = format!("/proc/self/fd/{}", dir.as_raw_fd());
         let mode = dir.metadata()?.mode();
@@ -1773,7 +2086,7 @@ mod sys {
             if lstat_at(&read, &name)?.st_mode & libc::S_IFMT == libc::S_IFDIR {
                 let child = attachment_dir_at(&read, &name)?;
                 check_mount(&read, &child, "")?;
-                restore_attachment_access(&child)?;
+                restore_attachment_access(&child, deep.checked_sub(1).ok_or_else(super::too_deep)?)?;
             }
         }
         Ok(())
@@ -1784,13 +2097,18 @@ mod sys {
         same_device(super::mount(parent)?, super::mount(child)?, name)
     }
 
-    /// Walks the tree `dir` is open on and removes each entry where `remove`.
+    /// Walks the tree `dir` is open on, `deep` folders down and no further, and
+    /// removes each entry where `remove`, which is true from the first that went. How
+    /// many entries there are.
     // `dev_t` and `ino_t` are u64 on Linux, narrower elsewhere.
     #[allow(clippy::unnecessary_cast)]
-    fn walk(dir: &File, top: u64, remove: bool) -> io::Result<()> {
-        for name in list(dir)? {
+    fn walk(dir: &File, top: u64, mut remove: Option<&mut bool>, deep: usize) -> io::Result<u64> {
+        let names = list(dir)?;
+        let mut entries = names.len() as u64;
+        for name in names {
             let st = lstat_at(dir, &name)?;
-            if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
+            let directory = st.st_mode & libc::S_IFMT == libc::S_IFDIR;
+            if directory {
                 same_device(top, st.st_dev as u64, &shown(&name))?;
                 let child = open_dir_at(dir, &name)?;
                 #[cfg(target_os = "linux")]
@@ -1800,21 +2118,22 @@ mod sys {
                 if m.dev() != st.st_dev as u64 || m.ino() != st.st_ino as u64 {
                     return Err(io::Error::other(format!("{} changed while it was removed", shown(&name))));
                 }
-                walk(&child, top, remove)?;
-                drop(child);
-                if remove {
-                    // SAFETY: the held folder's descriptor and a NUL-terminated name.
-                    last(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) }, ())
-                        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", shown(&name))))?;
+                entries += walk(&child, top, remove.as_deref_mut(), deep.checked_sub(1).ok_or_else(super::too_deep)?)?;
+            }
+            if let Some(gone) = &mut remove {
+                #[cfg(test)]
+                if super::REFUSE_UNLINK.get() == Some(**gone) {
+                    super::REFUSE_UNLINK.set(None);
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, shown(&name)));
                 }
-            } else if remove {
-                // A file, a link (removed as itself), a FIFO or a socket.
-                // SAFETY: as above.
-                last(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) }, ())
+                let flags = if directory { libc::AT_REMOVEDIR } else { 0 };
+                // SAFETY: the held folder's descriptor and a NUL-terminated name.
+                last(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) }, ())
                     .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", shown(&name))))?;
+                **gone = true;
             }
         }
-        Ok(())
+        Ok(entries)
     }
 
     /// Looks the whole tree over first (a mount anywhere in it refuses the
@@ -1823,11 +2142,11 @@ mod sys {
     /// another empty folder could be put at the name; that one goes then, and
     /// the one emptied stays, empty.
     #[allow(clippy::unnecessary_cast)]
-    pub fn remove_tree(parent: &File, dir: File, name: &str, top: u64) -> io::Result<()> {
+    pub fn remove_tree(parent: &File, dir: File, name: &str, top: u64, gone: &mut bool) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         check_mount(parent, &dir, name)?;
-        walk(&dir, top, false)?;
-        walk(&dir, top, true)?;
+        walk(&dir, top, None, usize::MAX)?;
+        walk(&dir, top, Some(gone), usize::MAX)?;
         let held = dir.metadata()?;
         drop(dir);
         let name = c(name)?;
@@ -1837,6 +2156,45 @@ mod sys {
         }
         // SAFETY: the held folder's descriptor and a NUL-terminated name.
         last(unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) }, ())
+    }
+
+    pub fn check_removable(parent: &File, dir: &File, name: &str, top: u64) -> io::Result<u64> {
+        #[cfg(target_os = "linux")]
+        check_mount(parent, dir, name)?;
+        #[cfg(not(target_os = "linux"))]
+        let _ = (parent, name);
+        walk(dir, top, None, super::DEEPEST)
+    }
+
+    pub fn folder_names(dir: &File) -> io::Result<Vec<String>> {
+        let folder = |name: &CStr| lstat_at(dir, name).is_ok_and(|st| st.st_mode & libc::S_IFMT == libc::S_IFDIR);
+        Ok(list(dir)?.into_iter().filter(|name| folder(name)).filter_map(|name| name.into_string().ok()).collect())
+    }
+
+    #[allow(clippy::unnecessary_cast)]
+    pub fn survey(dir: &File, top: u64, deep: usize, go_on: &dyn Fn() -> bool, found: &mut super::Survey) {
+        if !go_on() {
+            return;
+        }
+        let Ok(names) = list(dir) else {
+            found.unread = true;
+            return;
+        };
+        for name in names {
+            let Ok(st) = lstat_at(dir, &name) else { continue };
+            if st.st_mode & libc::S_IFMT == libc::S_IFREG {
+                found.bytes = found.bytes.saturating_add(st.st_size.max(0) as u64);
+            }
+            if st.st_mode & libc::S_IFMT != libc::S_IFDIR || st.st_dev as u64 != top {
+                continue;
+            }
+            match open_dir_at(dir, &name) {
+                #[cfg(target_os = "linux")]
+                Ok(child) if check_mount(dir, &child, "").is_err() => {}
+                Ok(child) if deep > 0 => survey(&child, top, deep - 1, go_on, found),
+                _ => found.unread = true,
+            }
+        }
     }
 
     pub fn remove_empty_dir(parent: &File, dir: &File, name: &str) -> io::Result<()> {
@@ -1896,6 +2254,22 @@ mod sys {
     pub fn child_dir(_: &File, _: &str, _: super::Make, _: bool) -> io::Result<File> {
         none()
     }
+    pub fn make_dir(_: &File, _: &str) -> io::Result<File> {
+        none()
+    }
+    pub fn folder_names(_: &File) -> io::Result<Vec<String>> {
+        none()
+    }
+    pub fn glance(_: &File, _: &str, _: bool) -> io::Result<File> {
+        none()
+    }
+    pub fn survey(_: &File, _: u64, _: usize, _: &dyn Fn() -> bool, _: &mut super::Survey) {}
+    pub fn check_removable(_: &File, _: &File, _: &str, _: u64) -> io::Result<u64> {
+        none()
+    }
+    pub fn remove_empty_dir(_: &File, _: &File, _: &str) -> io::Result<()> {
+        none()
+    }
     pub fn read_child(_: &File, _: &str) -> io::Result<File> {
         none()
     }
@@ -1912,10 +2286,7 @@ mod sys {
         none()
     }
     pub fn remove_file(_: &File, _: &File, _: &str) {}
-    pub fn remove_empty_dir(_: &File, _: &File, _: &str) -> io::Result<()> {
-        none()
-    }
-    pub fn remove_tree(_: &File, _: File, _: &str, _: u64) -> io::Result<()> {
+    pub fn remove_tree(_: &File, _: File, _: &str, _: u64, _: &mut bool) -> io::Result<()> {
         none()
     }
 }
@@ -2148,6 +2519,35 @@ mod tests {
     fn another_device_is_not_removed_into() {
         assert!(same_device(7, 7, "x").is_ok());
         assert!(same_device(7, 8, "mnt").unwrap_err().to_string().contains("mounted"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_started_program_does_not_get_a_folder_that_is_being_listed() {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let dir = File::open(std::env::temp_dir()).unwrap();
+        // SAFETY: the copy is nobody else's.
+        let copy = unsafe { File::from_raw_fd(sys::copy_of(&dir).unwrap()) };
+        // SAFETY: a live descriptor.
+        assert_ne!(unsafe { libc::fcntl(copy.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+    }
+
+    /// With something mounted inside (the control groups are, on every Linux), nothing
+    /// of a tree goes: the look that comes first refuses it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_tree_with_a_mount_inside_is_left_whole() {
+        let (parent, tree) = (File::open("/sys").unwrap(), File::open("/sys/fs").unwrap());
+        let why = sys::check_removable(&parent, &tree, "fs", sys::device(&tree).unwrap()).unwrap_err().to_string();
+        assert!(why.contains("mounted"), "{why}");
+    }
+
+    /// `/proc` keeps no time of birth, so its inodes, given out again, tell nothing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_without_a_time_of_birth_has_no_lasting_identity() {
+        assert_eq!(Dir::open_itself(Path::new("/proc")).unwrap().lasting_id().unwrap(), None);
+        assert_eq!(lasting_id_at(Path::new("/proc")), None);
     }
 
     #[cfg(target_os = "linux")]

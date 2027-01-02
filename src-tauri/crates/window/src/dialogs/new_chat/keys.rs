@@ -61,18 +61,24 @@ impl Keys {
         self.spots.borrow().values().any(|spot| spot == focus)
     }
 
-    /// The row of `list` the keyboard is on, or on whose ✕ it is.
-    fn row(&self, list: &str, rows: usize, window: &Window) -> Option<usize> {
+    /// The row the keyboard is on, or on whose ✕ it is, by the rows' ids: a line
+    /// that is no stop has none.
+    fn row(&self, ids: &[Option<String>], window: &Window) -> Option<usize> {
         let controls = self.controls.borrow();
         let on = |id: &str| controls.get(id).is_some_and(|focus| focus.is_focused(window));
-        (0..rows).find(|i| on(&format!("{list}-{i}")) || on(&format!("{list}-{i}-x")))
+        ids.iter().position(|id| id.as_ref().is_some_and(|id| on(id) || on(&format!("{id}-x"))))
     }
 
-    /// The one row of `list` Tab comes to: where the keyboard is, else the
-    /// chosen one, else the first.
-    pub fn stop_row(&self, list: &str, rows: usize, chosen: Option<usize>, window: &Window) -> usize {
-        self.row(list, rows, window).or(chosen).unwrap_or(0)
+    /// The one row Tab comes to: where the keyboard is, else the chosen one,
+    /// else the first.
+    pub fn stop_row(&self, ids: &[Option<String>], chosen: Option<usize>, window: &Window) -> usize {
+        self.row(ids, window).or(chosen).unwrap_or(0)
     }
+}
+
+/// The ids of the accounts' rows.
+pub(super) fn account_ids(rows: usize) -> Vec<Option<String>> {
+    (0..rows).map(|i| Some(format!("newchat-account-{i}"))).collect()
 }
 
 /// Whether a key moves by Tab or along a list, and whether forward.
@@ -168,13 +174,13 @@ impl NewChat {
     /// Up and Down in the list the keyboard is in.
     fn step_row(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let accounts = self.models.workspace.read(cx).accounts().map_or(0, <[_]>::len);
-        for (list, rows, scroll) in
-            [("newchat-folder", self.folder_rows(cx).len(), &self.folder_scroll), ("newchat-account", accounts, &self.account_scroll)]
-        {
-            let Some(at) = self.keys.row(list, rows, window) else { continue };
-            let next = if forward { (at + 1).min(rows - 1) } else { at.saturating_sub(1) };
+        let folders = self.entries(cx).iter().map(super::temp::Entry::id).collect();
+        for (ids, scroll) in [(folders, &self.folder_scroll), (account_ids(accounts), &self.account_scroll)] {
+            let Some(at) = self.keys.row(&ids, window) else { continue };
+            let mut ways: Box<dyn Iterator<Item = usize>> = if forward { Box::new(at + 1..ids.len()) } else { Box::new((0..at).rev()) };
+            let next = ways.find(|i| ids[*i].is_some()).unwrap_or(at);
             scroll.scroll_to_item(next);
-            self.keys.control(&format!("{list}-{next}"), cx).focus(window, cx);
+            self.keys.control(ids[next].as_deref().unwrap_or_default(), cx).focus(window, cx);
             return true;
         }
         false

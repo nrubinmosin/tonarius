@@ -6,6 +6,11 @@ use crate::{
 };
 
 pub(super) fn add(f: &mut Fixture<'_>, name: &str, hex: char, state: &str) -> (Models, Arc<FakeHost>) {
+    add_as(f, name, hex, state, |_| {})
+}
+
+/// `add`, its host told `first` before it is there.
+pub(super) fn add_as(f: &mut Fixture<'_>, name: &str, hex: char, state: &str, first: impl FnOnce(&FakeHost)) -> (Models, Arc<FakeHost>) {
     let host = FakeHost::new();
     demo::answer_all(&host);
     let id = EnvironmentId::try_from(hex.to_string().repeat(32)).unwrap();
@@ -19,6 +24,7 @@ pub(super) fn add(f: &mut Fixture<'_>, name: &str, hex: char, state: &str) -> (M
     host.answer(crate::cmd::ENSURE_CLAUDE_SESSION, crate::demo::attached("", 1));
     host.answer(crate::cmd::ENSURE_CODEX_SESSION, crate::demo::attached("", 1));
     host.answer(crate::dialogs::cmd::BACKGROUND_HELPERS, json!([]));
+    first(&host);
     f.mailbox.attachment(1, name.into(), host.clone());
     f.cx.run_until_parked();
     let native = f.view.read_with(f.cx, |v, _| v.models().workspace.clone());

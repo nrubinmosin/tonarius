@@ -156,7 +156,11 @@ fn awake_says(on: bool) -> String {
 }
 
 pub(super) fn card(p: &Palette, title: &'static str) -> Div {
-    ui::card(p).child(div().px(u(10.)).pb(u(2.)).font_weight(FontWeight::BOLD).text_size(u(13.)).child(title))
+    card_of(p, title)
+}
+
+pub(super) fn card_of(p: &Palette, title: impl Into<SharedString>) -> Div {
+    ui::card(p).child(div().px(u(10.)).pb(u(2.)).font_weight(FontWeight::BOLD).text_size(u(13.)).truncate().child(title.into()))
 }
 
 pub(super) fn plural(n: usize, what: &str) -> String {
@@ -728,6 +732,7 @@ impl SettingsPanel {
                 Some(true) => "stays awake while sessions work".into(),
                 Some(false) => "may sleep while sessions work".into(),
             },
+            Page::Disk => self.disk_line(),
             Page::Updates => self.updates_line(cx),
         }
     }

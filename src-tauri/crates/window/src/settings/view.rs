@@ -1,6 +1,7 @@
 //! The Settings panel: what it reads and writes, its list and its page's
 //! frame. The pages are parts.rs and updates.rs.
 
+use super::disk::{Disk, Doomed};
 use super::parts::Draw;
 use super::{CliState, CliStatus, CliVersions, HelperSettings, Page, RolledBack, UpdateSettings};
 use crate::accounts::{AccountsRoot, root_question};
@@ -47,6 +48,8 @@ pub(super) enum Ask {
     AccountsRoot {
         own: bool,
     },
+    /// A temporary folder's deletion.
+    Folder(Box<Doomed>),
 }
 
 /// Going back to a CLI's earlier version, from the version the person saw
@@ -143,7 +146,8 @@ pub struct SettingsPanel {
     /// that was in view.
     narrow: bool,
     was_in_view: Option<crate::waits::Open>,
-    ask: Option<Ask>,
+    pub(super) ask: Option<Ask>,
+    pub(super) disk: Disk,
     _subs: Vec<Subscription>,
 }
 
@@ -238,6 +242,7 @@ impl SettingsPanel {
             narrow: false,
             was_in_view: None,
             ask: None,
+            disk: Disk::default(),
             _subs: subs,
         };
         panel.load(cx);
@@ -445,6 +450,7 @@ impl SettingsPanel {
     /// Where Tonarius keeps things, once its page is up: the library is looked
     /// through for it.
     fn load_places(&mut self, cx: &mut Context<Self>) {
+        self.read_disk(true, cx);
         if self.page != Page::Pc || self.models.core.read(cx).link().state != LinkState::Up {
             return;
         }
@@ -493,7 +499,6 @@ impl SettingsPanel {
         up.then_some(crate::waits::Open::Settings(self.page))
     }
 
-    #[cfg(test)]
     pub(crate) fn page(&self) -> Page {
         self.page
     }
@@ -568,6 +573,7 @@ impl SettingsPanel {
     /// What each environment that is up says of itself.
     fn refresh_guests(&mut self, cx: &mut Context<Self>) {
         self.refresh_guest_trust(cx);
+        self.read_disk(false, cx);
         let rows = self.environments.read(cx).rows();
         let up = rows.iter().filter_map(|row| {
             let guest = self.guest(row, cx).ok()?;
@@ -688,7 +694,7 @@ impl SettingsPanel {
         true
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close(&mut self, cx: &mut Context<Self>) {
         if let Some(layer) = self.layer.upgrade() {
             layer.update(cx, |l, cx| l.close(cx));
         }
@@ -1105,6 +1111,7 @@ impl SettingsPanel {
         match which {
             "restart" => self.ask_restart(window, cx),
             "accounts-root" => self.question_up(Ask::AccountsRoot { own: false }, window, cx),
+            "folder" => return self.drive_folder(window, cx),
             _ => {
                 let (cli, on) = which.split_once(' ').unwrap_or((which, ""));
                 let Some(provider) = Provider::ALL.into_iter().find(|p| p.key() == cli) else { return false };
@@ -1289,7 +1296,7 @@ impl SettingsPanel {
         self.edit_trusted_on(scope, target, scope.session_paths().expand(path).into_owned(), true, cx);
     }
 
-    fn yes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn yes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.ask.take() {
             // It says why instead, where it came to that as it was clicked.
             Some(Ask::RollBack(back)) if self.no_way_back(&back, cx).is_some() => self.ask = Some(Ask::RollBack(back)),
@@ -1298,6 +1305,7 @@ impl SettingsPanel {
             Some(Ask::Restart { revision }) => self.models.restart_core_at(revision, cx),
             Some(Ask::AccountsRoot { own: true }) => self.set_accounts_root(String::new(), cx),
             Some(Ask::AccountsRoot { own: false }) => self.pick_accounts_root(window, cx),
+            Some(Ask::Folder(doomed)) => self.delete_folder(*doomed, cx),
             None => {}
         }
         cx.notify();
@@ -1329,6 +1337,7 @@ impl SettingsPanel {
                 let (title, body, yes) = root_question(*own, self.accounts_root.as_ref());
                 (title.into(), body, yes, false)
             }
+            Ask::Folder(doomed) => return self.folder_question(doomed, cx),
         };
         Confirm {
             title: title.into(),
@@ -1340,7 +1349,7 @@ impl SettingsPanel {
         }
     }
 
-    fn no(&self, cx: &Context<Self>) -> OnClick {
+    pub(super) fn no(&self, cx: &Context<Self>) -> OnClick {
         self.act(cx, |v, _, cx| {
             v.ask = None;
             cx.notify();
@@ -1467,6 +1476,7 @@ impl SettingsPanel {
             Page::Helpers => self.helpers_page(d, cx),
             Page::Trust => self.trust_page(d, cx),
             Page::Pc => self.pc_page(d, cx),
+            Page::Disk => self.disk_page(d, cx),
             Page::Updates => self.updates_page(d, cx),
         };
         let area = div()
@@ -1566,7 +1576,10 @@ impl Render for SettingsPanel {
             .h(u(1080.))
             .relative()
             .track_focus(&self.focus)
-            .children(self.ask.as_ref().map(|ask| self.question(ask, cx).render(&p, "settings-ask")))
+            .children(self.ask.as_ref().map(|ask| match ask {
+                Ask::Folder(_) => self.question(ask, cx).render_outlined(&p, "settings-ask"),
+                _ => self.question(ask, cx).render(&p, "settings-ask"),
+            }))
             .children(self.browser(&p, cx))
     }
 }

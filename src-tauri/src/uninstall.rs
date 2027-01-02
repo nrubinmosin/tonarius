@@ -38,6 +38,10 @@ const LIBRARY_AWAY: char = 'M';
 /// as above.
 const PROJECT: char = 'F';
 const PROJECT_AWAY: char = 'G';
+/// A folder that holds temporary folders Tonarius made (`temp_folders.rs`), which
+/// stay with whatever is in them, and as above.
+const TEMPORARY: char = 'T';
+const TEMPORARY_AWAY: char = 'V';
 /// A Docker environment by its name, and that the list of them does not read.
 const ENVIRONMENT: char = 'E';
 const ENVIRONMENTS_UNREAD: char = 'X';
@@ -130,6 +134,22 @@ fn places(data: &Path, default_accounts: Option<PathBuf>) -> Result<Vec<Line>, S
         Err(_) => lines.push((ENVIRONMENTS_UNREAD, OsString::new())),
     }
 
+    let mut temporary: Vec<PathBuf> = Vec::new();
+    let recorded = crate::temp_folders::places_in(data);
+    // Where the list of them does not read, the place they would go to now.
+    let unread = recorded.is_err();
+    let now = || crate::temp_folders::place_beside(chosen.as_deref(), default_accounts.clone().ok_or_else(String::new)).ok();
+    for at in recorded.unwrap_or_else(|_| now().into_iter().collect()) {
+        let place = find(&at)?;
+        match is_there(&at, &place) {
+            Some(false) if place != Place::Away => continue,
+            Some(false) => lines.push((TEMPORARY_AWAY, at.clone().into())),
+            Some(true) if !unread && !crate::temp_folders::any_in(data, &at) => continue,
+            _ => lines.push((TEMPORARY, at.clone().into())),
+        }
+        temporary.push(at);
+    }
+
     let chats = crate::native::state_file::all_launches(data)?;
     let worked_in = chats.folders.iter().flat_map(|folder| {
         let worktrees = folder.chats.iter().filter_map(|chat| chat.worktree_path.as_deref());
@@ -145,6 +165,8 @@ fn places(data: &Path, default_accounts: Option<PathBuf>) -> Result<Vec<Line>, S
         match is_there(&project, &place) {
             // Deleted since, unless its whole drive is away.
             Some(false) if place != Place::Away => {}
+            // Told with the folder that holds it.
+            _ if temporary.iter().any(|at| top(at, &project).is_some()) => {}
             Some(false) => lines.push((PROJECT_AWAY, project.clone().into())),
             _ => lines.push((PROJECT, project.clone().into())),
         }
@@ -403,6 +425,41 @@ mod tests {
     }
 
     #[test]
+    fn temporary_folders_are_told_by_the_place_that_holds_them() {
+        let bench = Bench::new("temporary");
+        let told = |bench: &Bench| {
+            let mut lines = bench.places().unwrap();
+            lines.retain(|(kind, _)| [TEMPORARY, TEMPORARY_AWAY, PROJECT].contains(kind));
+            lines
+        };
+        // As the walk to a record's parent sees it: no link on the way.
+        let base = std::fs::canonicalize(&bench.0).unwrap();
+        let base = PathBuf::from(base.to_string_lossy().trim_start_matches(r"\\?\"));
+        let accounts = base.join("work").join("accounts");
+        std::fs::create_dir_all(&accounts).unwrap();
+        bench.settings(Some(&accounts), None);
+        assert!(told(&bench).is_empty(), "none was made");
+
+        let place = crate::temp_folders::place_beside(Some(&accounts), Err(String::new())).unwrap();
+        let made = crate::temp_folders::made_for_test(&bench.data(), &place);
+        bench.chats(&made);
+        assert_eq!(told(&bench), [(TEMPORARY, place.clone().into())], "the chat's folder goes by its place");
+        let other = bench.folder("project");
+        bench.chats(&other);
+        assert_eq!(told(&bench), [(TEMPORARY, place.clone().into()), (PROJECT, other.into())]);
+
+        // A list that does not read keeps nothing else from being told.
+        let records = bench.data().join(crate::temp_folders::RECORDS);
+        let whole = std::fs::read(&records).unwrap();
+        std::fs::write(&records, "{").unwrap();
+        bench.chat_list("chats.json", &list(&[]));
+        assert_eq!(told(&bench), [(TEMPORARY, place.clone().into())]);
+        std::fs::write(&records, whole).unwrap();
+        std::fs::remove_dir(&made).unwrap();
+        assert!(told(&bench).is_empty(), "the last was deleted by hand");
+    }
+
+    #[test]
     fn a_hook_that_calls_what_goes_is_told_and_the_librarys_is_not() {
         let bench = Bench::new("calls");
         let root = bench.folder("accounts");
@@ -465,6 +522,8 @@ mod tests {
             LIBRARY_AWAY,
             PROJECT,
             PROJECT_AWAY,
+            TEMPORARY,
+            TEMPORARY_AWAY,
             ENVIRONMENT,
             ENVIRONMENTS_UNREAD,
             HELD,
@@ -497,6 +556,7 @@ mod tests {
             "settings.json",
             "settings.json.lock",
             "settings.unread",
+            "temporary-folders.json",
             "tonarius.core.run",
             "tonarius.log",
             "tonarius.log.1",

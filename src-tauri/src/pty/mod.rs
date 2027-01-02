@@ -424,6 +424,12 @@ impl Start {
 }
 
 impl PtyManager {
+    /// The folders of the sessions that run.
+    pub(crate) fn folders_in_use(&self) -> Vec<String> {
+        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.values().filter(|s| s.alive.load(Ordering::SeqCst)).map(|s| s.cwd.clone()).collect()
+    }
+
     pub(crate) fn known_account_paths(&self) -> Vec<std::path::PathBuf> {
         let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         sessions.values().filter(|s| !s.account_path.is_empty()).map(|s| s.account_path.as_str().into()).collect()

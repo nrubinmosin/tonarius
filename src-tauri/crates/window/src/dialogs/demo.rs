@@ -151,6 +151,22 @@ pub fn new_chat(host: &FakeHost, scene: &str) {
                     "resetH5": "2026-11-19T15:05:00Z", "resetWeek": "2026-11-24T12:00:00Z",
                     "fetchedAtMs": 1_795_078_800_000_u64 }),
         ),
+        "dialog-new-chat-temporary" | "dialog-new-chat-temporary-left" | "dialog-new-chat-temporary-failed" => {
+            host.answer(cmd::CLAUDE_DEFAULTS, nothing_set(Provider::Claude));
+            host.answer(cmd::CLAUDE_FOLDER_TRUSTED, json!("asks"));
+            host.answer(cmd::TEMPORARY_FOLDERS, temporary_folders(left_folders()));
+            host.answer(cmd::CHAT_FOLDER_CHECK, json!({ "refusal": null, "inGit": false }));
+            if scene.ends_with("failed") {
+                let why = r"Could not create a temporary folder in C:\work\temp\tonarius-chats: Access is denied. (os error 5)";
+                host.fail(cmd::TEMPORARY_FOLDER_MAKE, Some(why));
+            }
+        }
+        "dialog-delete-folder" | "dialog-delete-folder-held" => {
+            let mut folder = temporary_folder("1f:2", "chat-2026-11-18-0b7f3e");
+            folder["chats"] = json!(["c-notes"]);
+            folder["helpers"] = json!(scene.ends_with("held"));
+            host.answer(cmd::TEMPORARY_FOLDERS, temporary_folders(json!([folder])));
+        }
         "dialog-new-chat-retired" => {
             let mut defaults = claude_defaults();
             defaults["model"] = account(json!("claude-opus-4-1"));
@@ -268,6 +284,53 @@ pub fn answer_all(host: &FakeHost) {
     host.answer(cmd::BACKGROUND_KILL, Value::Null);
     host.answer(cmd::BACKGROUND_TRANSCRIPT, transcript());
     host.answer(cmd::CRASH_REPORT, Value::Null);
+    host.answer(cmd::TEMPORARY_FOLDERS, temporary_folders(json!([])));
+    host.answer(cmd::TEMPORARY_FOLDER_MAKE, temporary_folder("1f:9", "chat-2026-11-19-4c81d2"));
+    host.answer(cmd::TEMPORARY_FOLDER_SIZE, json!({ "bytes": 5_242_880, "inCloud": false, "unread": false }));
+    host.answer(cmd::TEMPORARY_FOLDER_DELETE, Value::Null);
+}
+
+/// What the core says of the folders it made for chats, with these there.
+pub fn temporary_folders(folders: Value) -> Value {
+    json!({ "place": r"C:\work\temp\tonarius-chats", "near": r"C:\work", "refusal": null, "folders": folders })
+}
+
+/// What the Disk space page finds on This PC, one of the folders half deleted; the
+/// next deletion is refused.
+pub fn disk(host: &FakeHost) {
+    let mut folders = left_folders();
+    folders[2]["unfinished"] = json!(true);
+    host.answer(cmd::TEMPORARY_FOLDERS, temporary_folders(folders));
+    host.respond(cmd::TEMPORARY_FOLDER_SIZE, |args| match args["id"].as_str() {
+        Some("1f:4") => json!({ "bytes": 25_165_824, "inCloud": false, "unread": false }),
+        Some("1f:3") => json!({ "bytes": 113_246_208, "inCloud": true, "unread": false }),
+        _ => json!({ "bytes": 8_388_608, "inCloud": false, "unread": false }),
+    });
+    let why = r"Nothing was deleted from C:\work\temp\tonarius-chats\chat-2026-11-18-a02c5d: notes.md: The process cannot access the file because it is being used by another process. (os error 32)";
+    host.fail(cmd::TEMPORARY_FOLDER_DELETE, Some(why));
+}
+
+/// And in an environment.
+pub fn disk_of_a_guest(guest: &FakeHost) {
+    let place = "/home/agent/projects/tonarius-temp";
+    let folder = json!({ "id": "1f:8", "path": format!("{place}/chat-2026-11-02-5bd018"), "madeMs": 1_795_078_800_000_u64,
+                         "unfinished": false, "chats": [], "used": null, "helpers": false });
+    guest.answer(cmd::TEMPORARY_FOLDERS, json!({ "place": place, "near": "/home/agent/projects", "refusal": null, "folders": [folder] }));
+}
+
+/// Three without a chat.
+pub fn left_folders() -> Value {
+    json!([
+        temporary_folder("1f:4", "chat-2026-11-18-a02c5d"),
+        temporary_folder("1f:3", "chat-2026-11-12-9e41b7"),
+        temporary_folder("1f:2", "chat-2026-10-30-37d6f0"),
+    ])
+}
+
+/// One of them, without a chat.
+pub fn temporary_folder(id: &str, name: &str) -> Value {
+    json!({ "id": id, "path": format!(r"C:\work\temp\tonarius-chats\{name}"), "madeMs": 1_795_078_800_000_u64, "unfinished": false,
+            "chats": [], "used": null, "helpers": false })
 }
 
 /// The scenes of the card a request shows as (card.rs), each with the panes of
@@ -437,8 +500,13 @@ pub fn scenes() -> Vec<(&'static str, Vec<&'static str>)> {
         ("dialog-new-chat-worktree", vec!["dialog new-chat", "newchat worktree"]),
         ("dialog-new-chat-worktree-untrusted", vec!["dialog new-chat", "newchat worktree on"]),
         ("dialog-new-chat-no-git", vec!["dialog new-chat"]),
+        ("dialog-new-chat-temporary", vec!["dialog new-chat", "newchat temporary"]),
+        ("dialog-new-chat-temporary-left", vec!["dialog new-chat", r"newchat folder C:\work\temp\tonarius-chats\chat-2026-11-12-9e41b7"]),
+        ("dialog-new-chat-temporary-failed", vec!["dialog new-chat", "newchat temporary", "newchat create"]),
         ("dialog-quick-chat", vec!["dialog quick"]),
         ("dialog-delete", vec!["dialog delete c-notes"]),
+        ("dialog-delete-folder", vec!["dialog delete c-notes"]),
+        ("dialog-delete-folder-held", vec!["dialog delete c-notes"]),
         ("dialog-delete-helpers", vec!["dialog delete c-parser", "deletechat helpers", "deletechat stop"]),
         ("dialog-helpers", vec!["dialog helpers c-parser"]),
         ("dialog-helpers-idle", vec!["dialog helpers c-parser", "helpers tab idle"]),

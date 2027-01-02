@@ -184,6 +184,10 @@ pub const COMMANDS: &[(&str, Lane)] = &[
     ("codex_folder_trusted", Lane::Call),
     ("claude_trust_folder", Lane::Call),
     ("claude_untrust_folder", Lane::Call),
+    ("temporary_folders", Lane::Call),
+    ("temporary_folder_make", Lane::Call),
+    ("temporary_folder_size", Lane::Call),
+    ("temporary_folder_delete", Lane::Call),
 ];
 
 /// The lane `cmd` comes on, or None for a command the window may not pass on.
@@ -199,6 +203,14 @@ pub(crate) fn diagnostic_name(cmd: &str) -> &'static str {
 /// connection.
 fn by_the_person(asker: Option<crate::agents::Window>) -> Result<(), String> {
     asker.map(drop).ok_or_else(|| "What is updated, and when, is said in a Tonarius window alone.".into())
+}
+
+/// For what only a person does to the folders of their chats: it came over the
+/// connection of a window, of This PC or to an environment.
+fn by_a_window(asker: Option<crate::agents::Window>, guest_ui: Option<crate::pty::GuestUi>) -> Result<(), String> {
+    (asker.is_some() || guest_ui.is_some())
+        .then_some(())
+        .ok_or_else(|| "A temporary folder is made and deleted over a window connection alone.".into())
 }
 
 /// Shared account policy has a single writer.
@@ -339,7 +351,7 @@ pub fn dispatch_as(
     guest_ui: Option<crate::pty::GuestUi>,
     open: &AtomicBool,
 ) -> Result<Value, String> {
-    use crate::{account_settings, accounts, agents, power, pty};
+    use crate::{account_settings, accounts, agents, power, pty, temp_folders};
     use tonarius_window::account_hooks::{Change, Effects, HookFile, Place};
     use tonarius_window::shared_hooks::{Choice, Covered, Form, Replaced};
     let _maintenance = crate::environments::update::guest_command()?;
@@ -732,6 +744,20 @@ pub fn dispatch_as(
         "claude_trusted_folders" => call!(res args, crate::claude::trust::claude_trusted_folders, account_path: AccountPath),
         "claude_untrust_folder" => {
             call!(res args, crate::claude::trust::claude_untrust_folder, account_path: AccountPath, folder: String)
+        }
+        "temporary_folders" => {
+            call!(res args, temp_folders::list, chats: Vec<tonarius_window::temp_folders::ChatFolders>, whole: bool)
+        }
+        "temporary_folder_size" => call!(res args, temp_folders::size, id: String),
+        "temporary_folder_make" => {
+            let _ = call!(@args args,);
+            by_a_window(asker, guest_ui)?;
+            answer(temp_folders::make()?)
+        }
+        "temporary_folder_delete" => {
+            let a = call!(@args args, id: String, path: AbsPath, chats: Vec<tonarius_window::temp_folders::ChatFolders>, whole: bool);
+            by_a_window(asker, guest_ui)?;
+            answer(temp_folders::delete(a.id, a.path.into(), a.chats, a.whole)?)
         }
         other => Err(unknown(other)),
     }
@@ -1132,6 +1158,30 @@ mod tests {
             let e = dispatch_as(cmd, args, window, 0, None, &AtomicBool::new(true)).unwrap_err();
             assert!(e.contains("no longer open"), "{cmd}, of a request nobody made: {e}");
         }
+    }
+
+    #[test]
+    fn a_temporary_folder_is_made_and_deleted_over_a_window_connection_alone() {
+        let delete = json!({ "id": "1:2", "path": std::env::temp_dir(), "chats": [], "whole": true });
+        for (cmd, args) in [("temporary_folder_make", json!({})), ("temporary_folder_delete", delete.clone())] {
+            assert!(dispatch(cmd, args).unwrap_err().contains("window connection alone"), "{cmd}");
+        }
+        let changed = |key: &str, value: Value| {
+            let mut args = delete.clone();
+            args[key] = value;
+            args
+        };
+        assert!(dispatch("temporary_folder_delete", changed("path", json!("projects/p"))).unwrap_err().starts_with("bad arguments"));
+        // A window says that its chats are all there are, or nothing is deleted.
+        let said = |args: Value| {
+            let window = Some(crate::agents::Window::of(std::process::id()));
+            dispatch_as("temporary_folder_delete", args, window, 0, None, &AtomicBool::new(true)).unwrap_err()
+        };
+        assert!(said(changed("whole", json!(false))).contains("list of chats is not there yet"));
+        assert!(said(changed("whole", Value::Null)).starts_with("bad arguments"));
+        assert!(said(delete.clone()).contains("not a folder that Tonarius made"));
+        let listed = dispatch("temporary_folders", json!({ "chats": [], "whole": false })).unwrap();
+        assert_eq!(listed["folders"], json!([]));
     }
 
     #[test]

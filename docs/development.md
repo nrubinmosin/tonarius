@@ -394,6 +394,11 @@ Test only on the test build, never on the Tonarius in use
   account folders is tried on throwaway accounts there, never through a junction
   or symlink to a real one: `-Run` refuses links there, and a `-DevAccount`
   outside it.
+- Its temporary folders go beside that, in `test-build/tonarius-temp`, which is in its
+  own data folder, where no helper may work (`agents/admission.rs`). So in the
+  test build alone a chat in a temporary folder cannot start a helper there: it
+  names another folder, or the accounts root is set outside `test-build/`. A release keeps
+  temporary folders out of its data folder.
 - `scripts/test-accounts.ps1 clone` leaves the source login behind. A person
   gives the throwaway account its own fresh sign-in under
   `test-build/accounts`. See the Claude Code and Codex sign-in steps in

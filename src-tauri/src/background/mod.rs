@@ -492,6 +492,12 @@ pub fn uses_account(account_path: &str) -> bool {
     lock().entries.values().any(|e| crate::pty::same_dir(&e.spec.account_path, account_path))
 }
 
+/// The folders the helpers kept here work in, between turns too: the one each was
+/// sent to, and where its CLI last said it was.
+pub(crate) fn folders_in_use() -> Vec<String> {
+    lock().entries.values().flat_map(|e| std::iter::once(&e.spec.folder).chain(&e.cwd)).cloned().collect()
+}
+
 pub(crate) fn known_account_paths() -> Vec<std::path::PathBuf> {
     lock().entries.values().filter(|e| !e.spec.account_path.is_empty()).map(|e| e.spec.account_path.as_str().into()).collect()
 }

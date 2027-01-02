@@ -174,11 +174,16 @@ What goes and what stays:
   questions, and your answers to them. The box is never ticked for you, and there is no way back. The chats themselves are
   in your accounts.
 - **Never removed:** your accounts, your Library with its backups and conflicts,
-  your projects and worktrees, Docker environments with their volumes, and files
-  in Tonarius's folder that it does not know.
+  your projects and worktrees, the [temporary folders](chats.md#a-chat-in-a-temporary-folder)
+  of your chats, Docker environments with their volumes, and files in Tonarius's folder
+  that it does not know.
+
+If you tick the box, Tonarius's list of the temporary folders goes too. A Tonarius you
+install later no longer shows them: delete them by hand if you do not need them.
 
 The last page lists what stayed and where, also the folders you chose for
-accounts and the Library and the projects and worktrees you had chats in, and says which of them cannot be reached at the
+accounts and the Library, the projects and worktrees you had chats in and the place that
+holds temporary folders, and says which of them cannot be reached at the
 moment, as on a drive that is not connected. Nothing is changed in your
 accounts. If one has a hook of your own that calls a program in Tonarius's folder,
 the page names the account, the event and the program: that hook fails from now on. Hooks in an account that cannot be reached are not
