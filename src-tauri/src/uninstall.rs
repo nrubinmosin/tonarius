@@ -344,9 +344,9 @@ mod tests {
         let no_account = json!({ "id": "g", "path": bench.0, "open": true, "chats": [{ "id": "c", "worktreePath": theirs }] });
         bench.chat_list("chats.json", &list(std::slice::from_ref(&whole)));
         assert!(bench.places().is_ok());
-        for lost in [&no_id, &no_account] {
+        for (at, lost) in [&no_id, &no_account].into_iter().enumerate() {
             bench.chat_list("chats.json", &list(&[whole.clone(), lost.clone()]));
-            assert!(bench.places().is_err(), "{lost}");
+            assert!(bench.places().is_err(), "entry {at}");
         }
         // Written anew since, with what did not read put aside.
         bench.chat_list("chats.json", &list(std::slice::from_ref(&whole)));
