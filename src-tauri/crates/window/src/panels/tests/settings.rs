@@ -154,7 +154,7 @@ fn every_switch_and_choice_of_settings_sends_its_own_command(cx: &mut TestAppCon
     hit(&mut f, "settings-ui-scale-reset");
     assert_eq!(scale(&mut f), start);
     let as_it_starts = json!({
-        "sound": true, "newChat": { "worktree": true, "tools": false }, "gsyncAsk": true, "editor": "", "reportQuestionHeading": "QUESTIONS"
+        "sound": true, "newChat": { "worktree": true, "tools": false }, "gsyncAsk": true, "cliAsk": true, "editor": "", "reportQuestionHeading": "QUESTIONS"
     });
     let mut kept = as_it_starts.clone();
     hit(&mut f, "settings-sound");
@@ -237,6 +237,16 @@ fn every_switch_and_choice_of_settings_sends_its_own_command(cx: &mut TestAppCon
     assert_eq!(f.calls(cmd::LIBRARY_SET_SOURCE), [json!({ "path": r"D:\work" }), json!({ "path": "" })]);
 }
 
+/// Once `host` was given a yes to Claude Code 2.1.331, its status tells of it.
+fn takes_a_yes(host: &FakeHost) {
+    let mut agreed = json!({ "provider": "claude", "phase": "checking", "version": "2.1.330", "agreed": "2.1.331" });
+    agreed["offer"] = json!({ "version": "2.1.331", "why": "newer" });
+    host.answer(cmd::CLI_INSTALL, Value::Null);
+    host.respond(cmd::CLI_STATUS, move |args| {
+        if args["provider"] == "claude" { agreed.clone() } else { json!({ "provider": "codex", "phase": "idle", "version": "0.171.0" }) }
+    });
+}
+
 #[gpui::test]
 fn every_button_of_updates_asks_for_its_own_cli_and_place(cx: &mut TestAppContext) {
     let (mut f, guest, id) = with_environment(cx);
@@ -250,12 +260,20 @@ fn every_button_of_updates_asks_for_its_own_cli_and_place(cx: &mut TestAppContex
     // A version on offer: the button names it, and its click is for that one
     // in that place.
     let offer = json!({ "provider": "claude", "phase": "idle", "version": "2.1.330", "offer": { "version": "2.1.331", "why": "newer" } });
+    takes_a_yes(&guest);
     guest_tells(&mut f, &guest, super::super::event::CLI_STATUS, offer);
     let say = s.read_with(f.cx, |v, cx| v.updates_say(cx));
     assert!(say.contains("**Claude Code 2.1.331** is out for dev-box."), "{say}");
     hit(&mut f, &format!("settings-cli-check-claude-{id}"));
     assert_eq!(guest.calls_of(cmd::CLI_INSTALL), [json!({ "provider": "claude", "version": "2.1.331" })]);
     assert!(f.host.calls_of(cmd::CLI_INSTALL).is_empty() && updates(&guest).len() == 1);
+
+    // Once it came to nothing there, all can be looked for again.
+    let over = json!({ "provider": "claude", "phase": "idle", "version": "2.1.330" });
+    guest_tells(&mut f, &guest, super::super::event::CLI_STATUS, over.clone());
+    guest.respond(cmd::CLI_STATUS, move |args| {
+        if args["provider"] == "claude" { over.clone() } else { json!({ "provider": "codex", "phase": "idle", "version": "0.171.0" }) }
+    });
 
     demo::update_out(&f.host);
     let checks = f.host.calls_of(crate::desktop::cmd::UPDATE_CHECK).len();
@@ -284,6 +302,83 @@ fn every_button_of_updates_asks_for_its_own_cli_and_place(cx: &mut TestAppContex
     assert!(f.open().is_none(), "the bar's confirmation is not under the panel");
     let this_pc = f.cx.update(|_, cx| crate::target_models(&crate::identity::Target::ThisPc, cx).unwrap());
     assert_eq!(this_pc.status.read_with(f.cx, |v, _| v.popover()), Some(Popover::Update));
+}
+
+/// The two choices on updates, each shown as the core has it and changed by its
+/// own command, and a look for Tonarius that works with either.
+#[gpui::test]
+fn the_choices_on_updates_are_read_and_changed(cx: &mut TestAppContext) {
+    let (mut f, guest, _) = with_environment(cx);
+    // As settings.json has them.
+    let kept = Arc::new(std::sync::Mutex::new(json!({ "cli": "ask", "app": "never" })));
+    let file = kept.clone();
+    f.host.respond(cmd::UPDATE_SETTINGS, move |_| file.lock().unwrap().clone());
+    for (command, of) in [(cmd::SET_CLI_UPDATES, "cli"), (cmd::SET_APP_UPDATES, "app")] {
+        let file = kept.clone();
+        f.host.respond(command, move |args| {
+            file.lock().unwrap()[of] = args["value"].clone();
+            args["value"].clone()
+        });
+    }
+    let s = on(&mut f, Page::Updates);
+    let now = |f: &mut Fixture<'_>| s.read_with(f.cx, |v, _| v.update_settings.as_ref().map(|s| (s.cli.clone(), s.app.clone())).unwrap());
+    assert_eq!(now(&mut f), ("ask".into(), "never".into()));
+    let checks = |f: &Fixture<'_>| f.host.calls_of(crate::desktop::cmd::UPDATE_CHECK);
+    let before = checks(&f).len();
+    hit(&mut f, "settings-tonarius-check");
+    assert_eq!(checks(&f)[before..], [json!({ "manual": true })], "Never is of the looks nobody asked for");
+    hit(&mut f, "settings-cli-updates-0");
+    assert!(f.calls(cmd::SET_CLI_UPDATES).is_empty(), "it is so already");
+    hit(&mut f, "settings-cli-updates-1");
+    hit(&mut f, "settings-app-updates-0");
+    assert_eq!(f.calls(cmd::SET_CLI_UPDATES), [json!({ "value": "automatic" })]);
+    assert_eq!(f.calls(cmd::SET_APP_UPDATES), [json!({ "value": "atStart" })]);
+    assert_eq!(now(&mut f), ("automatic".into(), "atStart".into()));
+    assert!(guest.calls_of(cmd::SET_CLI_UPDATES).is_empty(), "an environment follows This PC's");
+
+    f.host.fail(cmd::SET_APP_UPDATES, Some("the file is locked"));
+    hit(&mut f, "settings-app-updates-1");
+    assert_eq!(now(&mut f).1, "atStart", "not changed, and not shown as if");
+    assert!(drawn(&mut f, "settings-error"));
+
+    let before = checks(&f).len();
+    hit(&mut f, "settings-tonarius-check");
+    assert_eq!(checks(&f)[before..], [json!({ "manual": true })]);
+    assert!(f.calls(cmd::CLI_UPDATE_NOW).is_empty(), "of Tonarius alone");
+
+    // Changed behind the page: shown once the core tells of a change, and with
+    // the answer to one made here.
+    *kept.lock().unwrap() = json!({ "cli": "ask", "app": "never" });
+    tell(&mut f, crate::event::SETTINGS_CHANGED, Value::Null);
+    assert_eq!(now(&mut f), ("ask".into(), "never".into()));
+    f.host.fail(cmd::SET_APP_UPDATES, None);
+    kept.lock().unwrap()["cli"] = json!("automatic");
+    hit(&mut f, "settings-app-updates-0");
+    assert_eq!(now(&mut f), ("automatic".into(), "atStart".into()));
+}
+
+/// The chip and its panel are of every place, whichever has the focus: each row
+/// installs in its own.
+#[gpui::test]
+fn the_bars_panel_installs_in_the_place_it_names(cx: &mut TestAppContext) {
+    let (mut f, guest, id) = with_environment(cx);
+    let offer = |v: &str| json!({ "provider": "claude", "phase": "idle", "version": "2.1.330", "offer": { "version": v, "why": "newer" } });
+    guest_tells(&mut f, &guest, super::super::event::CLI_STATUS, offer("2.1.331"));
+    tell(&mut f, super::super::event::CLI_STATUS, offer("2.1.332"));
+    f.cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(900.)));
+    hit(&mut f, "status-clis");
+    takes_a_yes(&guest);
+    assert!(drawn(&mut f, "cli-install-claude-this-pc"));
+    hit(&mut f, &format!("cli-install-claude-{id}"));
+    assert_eq!(guest.calls_of(cmd::CLI_INSTALL), [json!({ "provider": "claude", "version": "2.1.331" })]);
+    assert!(f.host.calls_of(cmd::CLI_INSTALL).is_empty());
+    // The same yes, on the page: its button takes no other.
+    hit(&mut f, "cli-panel-settings");
+    let s = f.settings();
+    s.update(f.cx, |v, cx| v.install_cli_of(Some(id.clone()), Provider::Claude, "2.1.331".into(), cx));
+    f.cx.run_until_parked();
+    assert_eq!(guest.calls_of(cmd::CLI_INSTALL).len(), 1);
+    assert!(!drawn(&mut f, "cli-panel"));
 }
 
 /// A CLI without a copy that works: its button is Try again, and fetches it

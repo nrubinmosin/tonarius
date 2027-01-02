@@ -13,13 +13,15 @@
 //!   install of Tonarius's goes through (the Settings' Update... opens it too);
 //!   an install refused with `unsaved: ` offers Retry, Install anyway and
 //!   Cancel.
-//! - **The CLIs**: a chip while one downloads or failed to, from
-//!   `cli://status`.
+//! - **The CLIs** (clis.rs): one chip while a version is on offer or on its
+//!   way in any place, from each place's `cli://status`, and the panel it
+//!   opens, where each button is the yes to one version in one place.
 //! - **Power** (power.rs): the chip and its panel, from `power://state` and
 //!   the power commands, and the tray's awake dot (`tray_awake`).
 //! - **The orphan line**: shown only while a session runs with no chat.
 
 mod bar;
+pub(crate) mod clis;
 #[cfg(any(test, feature = "shots"))]
 pub(crate) mod demo;
 pub mod dto;

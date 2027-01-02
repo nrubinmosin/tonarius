@@ -151,6 +151,8 @@ pub(crate) struct WindowPrefs {
     /// The window asks whether to turn G-SYNC off in the NVIDIA profile
     /// that holds Tonarius's exe name (tonarius_window's `Prefs::gsync_ask`).
     pub gsync_ask: bool,
+    /// The card of the first start may still offer the CLIs (`Prefs::cli_ask`).
+    pub cli_ask: bool,
     /// What the questions of a report stand under, which the host passes on
     /// with each read of them, to an environment's core too.
     pub report_question_heading: tonarius_window::dto::ReportQuestionHeading,
@@ -169,8 +171,8 @@ pub(crate) struct NewChatStart {
 /// Tonarius starts with.
 impl Default for WindowPrefs {
     fn default() -> Self {
-        let tonarius_window::panels::Prefs { sound, editor, new_chat: _, gsync_ask, report_question_heading } = Default::default();
-        WindowPrefs { sound, editor, new_chat: NewChatStart::default(), gsync_ask, report_question_heading }
+        let tonarius_window::panels::Prefs { sound, editor, new_chat: _, gsync_ask, cli_ask, report_question_heading } = Default::default();
+        WindowPrefs { sound, editor, new_chat: NewChatStart::default(), gsync_ask, cli_ask, report_question_heading }
     }
 }
 
@@ -525,12 +527,14 @@ mod tests {
 
     #[test]
     fn the_preferences_read_as_the_window_writes_them_and_default_as_the_page() {
-        let p: WindowPrefs = serde_json::from_value(json!({ "sound": false, "newChat": { "tools": true } })).unwrap();
-        assert_eq!(p, WindowPrefs { sound: false, new_chat: NewChatStart { worktree: false, tools: true }, ..WindowPrefs::default() });
+        let p: WindowPrefs = serde_json::from_value(json!({ "sound": false, "newChat": { "tools": true }, "cliAsk": false })).unwrap();
+        let new_chat = NewChatStart { worktree: false, tools: true };
+        assert_eq!(p, WindowPrefs { sound: false, new_chat, cli_ask: false, ..WindowPrefs::default() });
         assert_eq!(serde_json::from_value::<WindowPrefs>(json!({})).unwrap(), WindowPrefs::default());
         assert!(WindowPrefs::default().sound && WindowPrefs::default().new_chat.tools && !WindowPrefs::default().new_chat.worktree);
         let back: tonarius_window::panels::Prefs = serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();
         assert_eq!((back.sound, back.new_chat.worktree, back.new_chat.tools), (false, false, true));
+        assert!(!back.cli_ask && WindowPrefs::default().cli_ask, "the first start's card is answered once");
         assert!(set_window_prefs(json!({ "prefs": { "sound": "loud" } })).unwrap_err().starts_with("bad arguments"));
     }
 

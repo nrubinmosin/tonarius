@@ -221,6 +221,9 @@ pub struct CliStatus {
     pub checked_at_ms: Option<u64>,
     /// The version being installed now; a pass that only looks has none.
     pub target: Option<String>,
+    /// The version of a yes (`cli_install`) that waits for its pass: behind
+    /// the one under way, as a rule.
+    pub agreed: Option<String>,
     /// What the person's yes (`cli_install`) would install.
     pub offer: Option<Offer>,
     /// `version` is older than the floor: nothing starts on it.
@@ -696,27 +699,46 @@ fn await_in(name: &str, w: Waits) -> Result<(), String> {
 
 // ---------------------------------------------------------------- status --
 
+/// Changes the status and tells the windows of it, in one hold: they take the
+/// last they hear for how it stands, so what is published first has to be sent
+/// first. A core's sink only queues (coreproc.rs `broadcast`), and takes no lock
+/// under which this one is taken.
 fn publish(provider: Provider, f: impl FnOnce(&mut CliStatus)) {
-    let snapshot = {
-        let Ok(mut map) = state().lock() else { return };
-        let Some(s) = map.get_mut(&provider) else { return };
-        f(s);
-        s.clone()
-    };
-    crate::emit::to_ui(EVENT, snapshot);
+    let Ok(mut map) = state().lock() else { return };
+    let Some(s) = map.get_mut(&provider) else { return };
+    f(s);
+    #[cfg(test)]
+    BEFORE_EMIT.with(|hook| hook.borrow_mut().take()).into_iter().for_each(|hook| hook());
+    crate::emit::to_ui(EVENT, &*s);
 }
 
 /// The status as this process last published it, with what the tree says read
 /// afresh: the core's rollback moves `current` without this process's pass.
+///
+/// Read in one hold of the status, as `publish` does: a pass publishes a newer
+/// `latest` before it drops the marks of the older ones, so by a `latest` from
+/// before that a version turned away would look like one to offer.
 pub fn cli_status(provider: Provider) -> CliStatus {
-    let mut s = state().lock().ok().and_then(|m| m.get(&provider).cloned()).unwrap_or_default();
+    let Ok(all) = state().lock() else { return CliStatus::default() };
+    let mut s = all.get(&provider).cloned().unwrap_or_default();
     reread(provider, &mut s);
     s
 }
 
-/// What of `s` the tree and the settings say: the version and what a yes would
-/// put in its place, by the newest version the last look found.
+#[cfg(test)]
+thread_local! {
+    /// For this test thread: called once, just before `reread` reads the tree.
+    static BEFORE_REREAD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// The same, between a change of the status and its event.
+    static BEFORE_EMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What of `s` the tree, the settings and the person's yes say: the version,
+/// what a yes would put in its place by the newest version the last look found,
+/// and the yes that waits. Only with the status held (`cli_status`).
 fn reread(provider: Provider, s: &mut CliStatus) {
+    #[cfg(test)]
+    BEFORE_REREAD.with(|hook| hook.borrow_mut().take()).into_iter().for_each(|hook| hook());
     let (root, bin_rel, floor) = (root(provider), source(provider).bin_rel, floor(provider));
     let record = state::read_in(&root).unwrap_or_default();
     let current = current_of(&root, bin_rel, record.clone()).ok();
@@ -725,7 +747,16 @@ fn reread(provider: Provider, s: &mut CliStatus) {
     s.below_floor = s.version.as_deref().is_some_and(|v| version_cmp(v, floor).is_lt());
     s.offer = s.latest.as_deref().and_then(|latest| offer_of(s.version.as_deref(), floor, &record.bad_whys(), latest));
     s.updates = consent::setting();
+    s.agreed = consent::agreed(provider);
     if let Some(offer) = &s.offer {
+        // For the tests alone, which share one process's status and desk: one
+        // without a stand-in (corecmd.rs, the choices on updates) reads the
+        // `latest` a stand-in's pass has published over a root that has none of
+        // its marks, and would offer again what that one turned away.
+        #[cfg(test)]
+        if stand_in::get().is_none() {
+            return;
+        }
         consent::show(provider, &offer.version);
     }
 }
@@ -779,6 +810,8 @@ pub fn cli_install(provider: Provider, version: String) -> Result<(), String> {
     }
     consent::say_yes(provider, &version)?;
     crate::log::info("cli", &format!("{} {version}: the person said yes to installing it", provider.as_str()));
+    // Before the answer: whoever asks from now on is told of it.
+    publish(provider, |s| reread(provider, s));
     cli_update_now(provider);
     Ok(())
 }
@@ -1272,6 +1305,7 @@ fn update_inner(provider: Provider) -> Result<Option<String>, String> {
     publish(provider, |s| {
         yes = consent::take_yes(provider);
         s.target = yes.as_ref().map(|permit| permit.version().to_string());
+        s.agreed = None;
         s.phase = "checking".into();
         s.error = None;
     });
@@ -4065,6 +4099,92 @@ mod tests {
         assert_eq!(status.version.as_deref(), Some("9.1.0"));
         assert_eq!(status.offer, Some(Offer { version: "9.2.0".into(), why: OfferWhy::Newer }));
         assert!(!coming(PROVIDER));
+    }
+
+    /// A yes behind a pass is told as one that waits, and not as an install
+    /// before its own pass has it.
+    #[test]
+    fn a_yes_that_waits_is_told_until_its_pass_has_it() {
+        let stand = Stand::new("agreed");
+        stand.looks();
+        let said = || {
+            let status = cli_status(PROVIDER);
+            (status.phase, status.agreed, status.target)
+        };
+        let nine = || Some("9.1.0".to_owned());
+        assert_eq!(said(), ("idle".into(), None, None));
+        stand.steps.hold(Some("look"));
+        cli_update_now(PROVIDER);
+        stand.steps.wait_for(2);
+        cli_install(PROVIDER, "9.1.0".into()).unwrap();
+        assert_eq!(state().lock().unwrap()[&PROVIDER].agreed, nine(), "published, not only read");
+        assert_eq!(said(), ("checking".into(), nine(), None));
+        stand.steps.hold(Some("fetch"));
+        stand.steps.wait_for(3);
+        assert_eq!(said(), ("downloading".into(), None, nine()));
+        stand.steps.hold(None);
+        stand.settles();
+        assert_eq!(said(), ("idle".into(), None, None));
+    }
+
+    /// A status read while a pass finds a newer version and drops the mark of the
+    /// one it turned away does not put that one back on offer.
+    #[test]
+    fn a_status_read_beside_a_pass_offers_nothing_turned_away() {
+        let stand = Stand::new("reader");
+        stand.looks();
+        mark(&stand.root, "9.1.0", "failed the offline probe");
+        stand.steps.names("9.2.0");
+        let pass = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (here, kept) = (stand_in::get(), pass.clone());
+        BEFORE_REREAD.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let pass = std::thread::spawn(move || {
+                    stand_in::set(here);
+                    update(PROVIDER);
+                });
+                // All the time it needs, where the reader lets it.
+                let until = std::time::Instant::now() + Duration::from_secs(1);
+                while !pass.is_finished() && std::time::Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                *kept.borrow_mut() = Some(pass);
+            }));
+        });
+        let read = cli_status(PROVIDER);
+        pass.take().expect("the pass ran beside the reader").join().unwrap();
+        assert!(read.offer.is_none_or(|offer| offer.version != "9.1.0"));
+        assert!(cli_install(PROVIDER, "9.1.0".into()).unwrap_err().contains("not on offer"));
+        assert_eq!(cli_status(PROVIDER).offer.map(|offer| offer.version).as_deref(), Some("9.2.0"));
+        stand.settles();
+    }
+
+    /// The first is held up before its event, and the second is published
+    /// meanwhile: a window ends on the second.
+    #[test]
+    fn a_status_published_later_is_told_later() {
+        let _stand = Stand::new("order");
+        let says = |note: &'static str| move |s: &mut CliStatus| s.note = Some(note.into());
+        let later = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let kept = later.clone();
+        BEFORE_EMIT.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let later = std::thread::spawn(move || publish(PROVIDER, says("order: second")));
+                // All the time it needs, where the first lets it.
+                let until = std::time::Instant::now() + Duration::from_secs(1);
+                while !later.is_finished() && std::time::Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                *kept.borrow_mut() = Some(later);
+            }));
+        });
+        publish(PROVIDER, says("order: first"));
+        later.take().expect("the second came beside the first").join().unwrap();
+        let told = crate::emit::sent_for_test(EVENT);
+        let mut told: Vec<_> = told.iter().filter_map(|s| s["note"].as_str()).filter(|note| note.starts_with("order: ")).collect();
+        // Another test may have the same status told again in between.
+        told.dedup();
+        assert_eq!(told, ["order: first", "order: second"]);
     }
 
     #[test]

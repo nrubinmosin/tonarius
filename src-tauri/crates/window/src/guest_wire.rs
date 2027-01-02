@@ -279,7 +279,9 @@ fn reply_shape(name: &str, value: &Value) -> Option<bool> {
 /// What the guest says of a CLI is its claim; what of it stands on a button
 /// has to read as a version.
 fn cli_status(status: &settings::CliStatus) -> bool {
-    status.path.len() <= 4096 && status.offer.as_ref().is_none_or(crate::dto::CliOffer::plain)
+    status.path.len() <= 4096
+        && status.offer.as_ref().is_none_or(crate::dto::CliOffer::plain)
+        && status.agreed.as_deref().is_none_or(crate::dto::plain_version)
 }
 
 #[cfg(test)]
@@ -292,6 +294,8 @@ mod tests {
             |version: &str| serde_json::json!({ "provider": "codex", "phase": "idle", "offer": { "version": version, "why": "newer" } });
         assert!(valid_reply("cli_status", &of("0.130.0")));
         assert!(valid_reply("cli_install", &Value::Null));
+        let agreed = |version: &str| serde_json::json!({ "provider": "codex", "phase": "checking", "agreed": version });
+        assert!(valid_reply("cli_status", &agreed("0.130.0")) && !valid_reply("cli_status", &agreed("0.130.0 or anything")));
         for version in ["", "1.0.0 or anything", "1.0.0\n", &"1".repeat(65)] {
             assert!(!valid_reply("cli_status", &of(version)), "{version:?}");
         }

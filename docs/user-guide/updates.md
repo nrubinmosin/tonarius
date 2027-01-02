@@ -6,12 +6,13 @@
   it never to (below). A release found there
   lights a chip in the status bar and waits to be clicked, rather than putting up
   a modal over whatever is mid-turn. Nothing installs without that click.
-- Tonarius keeps one choice on this, `appUpdates` in `settings.json` in its data
-  folder: `"atStart"`, as it comes, or `"never"`. With `"never"` Tonarius asks
-  nobody for a version of itself until you choose **Check all** in Settings →
-  Updates, and nobody for a newer [environment image](environments.md#updating)
-  until you choose **Check now** or **Check again** in Environments. The same holds
-  while that file cannot be read.
+- **Check for Tonarius updates** in Settings → Updates is **At start**, as it comes, or
+  **Never**. With **Never** Tonarius asks nobody for a version of itself until you
+  choose **Check now** beside it, or **Check all**, and nobody for a newer
+  [environment image](environments.md#updating) until you choose **Check now** or
+  **Check again** in Environments. The same holds while Tonarius cannot read its
+  settings. (`appUpdates` in `settings.json` in its data folder: `"atStart"` or
+  `"never"`.)
 - A release whose Rust side is the same as the running core's restarts only the
   window: sessions keep running in the core and the new window picks them up.
 - Any other release stops them: the dialog lists them, and once the installer is
@@ -241,20 +242,31 @@ have ended, or after a restart.
 ## The CLIs
 
 Tonarius uses its own copies of `claude` and `codex`, so nothing depends on a
-global install. It downloads one only once you have said yes to it.
+global install. With **Ask me**, as it comes, it downloads one only once you have
+said yes to it; with **Automatic** it downloads each new version by itself.
 
 - Tonarius looks up the newest version of each CLI, its number alone, in the
   CLI's own release channel: as it starts, every six hours while it runs, and
   when you click **Check** for that CLI, or **Check all**, in Settings → Updates.
-- **Your yes.** A version you do not have is on offer there, as **Install** and
+- **The first start.** While you have no chat and neither CLI, Tonarius asks which
+  of them to download: a tick for each, **Download** and **Not now**. It asks this
+  once. After **Not now** the CLIs stay on offer in the status bar, in Settings →
+  Updates and in a chat that needs one. While Tonarius has no contact with its
+  core, **Download** waits and the card says so.
+- **Your yes.** A version you do not have is on offer in Settings → Updates and
+  behind the [chip in the status bar](window.md#the-status-bar), as **Install** and
   its number. That click is the yes to this version and to no other: if a newer
   one comes out meanwhile, you still get the one the button named, and the newer
-  one is on offer next. Before it Tonarius downloads, runs and switches nothing,
-  on a fresh install either.
-- **Automatic.** With `"cliUpdates": "automatic"` in `settings.json` in Tonarius's
-  data folder, each new version is installed as soon as Tonarius finds it.
-  `"ask"` is how it comes. Going back to `"ask"` stops a download that only the
-  setting had started; one you said yes to goes on.
+  one is on offer next. A version that is no longer on offer as you click is not
+  installed: Tonarius says so and shows what is on offer now. With **Ask me**
+  Tonarius downloads, runs and switches nothing before that click, on a fresh
+  install either.
+- **Automatic.** **CLI updates** in Settings → Updates is **Ask me**, as it
+  comes, or **Automatic**: each new version is then installed as soon as Tonarius
+  finds it, here and in every environment. Going back to **Ask me** stops a
+  download that only the setting had started; one you said yes to goes on.
+  (`cliUpdates` in `settings.json` in Tonarius's data folder: `"ask"` or
+  `"automatic"`.)
 - A new version goes into `<data>/claude-cli/versions/<ver>/` or
   `<data>/codex-cli/versions/<ver>/` beside the old one. A download is checked
   whole before it counts. If Tonarius is closed in the middle of one, nothing is
@@ -266,7 +278,7 @@ global install. It downloads one only once you have said yes to it.
 - **Without a copy of its CLI** a chat does not start. It says so and offers
   **Download** and the version, the same yes. While a download you agreed to
   runs, it shows how far it has got, and it starts by itself once the CLI is
-  there. Where nothing is on offer, as without a network, it has **Retry**. A
+  there. Where nothing is on offer, as without a network, it has **Try again**. A
   sign-in and the lists of models wait for the CLI too, and start no download;
   **New chat** says under the model that the CLI is missing or too old.
 - **A helper** is refused, and the chat that asked for it is told why: no agent
@@ -347,7 +359,7 @@ and every six hours while it runs, and keeps the version before.
 
 Who says when a new one is installed is this PC's choice, for every environment.
 An environment that asks downloads nothing until you click **Install** on its own
-line; your yes for This PC is not one for it. With `"automatic"` it installs new
+line; your yes for This PC is not one for it. With **Automatic** it installs new
 versions itself, but only while Tonarius is connected to it: while it is not, it
 goes on with the CLIs it has, downloads nothing, and catches up once the
 connection is back. What its line says of its versions is what the environment
@@ -380,5 +392,5 @@ each place, with a version Tonarius skips and why. The page's first sentence say
 what waits for you, if anything does. The status bar speaks up only while there is news: an
 update on offer, a download running, and, with
 [what waits for you](window.md#what-waits-for-you), a CLI that does not work,
-could not be updated or went back to an older version. A new version that only
-waits for your yes is said on the Updates page alone.
+could not be updated or went back to an older version. A new CLI version that
+waits for your yes, in any place, is behind [its chip](window.md#the-status-bar).

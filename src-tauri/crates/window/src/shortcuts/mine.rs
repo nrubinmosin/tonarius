@@ -49,6 +49,7 @@ const REQUEST: &str = "Request";
 const PAGE: &str = "Shortcuts";
 const PANELS: &str = "Panels and dialogs";
 const CARRYING: &str = "Carrying a chat";
+const FIRST_START: &str = "First start";
 pub(crate) const TEXT: &str = "Text field";
 
 fn row(keys: &[&str], does: &'static str, when: &'static str, takes: Takes) -> Mine {
@@ -121,6 +122,7 @@ pub(crate) fn mine() -> Vec<Mine> {
         row(&[&primary("s")], "Save the text being edited", PANEL, No),
         row(&["enter"], "Do what the main button does", DIALOG, No),
         row(&["tab", "shift-tab"], "Go to the next control, or the one before", PANELS, No),
+        row(&["tab", "shift-tab"], "Go to the next control of the CLIs to download, or the one before", FIRST_START, No),
         row(&["down", "up"], "Move through a list", NEW_CHAT, No),
         row(&["enter", "space"], "Press the button the keyboard is on", REQUEST, No).note("It acts as the key comes up"),
         row(&["down", "up", "pagedown", "pageup", "home", "end"], "Scroll the request", REQUEST, No),
@@ -254,7 +256,7 @@ mod tests {
 
     /// What the other listeners go by, asked as they ask it, and where the
     /// table has their keys.
-    const HANDLED: [(fn(&Keystroke) -> bool, &[&str]); 10] = [
+    const HANDLED: [(fn(&Keystroke) -> bool, &[&str]); 11] = [
         // Shift makes no difference to these two.
         (|ks| crate::keys::is_systems(ks) && !ks.modifiers.shift, &[WINDOW]),
         (|ks| crate::dialogs::new_chat_hears(ks) && (ks.key == "tab" || !ks.modifiers.shift), &[NEW_CHAT, PANELS]),
@@ -265,10 +267,11 @@ mod tests {
         (crate::dialogs::keys::ours, &[REQUEST, PANELS]),
         (tabs, &[VIEWER]),
         (tabs, &[PANELS]),
+        (tabs, &[FIRST_START]),
         (super::super::view::scrolls, &[PAGE]),
     ];
 
-    /// viewer.rs and the panels' frame.
+    /// viewer.rs, the panels' frame and first_start.rs.
     fn tabs(ks: &Keystroke) -> bool {
         crate::kit::tab_key(&KeyDownEvent { keystroke: ks.clone(), is_held: false, prefer_character_input: false }).is_some()
     }
@@ -403,13 +406,14 @@ mod tests {
     }
 
     #[cfg(not(windows))]
-    const HEARD: [(&str, usize); 16] = [
+    const HEARD: [(&str, usize); 17] = [
         ("board.rs", 2),
         ("board/header.rs", 1),
         ("carry.rs", 1),
         ("dialogs/card.rs", 2),
         ("dialogs/keys.rs", 3),
         ("dialogs/mod.rs", 3),
+        ("first_start.rs", 1),
         ("keys.rs", 1),
         ("kit/menu.rs", 1),
         ("library/view.rs", 1),

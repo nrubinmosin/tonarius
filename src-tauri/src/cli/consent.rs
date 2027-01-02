@@ -277,7 +277,12 @@ pub(super) fn take_yes(provider: Provider) -> Option<Permit> {
 }
 
 pub(super) fn yes_waits(provider: Provider) -> bool {
-    desk(provider).yes.is_some()
+    agreed(provider).is_some()
+}
+
+/// The version of the yes that waits.
+pub(super) fn agreed(provider: Provider) -> Option<String> {
+    desk(provider).yes.clone()
 }
 
 #[cfg(test)]

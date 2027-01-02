@@ -1016,6 +1016,14 @@ mod tests {
         assert!(serde_json::from_str::<Settings>(r#"{"copyOnSelect": "maybe"}"#).is_err(), "no guess");
     }
 
+    /// What Settings → Updates shows before the core has answered.
+    #[test]
+    fn the_updates_wait_for_a_yes_and_are_looked_for_as_the_window_says() {
+        use tonarius_window::starts;
+        assert_eq!(serde_json::to_value(CliUpdates::default()).unwrap(), starts::CLI_UPDATES);
+        assert_eq!(serde_json::to_value(AppUpdates::default()).unwrap(), starts::APP_UPDATES);
+    }
+
     #[test]
     fn one_invalid_reach_can_be_repaired_while_another_stays_in_settings() {
         let dir = std::env::temp_dir().join(format!("tonarius-settings-repair-reach-{}", std::process::id()));

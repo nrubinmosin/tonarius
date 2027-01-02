@@ -4,12 +4,14 @@
 //! on them read the same every run.
 
 use super::{Popover, Vitals, cmd, event};
-use crate::demo::{self, Scene};
+use crate::demo::{self, FakeHost, Scene};
 use crate::desktop;
 use crate::dto::{CoreState, LinkState, ThemePref};
 use crate::host::cmd as host_cmd;
 use serde_json::{Value, json};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// 2026-11-19T12:00:00Z: the instant every demo reads.
@@ -108,6 +110,115 @@ pub(super) fn many() -> Value {
             })
             .collect(),
     )
+}
+
+/// The CLIs as the scene `name` has them on This PC, or in its environment;
+/// every other scene keeps the ones it has. A yes given there is taken, and
+/// what it comes to is told from then on.
+pub(crate) fn clis(host: &FakeHost, name: &str, environment: bool) {
+    let idle = |provider: &str, version: &str| json!({ "provider": provider, "phase": "idle", "version": version, "latest": version, "checkedAtMs": NOW_MS - 240_000 });
+    let offered = |provider: &str, has: Option<&str>, version: &str, why: &str| {
+        json!({ "provider": provider, "phase": "idle", "version": has, "latest": version, "belowFloor": why == "required",
+                "checkedAtMs": NOW_MS - 240_000, "offer": { "version": version, "why": why } })
+    };
+    let coming = |provider: &str, has: Option<&str>, version: &str, got: u64| json!({ "provider": provider, "phase": "downloading", "version": has, "target": version, "got": got << 20, "total": 210u64 << 20 });
+    let failed = |mut status: Value| {
+        (status["phase"], status["error"]) = (json!("error"), json!("the release server did not answer"));
+        status
+    };
+    let (claude, codex) = (idle("claude", "2.1.361"), idle("codex", "0.181.0"));
+    let first = (offered("claude", None, "2.1.361", "missing"), offered("codex", None, "0.181.0", "missing"));
+    let newer = || offered("claude", Some("2.1.358"), "2.1.361", "newer");
+    let (now, then) = match (name, environment) {
+        ("first-start" | "first-start-no-core", false) => (first.clone(), first),
+        ("first-start-coming", false) => (first, (coming("claude", None, "2.1.361", 136), coming("codex", None, "0.181.0", 63))),
+        ("first-start-failed", false) => (first.clone(), (claude, failed(first.1))),
+        ("first-start-ready", false) => (first, (claude, codex)),
+        ("status-clis" | "status-clis-panel" | "settings-updates-offers", false) => ((newer(), codex.clone()), (claude, codex)),
+        ("status-clis-panel" | "settings-updates-offers", true) => ((claude.clone(), first.1), (claude, codex)),
+        ("status-clis-stale" | "status-clis-failed", false) => ((newer(), codex.clone()), (claude, codex)),
+        ("status-clis-installing" | "settings-updates-coming", false) => {
+            let on = (coming("claude", Some("2.1.358"), "2.1.361", 90), codex);
+            (on.clone(), on)
+        }
+        ("status-clis-installing", true) => {
+            let on = (claude, coming("codex", None, "0.181.0", 210));
+            (on.clone(), on)
+        }
+        ("settings-updates-automatic", false) => ((claude.clone(), failed(idle("codex", "0.180.0"))), (claude, codex)),
+        ("chat-cli-missing", false) | ("chat-cli-environment", true) => ((claude.clone(), first.1), (claude, codex)),
+        ("chat-cli-old", false) => ((claude.clone(), offered("codex", Some("0.120.0"), "0.181.0", "required")), (claude, codex)),
+        ("chat-cli-failed", false) => ((claude.clone(), failed(first.1)), (claude, codex)),
+        ("chat-cli-coming", false) => ((claude.clone(), coming("codex", None, "0.181.0", 63)), (claude, codex)),
+        _ => return,
+    };
+    let given = Arc::new(AtomicBool::new(false));
+    let yes = given.clone();
+    host.respond(cmd::CLI_INSTALL, move |_| {
+        yes.store(true, Ordering::SeqCst);
+        Value::Null
+    });
+    host.respond(cmd::CLI_STATUS, move |args| {
+        let (claude, codex) = if given.load(Ordering::SeqCst) { &then } else { &now };
+        let mut status = if args["provider"] == "codex" { codex } else { claude }.clone();
+        status["updates"] = json!("ask");
+        status
+    });
+    if name == "status-clis-stale" {
+        host.fail(cmd::CLI_INSTALL, Some("2.1.360 is not on offer now; look at Settings → Updates again"));
+    }
+    if name.starts_with("chat-cli-") {
+        host.fail(host_cmd::ENSURE_CODEX_SESSION, Some("not started: Tonarius has not installed this CLI yet"));
+    }
+    if name == "settings-updates-automatic" {
+        host.answer(crate::panels::cmd::UPDATE_SETTINGS, json!({ "cli": "automatic", "app": "never" }));
+    }
+}
+
+/// The screens about a CLI to install or on its way.
+pub(crate) fn cli_scenes(theme: ThemePref) -> Vec<Scene> {
+    let mut out = vec![base("status-clis", theme)];
+    for name in ["status-clis-panel", "status-clis-installing"] {
+        let mut scene = base(name, theme);
+        scene.window_act = Some(|w, _, cx| w.status_bar.update(cx, |bar, cx| bar.show_clis(true, cx)));
+        out.push(scene);
+    }
+    // The version the click was for had just gone.
+    let mut stale = base("status-clis-stale", theme);
+    stale.act = Some(|v, cx| {
+        v.install_cli(super::vitals::PROVIDERS[0], "2.1.360".into(), cx);
+    });
+    stale.window_act = out[1].window_act;
+    out.push(stale);
+    // The version the click was for is gone from the release, and nothing else
+    // is on offer.
+    let mut failed = base("status-clis-failed", theme);
+    failed.window_act = Some(|w, _, cx| {
+        w.status_bar.update(cx, |bar, cx| bar.show_clis(true, cx));
+        let status = json!({ "provider": "claude", "phase": "error", "version": "2.1.358", "updates": "ask",
+                             "error": "the release server has no 2.1.361 any more" });
+        let here = cx.global::<crate::Targets>().0[0].1.status.clone();
+        here.update(cx, |v, cx| v.on_event(event::CLI_STATUS, status, cx));
+    });
+    out.push(failed);
+    let mut first = base("first-start", theme);
+    first.kept = demo::kept(&Default::default());
+    let mut alone = base("first-start-no-core", theme);
+    alone.kept = demo::kept(&Default::default());
+    let down = CoreState { state: LinkState::Down, core: None, revision: 2, ..Default::default() };
+    alone.events = vec![(crate::host::event::CORE_STATE, serde_json::to_value(down).unwrap())];
+    out.push(alone);
+    for name in ["first-start-coming", "first-start-failed", "first-start-ready"] {
+        let mut scene = base(name, theme);
+        scene.kept = demo::kept(&Default::default());
+        scene.window_act = Some(|w, _, cx| w.first_start.update(cx, |card, cx| card.demo_download(cx)));
+        out.push(scene);
+    }
+    out.push(first);
+    for name in ["chat-cli-missing", "chat-cli-old", "chat-cli-failed", "chat-cli-coming"] {
+        out.push(base(name, theme));
+    }
+    out
 }
 
 pub fn scenes(theme: ThemePref) -> Vec<Scene> {

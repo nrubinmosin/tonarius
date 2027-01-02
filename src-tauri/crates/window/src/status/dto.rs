@@ -270,13 +270,31 @@ pub struct CliStatus {
     pub note: Option<String>,
     /// The version being installed; none while a pass only looks.
     pub target: Option<String>,
+    /// The version of a yes the core has taken, and carries out once the pass
+    /// under way is over.
+    pub agreed: Option<String>,
     /// What the person's yes would install.
     pub offer: Option<CliOffer>,
     /// `version` is older than this Tonarius runs.
     pub below_floor: bool,
+    /// Who says when a new version is installed there: `ask` or `automatic`.
+    pub updates: String,
 }
 
 impl CliStatus {
+    /// A version is on its way in, or agreed to and next: not only looked for.
+    pub fn installing(&self) -> bool {
+        self.target.is_some() || self.agreed.is_some() || self.phase == "downloading"
+    }
+
+    /// What a yes would install now: nothing while a version is on its way, and
+    /// nothing that does not read as a version, which an environment could say.
+    pub fn on_offer(&self) -> Option<&CliOffer> {
+        // A look of an automatic update finds what it then installs itself.
+        let by_itself = self.updates == "automatic" && self.phase == "checking";
+        self.offer.as_ref().filter(|offer| offer.plain() && !by_itself && !self.installing())
+    }
+
     /// Whether there is a copy a chat can start on.
     pub fn runs(&self) -> bool {
         self.version.is_some() && !self.below_floor

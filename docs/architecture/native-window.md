@@ -272,7 +272,7 @@ routing and the theme's writer.
 
 What the native window keeps between runs is in `<data>/window.json`
 (the theme, editor command, notification sound, G-SYNC notice preference,
-and new chat's boxes), written by the host. The core has its own
+new chat's boxes, and whether the first start still asks for the CLIs, `cliAsk`), written by the host. The core has its own
 `settings.json`. It is the one place
 these are kept: Settings shows and writes them, and the notifications and
 the new-chat dialog read them (`Workspace::prefs`). One thread writes the
@@ -435,6 +435,7 @@ on from it. Views observe the models they show:
 | `sidebar.rs`, `sidebar/groups.rs` | the board's chats by target and folder, link state, Start, the pin, status strip and hover overlay | `Targets`, each `Workspace`, `Vitals` and core, shared `Shell` |
 | `board.rs`, `board/header.rs` | the panes in their layout, their title bars and menus, the peek | `Workspace`, `Shell` |
 | `status/bar.rs` `StatusBar` | chat and helper counts, account pills, the update, CLI and power chips, and their popovers | `Vitals`, `Shell` |
+| `first_start.rs` `FirstStart` | the first start's card over the board ([below](#the-clis-to-install)) | `Vitals`, `Workspace`, `CoreLink`, `Shell` |
 | `status/orphan.rs` `OrphanLine` | the orphan line and its rows | `Vitals` (its count and asking, the rows while listed), `Shell` |
 | `term/` `TermPane` | one session's terminal (below) | `CoreLink`, `Shell`; its parser |
 | `panels/` `PanelLayer` | the library, shortcuts, settings or accounts window up, over a scrim | `Shell`; each panel what it shows |
@@ -560,9 +561,7 @@ captions "Board" and "Panes" go, Auto-tile shows its state by its face
 alone and the theme button names the choice alone ("System", "Light",
 "Dark"), so the whole bar (up to 1043 px full, 883 compact) keeps every button
 in reach at the 900 px minimum width. Below 890 px, on the small screens under
-that minimum, the icon alone stands for the name (`NAMED_FROM`). The status bar does the same for its
-CLI chips ("CC 31%", "CX failed") where every chip in words would leave the
-accounts less than 160 px (`ACCOUNTS_MIN`).
+that minimum, the icon alone stands for the name (`NAMED_FROM`).
 
 Below 800 px (`title_bar::NARROW_BELOW`) the window is narrow, which the
 minimum is not but the small screens it is run on are (down to 683x400, a
@@ -570,7 +569,7 @@ minimum is not but the small screens it is run on are (down to 683x400, a
 Menu instead of leaving the window: the title bar's Clear board and
 Auto-tile become rows of its Menu's list (same selectors, drawn once it is
 open). The status bar shortens the working, waiting, and background chat
-labels, hides zero idle and background counts, and puts the update and CLI
+labels, hides zero idle and background counts, and puts the update and the CLIs'
 chips in a list over a "..." button.
 Account pills that no longer fit go into "+N".
 
@@ -1558,7 +1557,9 @@ and that settling it clears the mark. Tier 3: a line here, with the reason.
   `hooksOff` is taken to have its hooks on.
 - A CLI's download the person said yes to, a check for updates, a CLI version that
   is only on offer, and one the person went back from: it settles by itself, or
-  they chose it, or nothing waits for it. Settings → Updates has the offer.
+  they chose it, or nothing waits for it. The CLIs' chip and Settings → Updates
+  have the offer. A CLI that was never there is one of these until a yes to it has
+  failed: the person may have said Not now.
 - A copy or a write that failed, was tried again and got there: nothing is left
   to do.
 - A setting that could not be saved from its page: the person is looking at the
@@ -1599,7 +1600,7 @@ black text; a count with nothing in it is a plain sunken reading.
 | What waits | the list of `waits.rs` ([above](#what-waits-for-the-person)) | One chip, amber, or red where something does not run. One thing says its own words ("Hook changed", "Review 3") and a click goes to it; several say "N to settle" and a click opens the list (`waits-panel`), a row each with where it is and a button that leads there. It is never folded under **…**: the CLIs' and the update's chips go there first, then its words shorten to the count. Gone with nothing waiting. |
 | Accounts | `list_accounts`, `account_limits` and `codex_limits`, and the Accounts window's refreshes (`Vitals::took_limits`). `agent_blocked_accounts` is read each round. The Accounts switch supplies its answer immediately and supersedes a pending poll. | Each provider gel holds the name, status dot and fullest reported limit. The bounded name uses an ellipsis. GPUI tooltips show every reported window as text lines. A width budget keeps whole pills in the bar and puts the remainder in a scrollable **+N** popover. |
 | Tonarius update | `update_check` once at start, where `appUpdates` lets it, `update://progress`, `update_download`, `update_install { generation, reason, anyway, core }`, `stop_all_sessions { core, confirmed }`, `update_called_off` | the chip and its confirmation, the bar's own panel, which the Settings' Update... opens too |
-| CLIs | `cli_status` at start and `cli://status` | a chip per provider while its update pass downloads (loud while it is the first). One that failed is [what waits](#what-waits-for-the-person), for every place and not the focused one alone |
+| CLIs | `cli_status` at start and `cli://status`, of every connected place; `cli_install` | one chip for every place, not the focused one alone, while a version is on offer or being installed, and its panel (`status/clis.rs`, [the CLIs to install](#the-clis-to-install)). One that failed is [what waits](#what-waits-for-the-person) |
 | Power | `power_state` each time the core comes up, `power://state`, `set_keep_awake`, `arm_power_off`, `disarm_power_off`; `tray_awake` goes out | the chip, its panel, the countdown's Cancel (Retry after one that failed); "power: no core" while the core is out of reach |
 | Orphans | `orphan_sessions { known }` every 30 s while the core is up (the timer runs only then) and the chat list has been read, on a change of the chat list and when the core comes up, one look at a time and given up after 20 s; none while the window is hidden to the tray, one as it is shown again; `kill_orphan { id, start }`, `orphan_live { id, start }`, and `attach` on an adopted pane's first ensure | "N orphan sessions" with Show and Kill all; Show lists each (title, folder, CLI, status, pid) with Adopt and Kill; a kill asks once before it kills, and kills only the sessions it asked about |
 
@@ -1610,6 +1611,45 @@ holds `status::cmd::CALLED` to what native.rs answers. `account_limits`,
 `codex_limits`, `cli_status`, `cli_update_now` and `cli_install` go to the board's core.
 The limits calls check the receiving core's account path and run the
 provider's `fetch_limits` off the connection thread.
+
+### The CLIs to install
+
+A version is installed on a click that names it ([ADR-0054](../adr/0054-a-cli-is-installed-on-the-persons-yes.md)).
+Four surfaces have such a click, and none of them makes the yes: each sends
+`cli_install { provider, version }` with the version **as it was drawn**, to the
+core of the place it is drawn for, and that core says whether it still offers it.
+
+- **The first start's card** (`first_start.rs`), the only one that opens by
+  itself: while This PC has no chat and no CLI that runs or is on its way, the
+  core is up, both CLIs were looked up, the setting is `ask` and
+  `window.json`'s `cliAsk` still stands. Download and Not now both end `cliAsk`
+  for good, Download only once a yes went out (`install_cli` says so). While the
+  core is away, or a new one has not yet said what it offers, the card keeps its
+  rows and ticks, says why, and has Download disabled. It is no dialog: the
+  keyboard stays where it is until Tab goes to the card's controls, and it covers
+  the board alone. An offer that comes while it is up gets a row with no tick. Its
+  Close takes no click in its first 600 ms, as it stands where Download was.
+- **The chip and its panel** (`status/clis.rs`), over every connected place
+  (`rows`), each row with its place by name. A row that fails stays in the open
+  panel with its reason, also where the failure took the offer along
+  (`listed`); it counts for nothing on the chip.
+- **Settings → Updates**, a line for each CLI and place.
+- **A chat's pane** whose start was refused for its CLI (`term/for_cli.rs`),
+  for the place the chat is in.
+
+`Vitals` keeps one yes for each CLI of its place (`Yes`), and all four go
+through it: while one is given, or a version is being installed, another click
+sends nothing (`give_yes`). It is over once the status tells of its version, as
+`agreed` (it waits behind a pass), `target` or `version`. A status without that
+may be of a pass from before the yes, so it ends nothing. The core tells of a
+yes in every status after its answer to `cli_install`, so the one the window asks
+for then ends the yes whatever it says, a failure and nothing left to do
+included (`what_came_of`); one that crossed an event is asked for again, one
+that failed after 10 seconds (`YES_AGAIN`). One the core refused is shown as
+such (`Yes::Refused`) beside what is on offer then, which the window asks for
+again; a refusal is never followed by a yes to the newer version, which takes a
+click of its own. A core that is replaced has no yes and has shown no version: the
+yes and the offers are dropped and the CLIs are asked for again.
 
 The status bar puts whole accounts under **+N** as space runs out. The
 helper pills keep their full labels. A long power label can shrink with an
@@ -2582,7 +2622,7 @@ checks its commands (`panels::cmd`) alongside `cmd::ALL`.
 | Module | Shows | Commands |
 | --- | --- | --- |
 | `library/` | a list and a page for each skill, instructions file, hook of an account and text of Tonarius's, with gpui-component's Markdown editor; **Check a session**; Review ([Library](library.md#the-window)) | `library_*`, `set_library_draft` (sent), `account_hooks`, `account_hook_effects`, `change_account_hook` |
-| `settings/` | a list of six pages with a line on how each stands, and the page chosen (`view.rs`): Window, New chats, Helpers, Trusted folders and This PC (`parts.rs`), Updates with Tonarius, its core and each CLI (`updates.rs`) | `window_prefs`, `set_window_prefs` (sent), the helpers', `codex_trusted_roots`, `copy_on_select`, `set_copy_on_select`, the accounts' folder and the library's, `cli_status`, `cli_versions`, `cli_update_now`, `cli_install`, `cli_roll_back`, the updater's |
+| `settings/` | a list of six pages with a line on how each stands, and the page chosen (`view.rs`): Window, New chats, Helpers, Trusted folders and This PC (`parts.rs`), Updates with Tonarius, its core and each CLI (`updates.rs`) | `window_prefs`, `set_window_prefs` (sent), the helpers', `codex_trusted_roots`, `copy_on_select`, `set_copy_on_select`, the accounts' folder and the library's, `cli_status`, `cli_versions`, `cli_update_now`, `cli_install`, `cli_roll_back`, `update_settings`, `set_cli_updates`, `set_app_updates`, the updater's |
 | `accounts/` | the accounts of every place in a list, and the page of the one chosen: how it stands, its limits, who may use it, its settings, hooks and trusted folders; what the accounts of a CLI share; names kept from helpers without an account | `list_accounts`, `create_account`, `account_selectors`, `rename_account`, `move_account_selectors`, `account_identity`, `delete_account_checked`, `account_limits`, `codex_limits`, the settings sync and accounts folder commands, `agent_blocked_accounts`, `set_agent_account`, `account_hooks`, `claude_trusted_folders`, `claude_untrust_folder`, `codex_trusted_roots`, `ensure_*_session`, `kill_session`, the ADR-0038 editor commands |
 | `shortcuts/` | every key of Tonarius, Claude Code and Codex ([The Shortcuts page](#the-shortcuts-page)) | `cli_keybindings`, `open_text_file_editor` (window host) |
 | `panels/properties.rs` | a session's Identity, Launch, State, MCP, and Library | `session_properties` (core), `open_session_folder` (window host) |
@@ -3714,11 +3754,18 @@ The status bar's scenes (`status-*`, `orphan-*`; the clock stands still at
 (`status-chips`), every chip at once with a countdown (`status-chips-all`),
 and the same with the "..." list open (`status-more`),
 the update's confirmation (`status-update-panel`) and its
-refusal as unsaved (`status-update-unsaved`), a countdown with its Cancel
+refusal as unsaved (`status-update-unsaved`), the CLIs' chip and its panel with an
+offer here and one in an environment, installs under way and a yes that came too late (`status-clis`,
+`status-clis-panel`, `status-clis-installing`, `status-clis-stale`), a countdown with its Cancel
 (`status-countdown`), the power panel (`status-power-panel`), five accounts
 moving whole pills into overflow (`status-accounts-many`), and the orphan line, as it asks
 before it kills (`orphan-line`, `orphan-ask`), with its rows listed
 (`orphan-list`) and as a row asks before it kills (`orphan-ask-one`).
+
+The first start's card (`first-start`) has scenes for its downloads on the way,
+failed and done (`first-start-coming`, `-failed`, `-ready`), and a chat without
+its CLI one for each state (`chat-cli-missing`, `-old`, `-failed`, `-coming`,
+and `-environment` in an environment).
 
 The terminal's scenes (`term-*`) feed a pane the demo session's output
 through the fake host: colors and attributes, box drawing and blocks, a
@@ -3782,7 +3829,8 @@ and the seams, each account asked in its turn and on its cadence (a
 minute, three after a 429), the usage sent to the core once per change, the
 update through every state (offer, download with its progress, install with
 and without the stop, a failed download, a failed stop, the `unsaved:`
-refusal with Retry, Install anyway and Cancel, a failed check), the CLI chips,
+refusal with Retry, Install anyway and Cancel, a failed check), the CLIs' chip and its panel, the first
+start's card,
 the freeze and the acknowledged write before an install (the Settings'
 Update... taking the same steps through the bar's one confirmation), Retry looking at
 the core again, Cancel starting the stopped sessions again, the power chip,

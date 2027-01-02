@@ -40,16 +40,10 @@ settings a chat reads, which it changes and which stay the person's.
 
 ## Gaps in the window
 
-The rows below whose **In the window** cell says `gap`: the two choices
-on updates, which the core keeps and obeys and no page shows yet, and the
-opening of a question page, which no list shows yet.
+The rows below whose **In the window** cell says `gap`. The one there is opens
+a question page, which no list shows yet:
 
 - `open_question_page`
-- `update_settings`
-- `set_cli_updates`
-- `set_app_updates`
-- `cliUpdates`
-- `appUpdates`
 
 ## To be removed
 
@@ -154,11 +148,11 @@ The commands the window passes to a core (`corecmd.rs` `COMMANDS`).
 | `set_waiting_texts` | Turns them off or on, and changes them | New chats → **Show chats that ask you something**, **Texts to look for** → **Save** | none: a chat that turns them off hides that chats wait for the person (ADR-0050) | both, from This PC |
 | `cli_status` | Reads each CLI's update state | Settings → **Updates**, for This PC and each environment; the **status bar** | `tonarius_settings_get` | both |
 | `cli_versions` | Reads each CLI's installed versions | Settings → **Updates**, for This PC and each environment; an environment's page in **Environments** | `tonarius_settings_get` | both |
-| `update_settings` | Reads who says when a CLI version is installed, and when Tonarius looks for a newer one of itself | gap | `tonarius_settings_get` | This PC |
-| `set_cli_updates` | Sets the first: ask, or automatic | gap | none: the person's alone, like the yes itself (ADR-0054) | both, from This PC |
-| `set_app_updates` | Sets the second: at start, or never | gap | none: the person's alone (ADR-0054) | This PC |
-| `cli_update_now` | Looks for a CLI update now; with automatic, installs it | Settings → Updates → **Check** and **Check all**; and a chat pane's **Retry** where nothing is on offer | none: Tonarius looks by itself (ADR-0050) | both |
-| `cli_install` | The person's yes to one CLI version, which installs it | Settings → Updates → **Install** and the version; a chat pane's **Download** and the version | none: only the person says yes to a download (ADR-0054) | both |
+| `update_settings` | Reads who says when a CLI version is installed, and when Tonarius looks for a newer one of itself | Settings → Updates → **CLI updates**, **Check for Tonarius updates** | `tonarius_settings_get` | This PC |
+| `set_cli_updates` | Sets the first: ask, or automatic | Settings → Updates → **CLI updates**: **Ask me**, **Automatic** | none: the person's alone, like the yes itself (ADR-0054) | both, from This PC |
+| `set_app_updates` | Sets the second: at start, or never | Settings → Updates → **Check for Tonarius updates**: **At start**, **Never** | none: the person's alone (ADR-0054) | This PC |
+| `cli_update_now` | Looks for a CLI update now; with automatic, installs it | Settings → Updates → **Check** and **Check all**; and a chat pane's **Try again** where nothing is on offer | none: Tonarius looks by itself (ADR-0050) | both |
+| `cli_install` | The person's yes to one CLI version, which installs it | Settings → Updates → **Install** and the version; the same in the panel of the status bar's CLI chip; a chat pane's **Download** and the version; the first start's card → **Download** | none: only the person says yes to a download (ADR-0054) | both |
 | `cli_roll_back` | Goes back to the earlier CLI version | Settings → Updates → **Back to** the version before | none: it changes what every session runs and may bring back a fixed flaw (ADR-0050) | both |
 | `create_account` | Makes an account folder | Accounts → **Add account…** | none: of no use before a sign-in, which only the person can do (ADR-0050) | both |
 | `account_identity` | Reads which folder an account is, so that it is the one changed | none: automatic with **Rename…** and **Delete…** (window crate `accounts/place.rs`) | none: a check of the window's own action (window crate `accounts/place.rs`) | both |
@@ -220,7 +214,7 @@ The commands the window's host answers itself (`native.rs` and `native/`).
 | `pane_repository` | Reads the repository a pane's folder is in | none: automatic in the pane header (window crate `board/`) | none: it labels the window's own pane (window crate `board/`) | This PC |
 | `open_pane_folder` | Opens a pane's folder | a pane's menu → **Open folder** | none: desktop launchers are not endpoint commands (threat model B2) | This PC |
 | `open_question_page` | Opens a question page in a browser window of its own, where it is answered and sent | gap | none: a page opens on the person's click alone (ADR-0057) | This PC |
-| `update_check` | Looks for a Tonarius update | Settings → Updates → **Check all** | none: the window looks and keeps the answer, and the core is not told (ADR-0050) | This PC |
+| `update_check` | Looks for a Tonarius update | Settings → Updates → **Check now** and **Check all** | none: the window looks and keeps the answer, and the core is not told (ADR-0050) | This PC |
 | `update_download` | Downloads it | **Update…** → **Download and install** | none: the window's updater, whose next step stops the person's chats (ADR-0050) | This PC |
 | `update_install` | Installs it and restarts | **Download and install**, **Retry**, **Install anyway** | none: it stops the person's chats (threat model §3) | This PC |
 | `gsync_status` | Reads whether G-SYNC is on for Tonarius | Settings → Window → **NVIDIA G-SYNC** (automatic) | none: how the driver shows Tonarius's own window, on which nothing a session does depends (ADR-0050) | This PC |
@@ -232,7 +226,7 @@ The commands the window's host answers itself (`native.rs` and `native/`).
 | `set_library_draft` | Keeps or drops that text | automatic while typing; **Throw away** | none: private window drafts are not endpoint commands (threat model B2) | This PC |
 | `library_open` | Opens a library file or folder | Library → **Library folder** → **Open it**; **More** → **Open its folder** | none: desktop launchers are not endpoint commands (threat model B2) | This PC |
 | `window_prefs` | Reads the window's own preferences | **Settings** (automatic) | none: the window's own, kept in its process (ADR-0050) | both |
-| `set_window_prefs` | Saves them | Settings → Window → **Editor**, **Sound with notifications**; New chats → **Start in a git worktree**, **Give Tonarius tools**, **Heading above the questions** → **Save** | none: the window's own, kept in its process (ADR-0050) | both |
+| `set_window_prefs` | Saves them | Settings → Window → **Editor**, **Sound with notifications**; New chats → **Start in a git worktree**, **Give Tonarius tools**, **Heading above the questions** → **Save**; the first start's card → **Download**, **Not now** | none: the window's own, kept in its process (ADR-0050) | both |
 | `question_answers` | Reads the answers written under a chat's questions and not yet sent, or those on their way into any chat | **Answer questions…** (automatic); the window's start | none: private window drafts are not endpoint commands (threat model B2) | both |
 | `keep_question_answers` | Keeps or drops them | none: automatic while typing (window crate `dialogs/questions.rs`) | none: private window drafts are not endpoint commands (threat model B2) | both |
 | `app_version` | Reads Tonarius's version | Settings → **Updates** | `tonarius_settings_get` | This PC |
@@ -293,8 +287,8 @@ whatever it held (`environments/seed.rs` `Shared`).
 | `copyOnSelect` | Whether a selection is copied as it is made | Settings → New chats → **Copy text as you select it** | `tonarius_settings_get`, `tonarius_setting_set` (ADR-0050) | both, from This PC |
 | `waitingTexts.on` | Whether a report's last line can show its chat waiting | Settings → New chats → **Show chats that ask you something** | `tonarius_settings_get` (reads it; changing it is the person's, ADR-0050) | both, from This PC |
 | `waitingTexts.texts` | The texts that line is held against | Settings → New chats → **Texts to look for** → **Save** | `tonarius_settings_get` (reads it; changing it is the person's, ADR-0050) | both, from This PC |
-| `cliUpdates` | Whether a new CLI version waits for the person's yes | gap | `tonarius_settings_get` (reads it; changing it is the person's, ADR-0054) | both, from This PC |
-| `appUpdates` | Whether the window looks for a newer Tonarius, and a newer environment image, by itself | gap | `tonarius_settings_get` (reads it; changing it is the person's, ADR-0054) | This PC |
+| `cliUpdates` | Whether a new CLI version waits for the person's yes | Settings → Updates → **CLI updates** | `tonarius_settings_get` (reads it; changing it is the person's, ADR-0054) | both, from This PC |
+| `appUpdates` | Whether the window looks for a newer Tonarius, and a newer environment image, by itself | Settings → Updates → **Check for Tonarius updates** | `tonarius_settings_get` (reads it; changing it is the person's, ADR-0054) | This PC |
 | `library.source` | The library's folder on This PC; environments are sent its items, not the path | Library → **Library folder** → **Choose another…** or **Use Tonarius's default**; Settings → This PC → **Library** → **Change…**, **Use Tonarius's own** | `tonarius_settings_get` (reads it; changing it is the person's, ADR-0050) | This PC |
 | `library.instructions` | Which accounts each instructions file goes into | Library → an instructions file's page → **Accounts** | `tonarius_settings_get` (reads it; changing it is the person's, ADR-0050) | both, from This PC |
 | `library.noInstructions` | Accounts that get no instructions | Library → an instructions file's page → **Accounts**, a box cleared | `tonarius_settings_get` (reads it; changing it is the person's, ADR-0050) | both, from This PC |

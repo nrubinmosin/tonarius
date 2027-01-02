@@ -951,20 +951,446 @@ fn a_check_that_was_asked_for_reports_its_failure_on_the_chip(cx: &mut TestAppCo
 
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn a_cli_chip_shows_a_download_and_nothing_else(cx: &mut TestAppContext) {
+fn the_cli_chip_shows_what_is_offered_or_comes_and_nothing_else(cx: &mut TestAppContext) {
     let mut s = open(cx);
-    assert!(!s.drawn("status-cli-claude") && !s.drawn("status-cli-codex"));
+    assert!(!s.drawn("status-clis"));
     let status = |provider: &str, phase: &str, version: Value| json!({ "provider": provider, "phase": phase, "version": version, "got": 5, "total": 10, "error": null });
     s.tell(event::CLI_STATUS, status("claude", "downloading", Value::Null));
-    assert!(s.drawn("status-cli-claude") && !s.drawn("status-cli-codex"));
-    s.tell(event::CLI_STATUS, status("codex", "checking", json!("0.1.0")));
-    assert!(!s.drawn("status-cli-codex"), "a check is no news");
+    assert!(s.drawn("status-clis"));
+    assert_eq!(s.cli_chip(), "Installing CLI…");
     s.tell(event::CLI_STATUS, status("claude", "idle", json!("2.1.0")));
-    assert!(!s.drawn("status-cli-claude"));
+    assert!(!s.drawn("status-clis"));
+    s.tell(event::CLI_STATUS, status("codex", "checking", json!("0.1.0")));
+    assert!(!s.drawn("status-clis"), "a check is no news");
     s.tell(event::CLI_STATUS, json!({ "provider": "codex", "phase": "error", "version": "0.1.0", "error": "offline" }));
-    assert!(!s.drawn("status-cli-codex"), "it is among what waits");
+    assert!(!s.drawn("status-clis"), "it is among what waits");
     // The first look at start asked both.
     assert_eq!(s.host.calls_of(cmd::CLI_STATUS).len(), 2);
+
+    s.tell(event::CLI_STATUS, offered("claude", Some("2.1.358"), "2.1.361", "newer"));
+    assert_eq!(s.cli_chip(), "CLI update");
+    s.tell(event::CLI_STATUS, offered("codex", None, "0.181.0", "missing"));
+    assert_eq!(s.cli_chip(), "2 CLI updates");
+    s.tell(event::CLI_STATUS, status("claude", "idle", json!("2.1.361")));
+    assert_eq!(s.cli_chip(), "CLI to download");
+    // With automatic updates, a look installs what it finds without a word.
+    let mut by_itself = offered("codex", Some("0.180.0"), "0.181.0", "newer");
+    (by_itself["phase"], by_itself["updates"]) = (json!("checking"), json!("automatic"));
+    s.tell(event::CLI_STATUS, by_itself);
+    assert!(!s.drawn("status-clis"));
+    // What an environment could say is no version to put on a button.
+    s.tell(event::CLI_STATUS, offered("codex", None, "0.181.0 now", "missing"));
+    assert!(!s.drawn("status-clis"));
+}
+
+/// A CLI with `version` on offer over the one there, as the core says it.
+fn offered(provider: &str, has: Option<&str>, version: &str, why: &str) -> Value {
+    json!({ "provider": provider, "phase": "idle", "version": has, "belowFloor": why == "required", "updates": "ask",
+            "offer": { "version": version, "why": why } })
+}
+
+/// With its core gone a place has nothing to install.
+#[gpui::test]
+fn the_cli_chip_goes_with_the_core(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    s.tell(event::CLI_STATUS, offered("claude", Some("2.1.358"), "2.1.361", "newer"));
+    assert_eq!(s.cli_chip(), "CLI update");
+    let down = CoreState { state: LinkState::Down, revision: 2, ..Default::default() };
+    s.tell(host_event::CORE_STATE, serde_json::to_value(down).unwrap());
+    assert_eq!(s.cli_chip(), "");
+}
+
+impl S<'_> {
+    fn cli_chip(&mut self) -> String {
+        self.cx.update(|_, cx| super::clis::chip(&super::clis::rows(cx)).map(|(_, text)| text).unwrap_or_default())
+    }
+}
+
+/// The chip opens the panel in place, and nothing else does; its button is the
+/// yes to the version it names.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_cli_panel_opens_on_a_click_and_installs_the_version_it_names(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    s.tell(event::CLI_STATUS, offered("claude", Some("2.1.358"), "2.1.361", "newer"));
+    assert!(!s.drawn("cli-panel"));
+    s.click("status-clis");
+    assert!(s.drawn("cli-panel") && s.drawn("cli-install-claude-this-pc") && !s.drawn("cli-install-codex-this-pc"));
+    s.click("cli-install-claude-this-pc");
+    assert_eq!(s.host.calls_of(cmd::CLI_INSTALL), [json!({ "provider": "claude", "version": "2.1.361" })]);
+    assert!(!s.drawn("cli-install-claude-this-pc"), "given: nothing more to click");
+    assert_eq!(s.cli_chip(), "Installing CLI…");
+    let coming =
+        json!({ "provider": "claude", "phase": "downloading", "version": "2.1.358", "target": "2.1.361", "got": 64, "total": 100 });
+    s.tell(event::CLI_STATUS, coming);
+    assert!(s.drawn("cli-panel") && s.v(|v| v.yes(super::vitals::PROVIDERS[0]).is_none()));
+    s.tell(event::CLI_STATUS, json!({ "provider": "claude", "phase": "idle", "version": "2.1.361" }));
+    assert!(s.drawn("cli-panel") && !s.drawn("status-clis"));
+    s.click("cli-panel-close");
+    assert!(!s.drawn("cli-panel"));
+    // One panel at a time.
+    s.tell(event::CLI_STATUS, offered("codex", None, "0.181.0", "missing"));
+    s.click("status-clis");
+    s.click("status-power");
+    assert!(s.drawn("power-panel") && !s.drawn("cli-panel"));
+    s.click("status-clis");
+    assert!(s.drawn("cli-panel") && !s.drawn("power-panel"));
+    s.cx.simulate_keystrokes("escape");
+    assert!(!s.drawn("cli-panel") && s.host.calls_of(cmd::CLI_INSTALL).len() == 1);
+}
+
+/// Two clicks are one yes, and it is over once the core has begun, or has had
+/// the time to.
+#[gpui::test]
+fn a_double_click_is_one_yes_to_a_cli(cx: &mut TestAppContext) {
+    let claude = super::vitals::PROVIDERS[0];
+    let yes = |s: &mut S<'_>| {
+        s.do_v(|v, cx| v.install_cli(claude, "2.1.361".into(), cx));
+        s.host.calls_of(cmd::CLI_INSTALL).len()
+    };
+    let mut s = open(cx);
+    s.host.answer(cmd::CLI_INSTALL, Value::Null);
+    s.tell(event::CLI_STATUS, offered("claude", Some("2.1.358"), "2.1.361", "newer"));
+    assert_eq!((yes(&mut s), yes(&mut s)), (1, 1));
+    s.tell(event::CLI_STATUS, json!({ "provider": "claude", "phase": "checking", "version": "2.1.358", "target": "2.1.361" }));
+    assert_eq!(yes(&mut s), 1, "it is being installed");
+    // Failed before a word of the beginning came: told as the core is asked.
+    s.tell(event::CLI_STATUS, offered("codex", None, "0.181.0", "missing"));
+    let codex = super::vitals::PROVIDERS[1];
+    let mut at_once = offered("codex", None, "0.181.0", "missing");
+    (at_once["phase"], at_once["error"]) = (json!("error"), json!("offline"));
+    s.host.answer(cmd::CLI_STATUS, at_once);
+    s.do_v(|v, cx| v.install_cli(codex, "0.181.0".into(), cx));
+    assert!(!s.v(|v| v.yes_given(codex)) && s.v(|v| v.cli(codex).unwrap().phase == "error"));
+    // The download failed: the next click is a yes again.
+    let mut failed = offered("claude", Some("2.1.358"), "2.1.361", "newer");
+    (failed["phase"], failed["error"]) = (json!("error"), json!("offline"));
+    s.tell(event::CLI_STATUS, failed);
+    s.host.fail(cmd::CLI_STATUS, Some("busy"));
+    assert_eq!(yes(&mut s), 3, "the other CLI's among them");
+    assert!(s.v(|v| v.yes_given(claude)), "what came of it is not known");
+    s.host.fail(cmd::CLI_STATUS, None);
+    s.host.answer(cmd::CLI_STATUS, offered("claude", Some("2.1.358"), "2.1.361", "newer"));
+    s.wait(Duration::from_secs(11));
+    assert!(!s.v(|v| v.yes_given(claude)), "the core took it, and had nothing to do");
+}
+
+/// A yes behind a look that was under way is the yes until its own install: that
+/// look's words end nothing, and there is no second one to give.
+#[gpui::test]
+fn a_yes_that_waits_behind_a_check_stays_one_yes(cx: &mut TestAppContext) {
+    let claude = super::vitals::PROVIDERS[0];
+    let click = |s: &mut S<'_>| {
+        s.do_v(|v, cx| v.install_cli(claude, "2.1.361".into(), cx));
+        (s.host.calls_of(cmd::CLI_INSTALL).len(), s.cli_chip())
+    };
+    let once = || (1, "Installing CLI…".to_owned());
+    let with = |phase: &str, more: Value| {
+        let mut status = offered("claude", Some("2.1.358"), "2.1.361", "newer");
+        status["phase"] = json!(phase);
+        status.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        status
+    };
+    let mut s = open(cx);
+    s.tell(event::CLI_STATUS, with("checking", json!({})));
+    s.host.defer(cmd::CLI_INSTALL);
+    assert_eq!(click(&mut s), once());
+    // The look goes on, on its way to the core and after.
+    s.tell(event::CLI_STATUS, with("checking", json!({ "latest": "2.1.361" })));
+    assert_eq!(click(&mut s), once());
+    s.host.defer(cmd::CLI_STATUS);
+    s.host.resolve(cmd::CLI_INSTALL, Ok(Value::Null));
+    s.cx.run_until_parked();
+    s.tell(event::CLI_STATUS, with("error", json!({ "error": "offline" })));
+    assert_eq!(click(&mut s), once(), "that look failed, and not the yes");
+    // The answer may be from before that: asked again.
+    s.host.resolve(cmd::CLI_STATUS, Ok(with("checking", json!({}))));
+    s.cx.run_until_parked();
+    assert_eq!(click(&mut s), once());
+    assert!(s.host.resolve(cmd::CLI_STATUS, Ok(with("checking", json!({ "agreed": "2.1.361" })))));
+    s.cx.run_until_parked();
+    assert!(s.v(|v| v.yes(claude).is_none()), "the status tells of it from here on");
+    assert_eq!(click(&mut s), once());
+    // However long that takes.
+    s.wait(Duration::from_secs(60));
+    assert_eq!(click(&mut s), once());
+    s.tell(event::CLI_STATUS, with("checking", json!({ "target": "2.1.361" })));
+    assert_eq!(click(&mut s), once());
+    s.tell(event::CLI_STATUS, json!({ "provider": "claude", "phase": "idle", "version": "2.1.361" }));
+    assert_eq!(s.cli_chip(), "");
+}
+
+/// An install that failed and took its offer along stays told in the panel it
+/// was clicked in, and is no news for the chip.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_failed_install_stays_in_the_open_panel(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let failed = || json!({ "provider": "claude", "phase": "error", "version": "2.1.358", "updates": "ask", "error": "gone" });
+    s.tell(event::CLI_STATUS, offered("claude", Some("2.1.358"), "2.1.361", "newer"));
+    s.click("status-clis");
+    s.click("cli-install-claude-this-pc");
+    s.tell(event::CLI_STATUS, json!({ "provider": "claude", "phase": "checking", "version": "2.1.358", "target": "2.1.361" }));
+    s.tell(event::CLI_STATUS, failed());
+    assert!(s.drawn("cli-panel") && s.drawn("cli-row-claude-this-pc") && !s.drawn("cli-install-claude-this-pc"));
+    assert_eq!(s.cli_chip(), "", "nothing to install: what waits for you tells of the failure");
+    s.click("cli-panel-close");
+    s.tell(event::CLI_STATUS, offered("codex", None, "0.181.0", "missing"));
+    s.click("status-clis");
+    assert!(s.drawn("cli-row-codex-this-pc") && !s.drawn("cli-row-claude-this-pc"), "one from before this panel");
+}
+
+/// A version gone from the offer is refused by the core: that is said, and the
+/// newer one takes a click of its own.
+#[gpui::test]
+fn a_yes_that_came_too_late_is_said_and_is_none_to_the_newer_version(cx: &mut TestAppContext) {
+    use super::vitals::Yes;
+    let claude = super::vitals::PROVIDERS[0];
+    let mut s = open(cx);
+    s.tell(event::CLI_STATUS, offered("claude", Some("2.1.358"), "2.1.360", "newer"));
+    s.host.fail(cmd::CLI_INSTALL, Some("2.1.360 is not on offer now; look at Settings → Updates again"));
+    s.host.answer(cmd::CLI_STATUS, offered("claude", Some("2.1.358"), "2.1.361", "newer"));
+    s.do_v(|v, cx| v.install_cli(claude, "2.1.360".into(), cx));
+    assert_eq!(s.host.calls_of(cmd::CLI_INSTALL), [json!({ "provider": "claude", "version": "2.1.360" })]);
+    let said = s.v(|v| v.yes(claude).cloned());
+    let Some(Yes::Refused { version, why }) = said else { panic!("{said:?}") };
+    assert_eq!(super::clis::refused("Claude Code", &version, &why), "Claude Code 2.1.360 was not installed: 2.1.360 is not on offer now.");
+    assert_eq!(s.v(|v| v.cli(claude).unwrap().on_offer().unwrap().version.clone()), "2.1.361", "what is on offer now was asked for");
+    assert_eq!(s.cli_chip(), "CLI update");
+    s.host.answer(cmd::CLI_INSTALL, Value::Null);
+    s.host.fail(cmd::CLI_INSTALL, None);
+    s.do_v(|v, cx| v.install_cli(claude, "2.1.361".into(), cx));
+    assert_eq!(s.host.calls_of(cmd::CLI_INSTALL).len(), 2);
+}
+
+/// A new core has shown nobody anything: it is asked, which puts its versions
+/// on offer, and a yes the old one had is gone with it.
+#[gpui::test]
+fn a_new_core_is_asked_for_the_clis_and_has_no_yes(cx: &mut TestAppContext) {
+    let claude = super::vitals::PROVIDERS[0];
+    let mut s = open(cx);
+    s.host.answer(cmd::CLI_INSTALL, Value::Null);
+    s.tell(event::CLI_STATUS, offered("claude", None, "2.1.361", "missing"));
+    s.do_v(|v, cx| v.install_cli(claude, "2.1.361".into(), cx));
+    assert!(s.v(|v| v.yes_given(claude)));
+    let asked = s.host.calls_of(cmd::CLI_STATUS).len();
+    s.host.reconnect(3);
+    s.tell(host_event::CORE_STATE, up_again(3, "another"));
+    assert!(!s.v(|v| v.yes_given(claude)));
+    assert!(s.host.calls_of(cmd::CLI_STATUS).len() >= asked + 2);
+}
+
+// -------------------------------------------------------- the first start
+
+/// A Tonarius with no chat and no CLI, both on offer.
+fn first_start<'a>(cx: &'a mut TestAppContext, updates: &'static str, kept: crate::state::WindowState, prefs: Value) -> S<'a> {
+    open_with(cx, |host| {
+        host.answer(host_cmd::WINDOW_STATE, demo::kept(&kept));
+        host.answer(crate::panels::cmd::WINDOW_PREFS, prefs);
+        // What was said yes to waits for a pass, as far as it tells.
+        let agreed = Arc::new(std::sync::Mutex::new(json!({})));
+        let given = agreed.clone();
+        host.respond(cmd::CLI_INSTALL, move |args| {
+            given.lock().unwrap()[args["provider"].as_str().unwrap()] = args["version"].clone();
+            Value::Null
+        });
+        host.respond(cmd::CLI_STATUS, move |args| {
+            let (provider, mut status) = both_missing(args);
+            status["updates"] = json!(updates);
+            status["agreed"] = agreed.lock().unwrap()[&provider].clone();
+            status
+        });
+    })
+}
+
+/// Neither CLI is there, and each is on offer.
+fn both_missing(args: &Value) -> (String, Value) {
+    let provider = args["provider"].as_str().unwrap().to_owned();
+    let version = if provider == "claude" { "2.1.361" } else { "0.181.0" };
+    let status = offered(&provider, None, version, "missing");
+    (provider, status)
+}
+
+fn prefs_sent(s: &S<'_>) -> Vec<Value> {
+    s.host.sends_of(crate::panels::cmd::SET_WINDOW_PREFS).into_iter().map(|args| args["prefs"]["cliAsk"].clone()).collect()
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_first_start_downloads_what_is_ticked_and_nothing_before(cx: &mut TestAppContext) {
+    let mut s = first_start(cx, "ask", Default::default(), json!({}));
+    assert!(s.drawn("first-start") && s.host.calls_of(cmd::CLI_INSTALL).is_empty());
+    let before = s.cx.update(|window, cx| window.focused(cx));
+    assert_eq!(before, Some(s.models.home.clone()), "the keyboard stays where it was");
+    s.click("first-start-codex");
+    s.click("first-start-download");
+    assert_eq!(s.host.calls_of(cmd::CLI_INSTALL), [json!({ "provider": "claude", "version": "2.1.361" })]);
+    assert_eq!(prefs_sent(&s), [json!(false)]);
+    assert!(s.drawn("first-start-close"), "how far it is");
+    // The second click of a double one.
+    s.click("first-start-close");
+    assert!(s.drawn("first-start"));
+    s.tell(event::CLI_STATUS, json!({ "provider": "claude", "phase": "idle", "version": "2.1.361", "updates": "ask" }));
+    assert!(s.drawn("first-start"), "it says that it is ready");
+    s.wait(Duration::from_secs(1));
+    s.click("first-start-close");
+    assert!(!s.drawn("first-start"));
+    assert_eq!(s.cli_chip(), "CLI to download", "the one not ticked");
+}
+
+/// A profile nobody has changed has the defaults, and they may come last.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_first_start_asks_once_the_preferences_are_known_to_be_the_defaults(cx: &mut TestAppContext) {
+    use crate::panels::cmd::WINDOW_PREFS;
+    let mut s = open_with(cx, |host| {
+        host.answer(host_cmd::WINDOW_STATE, demo::kept(&Default::default()));
+        host.defer(WINDOW_PREFS);
+        host.respond(cmd::CLI_STATUS, |args| both_missing(args).1);
+    });
+    assert!(!s.drawn("first-start"), "it may have been answered");
+    assert!(s.host.resolve(WINDOW_PREFS, Ok(json!({}))));
+    s.cx.run_until_parked();
+    assert!(s.drawn("first-start"));
+}
+
+/// Without a core there is nothing to download, and nothing is answered by
+/// trying; the next core's versions are the ones the card then asks about.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_first_starts_card_waits_for_a_core_and_keeps_its_ticks(cx: &mut TestAppContext) {
+    let mut s = first_start(cx, "ask", Default::default(), json!({}));
+    let nothing = |s: &mut S<'_>, why: &str| {
+        s.click("first-start-download");
+        assert!(s.host.calls_of(cmd::CLI_INSTALL).is_empty() && prefs_sent(s).is_empty() && s.drawn("first-start"), "{why}");
+    };
+    // The link is gone, and the window has not heard of it.
+    s.host.reconnect(3);
+    nothing(&mut s, "not sent");
+    s.tell(host_event::CORE_STATE, down(2));
+    assert!(s.drawn("first-start-wait"));
+    nothing(&mut s, "no core");
+    s.click("first-start-codex");
+    // Another core, which has said nothing yet.
+    s.host.defer(cmd::CLI_STATUS);
+    s.tell(host_event::CORE_STATE, up_again(3, "another"));
+    assert!(s.drawn("first-start-wait"));
+    nothing(&mut s, "nothing is on offer");
+    for (provider, version) in [("claude", "2.1.362"), ("codex", "0.181.0")] {
+        assert!(s.host.resolve(cmd::CLI_STATUS, Ok(offered(provider, None, version, "missing"))));
+    }
+    s.cx.run_until_parked();
+    assert!(!s.drawn("first-start-wait"));
+    s.click("first-start-download");
+    assert_eq!(s.host.calls_of(cmd::CLI_INSTALL), [json!({ "provider": "claude", "version": "2.1.362" })]);
+    assert_eq!(prefs_sent(&s), [json!(false)]);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn not_now_works_without_a_core(cx: &mut TestAppContext) {
+    let mut s = first_start(cx, "ask", Default::default(), json!({}));
+    s.tell(host_event::CORE_STATE, down(2));
+    s.click("first-start-not-now");
+    assert!(!s.drawn("first-start"));
+    assert_eq!(prefs_sent(&s), [json!(false)]);
+}
+
+/// The core that had the yes is gone with it: the card offers the download again.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_first_starts_card_offers_again_what_a_core_took_along(cx: &mut TestAppContext) {
+    let mut s = first_start(cx, "ask", Default::default(), json!({}));
+    s.click("first-start-download");
+    assert!(!s.drawn("first-start-again-claude"));
+    s.host.respond(cmd::CLI_STATUS, |args| both_missing(args).1);
+    s.host.reconnect(3);
+    s.tell(host_event::CORE_STATE, up_again(3, "another"));
+    s.click("first-start-again-claude");
+    let asked = s.host.calls_of(cmd::CLI_INSTALL);
+    assert_eq!((asked.len(), asked.last()), (3, Some(&json!({ "provider": "claude", "version": "2.1.361" }))));
+}
+
+/// Tab comes to it from the board, goes through its controls, and Space and
+/// Enter work them.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_first_starts_card_works_by_the_keyboard(cx: &mut TestAppContext) {
+    let mut s = first_start(cx, "ask", Default::default(), json!({}));
+    let mut reached = Vec::new();
+    for _ in 0..30 {
+        s.cx.simulate_keystrokes("tab");
+        reached.extend(s.cx.update(|window, cx| window.focused(cx)));
+    }
+    s.click("first-start-codex");
+    let codex = s.cx.update(|window, cx| window.focused(cx)).unwrap();
+    assert!(reached.contains(&codex), "by Tab alone");
+    // Ticked again, and Claude Code not.
+    for key in ["space", "shift-tab", "space", "tab", "tab", "tab", "enter"] {
+        s.cx.simulate_keystrokes(key);
+        // A control is clicked as the key comes up.
+        s.cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse(key).unwrap() });
+        s.cx.run_until_parked();
+    }
+    assert_eq!(s.host.calls_of(cmd::CLI_INSTALL), [json!({ "provider": "codex", "version": "0.181.0" })]);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn not_now_is_the_last_of_the_first_start(cx: &mut TestAppContext) {
+    let mut s = first_start(cx, "ask", Default::default(), json!({}));
+    s.click("first-start-not-now");
+    assert!(!s.drawn("first-start") && s.host.calls_of(cmd::CLI_INSTALL).is_empty());
+    assert_eq!(prefs_sent(&s), [json!(false)]);
+    s.tell(event::CLI_STATUS, offered("claude", None, "2.1.362", "missing"));
+    assert!(!s.drawn("first-start"), "no second card");
+    assert_eq!(s.cli_chip(), "2 CLIs to download");
+}
+
+/// One looked up late is offered with no tick: nobody meant it by what the card
+/// showed until then.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_cli_found_after_the_card_came_up_is_not_ticked(cx: &mut TestAppContext) {
+    let mut s = open_with(cx, |host| {
+        host.answer(host_cmd::WINDOW_STATE, demo::kept(&Default::default()));
+        host.answer(crate::panels::cmd::WINDOW_PREFS, json!({}));
+        host.answer(cmd::CLI_INSTALL, Value::Null);
+        host.respond(cmd::CLI_STATUS, |args| match args["provider"].as_str() {
+            Some("claude") => offered("claude", None, "2.1.361", "missing"),
+            _ => json!({ "provider": "codex", "phase": "error", "error": "offline", "updates": "ask" }),
+        });
+    });
+    assert!(s.drawn("first-start-claude") && !s.drawn("first-start-codex"));
+    s.tell(event::CLI_STATUS, offered("codex", None, "0.181.0", "missing"));
+    assert!(s.drawn("first-start-codex"));
+    s.click("first-start-download");
+    assert_eq!(s.host.calls_of(cmd::CLI_INSTALL), [json!({ "provider": "claude", "version": "2.1.361" })]);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_first_starts_card_stays_away_where_there_is_nothing_to_ask(cx: &mut TestAppContext) {
+    let chats = || demo::chats_state(2, true);
+    let bare = crate::state::WindowState::default;
+    for (why, updates, kept, prefs) in [
+        ("answered in an earlier run", "ask", bare(), json!({ "cliAsk": false })),
+        ("they install by themselves", "automatic", bare(), json!({})),
+        ("there are chats", "ask", chats(), json!({})),
+    ] {
+        let mut s = first_start(cx, updates, kept, prefs);
+        assert!(!s.drawn("first-start") && prefs_sent(&s).is_empty(), "{why}");
+    }
+    // One that runs: the other is offered by the chip.
+    let mut s = open_with(cx, |host| {
+        host.answer(host_cmd::WINDOW_STATE, demo::kept(&bare()));
+        host.answer(crate::panels::cmd::WINDOW_PREFS, json!({}));
+        host.respond(cmd::CLI_STATUS, |args| match args["provider"].as_str() {
+            Some("claude") => json!({ "provider": "claude", "phase": "idle", "version": "2.1.361", "updates": "ask" }),
+            _ => offered("codex", None, "0.181.0", "missing"),
+        });
+    });
+    assert!(!s.drawn("first-start") && s.drawn("status-clis"));
 }
 
 // ------------------------------------------------------------------ power

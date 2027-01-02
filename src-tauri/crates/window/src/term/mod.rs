@@ -20,7 +20,7 @@
 //!   pane.
 //! - A start refused while Tonarius has no copy of the CLI yet (a fresh install,
 //!   its first download under way or failed) waits for one (`Phase::ForCli`),
-//!   saying how far the download has got, or why it failed with a Retry, from
+//!   saying how far the download has got, or why it failed with a Try again, from
 //!   the CLI's status the status bar keeps (status/ `Vitals`), and starts once
 //!   the copy is in.
 //! - Keys (keys.rs), the mouse (mouse.rs), the IME, paste and drop
@@ -36,6 +36,7 @@
 mod boxdraw;
 pub mod colors;
 mod element;
+mod for_cli;
 mod io;
 #[cfg(test)]
 pub(crate) use io::HELD_GAP;
@@ -1147,56 +1148,6 @@ impl TermPane {
     /// goes at most every `io::HELD_GAP` meanwhile, and as it settles.
     pub(crate) fn hold_size(&self, on: bool) {
         self.io.hold(on);
-    }
-
-    /// The button of the strip (`cli_wait`): the person's yes to `install`, the
-    /// version it named, or with none on offer another look.
-    fn retry_cli(&mut self, install: Option<String>, cx: &mut Context<Self>) {
-        let provider = self.spec.provider;
-        self.models.status.update(cx, |v, cx| match install {
-            Some(version) => v.install_cli(provider, version, cx),
-            None => v.retry_cli(provider, cx),
-        });
-    }
-
-    /// The version the strip's button would install.
-    fn cli_offer(&self, cx: &App) -> Option<String> {
-        Some(self.cli(cx)?.offer.as_ref()?.version.clone())
-    }
-
-    /// What the pane says while it waits for its CLI, and whether it waits for
-    /// the person: nothing comes before they click its button.
-    pub(crate) fn cli_wait(&self, cx: &App) -> Option<(String, bool)> {
-        if self.phase != Phase::ForCli {
-            return None;
-        }
-        let name = crate::workspace::provider_label(self.spec.provider);
-        let status = self.cli(cx);
-        let failed = status.and_then(|s| match (s.phase.as_str(), &s.error, &s.note) {
-            ("error", Some(e), _) => Some(format!("Tonarius could not download {name}, which this chat runs: {e}")),
-            ("error", None, _) => Some(format!("Tonarius could not download {name}, which this chat runs.")),
-            ("idle", _, _) if s.offer.is_some() => Some(match s.version.as_deref() {
-                Some(old) => {
-                    format!("{name} {old} is too old for this Tonarius, so this chat does not start until you download a newer one.")
-                }
-                None => format!("{name}, which this chat runs, is not installed here. It is downloaded once you say so."),
-            }),
-            ("idle", _, Some(note)) => Some(format!("Tonarius has not installed {name}, which this chat runs: {note}")),
-            _ => None,
-        });
-        if let Some(failed) = failed {
-            return Some((failed, true));
-        }
-        let far = match status.filter(|s| s.phase == "downloading") {
-            Some(s) => match crate::status::percent(s.got, s.total) {
-                Some(pct) => format!("{pct}% of {} MB", s.total.unwrap_or(0).div_ceil(1 << 20)),
-                None if s.got > 0 => format!("{} MB so far", s.got >> 20),
-                None => "starting".to_owned(),
-            },
-            None if status.is_some_and(|s| s.target.is_some()) => "starting".to_owned(),
-            None => return Some((format!("Looking up the newest version of {name}, which this chat runs."), false)),
-        };
-        Some((format!("Waiting for Tonarius to download {name} ({far}): the chat starts once it is in."), false))
     }
 
     /// Reattached to a running session: the backlog rebuilds scrollback,
@@ -2735,37 +2686,7 @@ impl Render for TermPane {
                 .flex_col()
                 .children(said.lines().map(|line| div().child(SharedString::from(line.to_owned()))))
         });
-        // Waiting for a CLI that can start, or for the click that gets it one.
-        let for_cli = self.cli_wait(cx).map(|(said, failed)| {
-            let retry = failed.then(|| {
-                let install = self.cli_offer(cx);
-                let label = install.as_ref().map_or_else(|| "Retry".to_owned(), |version| format!("Download {version}"));
-                div()
-                    .id("term-cli-retry")
-                    .selector(|| "term-cli-retry".into())
-                    .flex_none()
-                    .on_click(cx.listener(move |this, _, _, cx| this.retry_cli(install.clone(), cx)))
-                    .child(crate::kit::face(&shell, label))
-            });
-            div()
-                .id("term-cli-wait")
-                .selector(|| "term-cli-wait".into())
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .flex()
-                .items_center()
-                .gap(u(8.))
-                .px(u(8.))
-                .py(u(2.))
-                .bg(if failed { shell.error } else { shell.info })
-                .text_color(shell.on_status)
-                .border_b_1()
-                .border_color(shell.frame)
-                .child(div().flex_1().min_w_0().child(SharedString::from(said)))
-                .children(retry)
-        });
+        let for_cli = self.cli_card(&shell, cx);
         let frame = if self.dragging.is_some() { shell.attention } else { colors::hsla(palette.bg) };
         let terminal = div()
             .id("terminal")

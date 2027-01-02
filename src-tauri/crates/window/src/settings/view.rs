@@ -2,7 +2,7 @@
 //! frame. The pages are parts.rs and updates.rs.
 
 use super::parts::Draw;
-use super::{CliState, CliStatus, CliVersions, HelperSettings, Page, RolledBack};
+use super::{CliState, CliStatus, CliVersions, HelperSettings, Page, RolledBack, UpdateSettings};
 use crate::accounts::{AccountsRoot, root_question};
 use crate::banner;
 use crate::desktop::{GsyncStatus, Pick, PickKind, cmd as desktop_cmd};
@@ -16,7 +16,7 @@ use crate::models::{Models, NewEpoch};
 use crate::panels::{self, PanelLayer, Prefs, Provider, ask, cmd};
 use crate::scale::{self, u};
 use crate::selector::Selector;
-use crate::status::power::awake_failed;
+use crate::status::{Vitals, power::awake_failed};
 use crate::theme::Palette;
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -78,6 +78,8 @@ pub(super) type Place = Option<String>;
 pub(crate) struct GuestClis {
     scope: Attachment,
     pub clis: [CliState; 2],
+    /// A yes is known there first, whichever part of the window it came from.
+    _yes: Subscription,
 }
 
 pub(super) struct GuestTrust {
@@ -127,6 +129,9 @@ pub struct SettingsPanel {
     pub(super) library: Option<Overview>,
     /// Another folder for either is with the core.
     pub(super) moving: bool,
+    /// Who says when a CLI version is installed, and when Tonarius looks for a
+    /// newer one of itself: This PC's, its environments follow.
+    pub update_settings: Option<UpdateSettings>,
     pub clis: [CliState; 2],
     pub(crate) guest_clis: HashMap<String, GuestClis>,
     /// Why the last change of a setting failed, by the page it is on.
@@ -224,6 +229,7 @@ impl SettingsPanel {
             accounts_root: None,
             library: None,
             moving: false,
+            update_settings: None,
             clis: Default::default(),
             guest_clis: HashMap::new(),
             error: None,
@@ -387,6 +393,7 @@ impl SettingsPanel {
         self.accounts_root = None;
         self.library = None;
         self.moving = false;
+        self.update_settings = None;
         self.read_on(&scope, &[Page::Trust], cmd::CODEX_TRUSTED_ROOTS, json!({}), cx, |v, r: Vec<String>, _| v.trusted = Some(r));
         self.read_on(&scope, &[Page::Trust], cmd::TRUST_CODEX_HOOKS, json!({}), cx, |v, on: bool, _| v.trust_codex_hooks = Some(on));
         self.read_changeable(&scope, cx);
@@ -398,12 +405,18 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    /// What a chat can change too (core mcp/settings/set.rs), beside keep-awake,
-    /// which the status bar's events bring.
+    /// What can change without this page: a chat's settings too (core
+    /// mcp/settings/set.rs), beside keep-awake, which the status bar's events
+    /// bring, and the choices on updates, which are as settings.json has them.
     fn read_changeable(&mut self, scope: &Attachment, cx: &mut Context<Self>) {
+        self.read_update_settings(scope, cx);
         self.read_settled(scope, &[Page::Helpers], cmd::HELPER_SETTINGS, cx, |v, h: HelperSettings| v.helpers = Some(h));
         self.read_settled(scope, &[Page::Helpers], cmd::AGENT_BLOCKED_ACCOUNTS, cx, |v, c: Vec<String>| v.closed = Some(c));
         self.read_settled(scope, &[Page::Chats], cmd::COPY_ON_SELECT, cx, |v, c: String| v.copy_on_select = Some(c));
+    }
+
+    fn read_update_settings(&self, scope: &Attachment, cx: &mut Context<Self>) {
+        self.read_settled(scope, &[Page::Updates], cmd::UPDATE_SETTINGS, cx, |v, s: UpdateSettings| v.update_settings = Some(s));
     }
 
     /// Read again where a change was sent or answered meanwhile: the core does
@@ -556,14 +569,18 @@ impl SettingsPanel {
     fn refresh_guests(&mut self, cx: &mut Context<Self>) {
         self.refresh_guest_trust(cx);
         let rows = self.environments.read(cx).rows();
-        let up = rows.iter().filter_map(|row| Some((row.id.clone(), Attachment::capture(&self.guest(row, cx).ok()?.host))));
+        let up = rows.iter().filter_map(|row| {
+            let guest = self.guest(row, cx).ok()?;
+            Some((row.id.clone(), (Attachment::capture(&guest.host), guest.status)))
+        });
         let up: HashMap<_, _> = up.collect();
-        self.guest_clis.retain(|id, guest| up.get(id).is_some_and(|scope| guest.scope.same(scope)));
-        for (id, scope) in up {
+        self.guest_clis.retain(|id, guest| up.get(id).is_some_and(|(scope, _)| guest.scope.same(scope)));
+        for (id, (scope, status)) in up {
             if self.guest_clis.contains_key(&id) {
                 continue;
             }
-            self.guest_clis.insert(id.clone(), GuestClis { scope: scope.clone(), clis: Default::default() });
+            let _yes = cx.observe(&status, |_, _, cx| cx.notify());
+            self.guest_clis.insert(id.clone(), GuestClis { scope: scope.clone(), clis: Default::default(), _yes });
             for p in Provider::ALL {
                 self.refresh_cli_on(&scope, Some(id.clone()), p, cx);
             }
@@ -932,30 +949,82 @@ impl SettingsPanel {
         self.check_cli_of(None, p, cx);
     }
 
+    pub(super) fn set_cli_updates(&mut self, value: &'static str, cx: &mut Context<Self>) {
+        let scope = Attachment::capture(&self.models.host);
+        self.call(Page::Updates, cmd::SET_CLI_UPDATES, json!({ "value": value }), cx, move |v, now: String, cx| {
+            if let Some(settings) = &mut v.update_settings {
+                settings.cli = now;
+            }
+            // The other one may have changed in the file since.
+            v.read_update_settings(&scope, cx);
+        });
+    }
+
+    pub(super) fn set_app_updates(&mut self, value: &'static str, cx: &mut Context<Self>) {
+        let scope = Attachment::capture(&self.models.host);
+        self.call(Page::Updates, cmd::SET_APP_UPDATES, json!({ "value": value }), cx, move |v, now: String, cx| {
+            if let Some(settings) = &mut v.update_settings {
+                settings.app = now;
+            }
+            v.read_update_settings(&scope, cx);
+        });
+    }
+
     pub(super) fn check_cli_of(&mut self, place: Place, p: Provider, cx: &mut Context<Self>) {
-        self.ask_cli_of(place, p, cmd::CLI_UPDATE_NOW, json!({ "provider": p }), cx);
+        self.ask_cli_of(place, p, cmd::CLI_UPDATE_NOW, json!({ "provider": p }), None, cx);
+    }
+
+    /// What the rest of the window knows of a place's CLIs: a yes given there
+    /// or here is one.
+    pub(super) fn vitals_of(&self, place: &Place, cx: &App) -> Option<Entity<Vitals>> {
+        let target = match place {
+            None => return Some(self.models.status.clone()),
+            Some(id) => Target::Docker(EnvironmentId::try_from(id.clone()).ok()?),
+        };
+        crate::target_models(&target, cx).map(|models| models.status)
     }
 
     /// The person's yes to `version` in `place`, as the button named it.
     pub(crate) fn install_cli_of(&mut self, place: Place, p: Provider, version: String, cx: &mut Context<Self>) {
-        self.ask_cli_of(place, p, cmd::CLI_INSTALL, json!({ "provider": p, "version": version }), cx);
+        let Some(vitals) = self.vitals_of(&place, cx) else { return };
+        // A yes that could not be sent would stand as given.
+        if self.cli_scope(&place).is_none_or(|scope| self.clis_of(&place, &scope).is_none()) {
+            return;
+        }
+        let Some(n) = vitals.update(cx, |v, cx| v.give_yes(p.into(), &version, cx)) else { return };
+        self.ask_cli_of(place, p, cmd::CLI_INSTALL, json!({ "provider": p, "version": version }), Some((vitals, n)), cx);
     }
 
-    fn ask_cli_of(&mut self, place: Place, p: Provider, cmd: &'static str, args: Value, cx: &mut Context<Self>) {
+    /// `yes`: the yes this carries, which the answer is told to.
+    fn ask_cli_of(
+        &mut self,
+        place: Place,
+        p: Provider,
+        cmd: &'static str,
+        args: Value,
+        yes: Option<(Entity<Vitals>, u64)>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(scope) = self.cli_scope(&place) else { return };
         let Some(clis) = self.clis_of(&place, &scope) else { return };
         clis[slot(p)].error = None;
         let answer = scope.call(cmd, args);
         cx.spawn(async move |this, cx| {
-            let got = answer.await;
+            let got = answer.await.map(|_| ());
+            let refused = yes.is_some() && got.is_err();
+            if let Some((vitals, n)) = yes {
+                let got = got.clone();
+                cx.update(|cx| vitals.update(cx, |v, cx| v.yes_answered(p.into(), n, got, cx)));
+            }
             let _ = this.update(cx, |v, cx| {
-                match got {
-                    Ok(_) => v.refresh_cli_on(&scope, place, p, cx),
-                    Err(e) => {
-                        if let Some(clis) = v.clis_of(&place, &scope) {
-                            clis[slot(p)].error = Some(e);
-                        }
-                    }
+                let said = got.err();
+                let done = said.is_none();
+                if let Some((clis, e)) = v.clis_of(&place, &scope).zip(said) {
+                    clis[slot(p)].error = Some(e);
+                }
+                // After a yes that was refused, what is on offer now.
+                if done || refused {
+                    v.refresh_cli_on(&scope, place, p, cx);
                 }
                 cx.notify();
             });

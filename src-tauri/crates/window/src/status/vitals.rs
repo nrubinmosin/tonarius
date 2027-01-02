@@ -22,7 +22,7 @@ use super::usage::{self, Cadence, Round, Usage};
 use super::{cmd, power};
 use crate::desktop::{self, CORE_CHANGED, CoreId, UpdateCheck, UpdateProgress};
 use crate::dialogs::rows::HelperCounts;
-use crate::dto::{CliOffer, LinkState};
+use crate::dto::LinkState;
 use crate::host::{Attachment, Host};
 use crate::models::{CoreLink, NewEpoch};
 use crate::state::Status;
@@ -174,14 +174,28 @@ fn shown(rows: &[Orphan]) -> Shown {
     rows.iter().map(|o| (o.id.clone(), o.start.clone())).collect()
 }
 
-/// What a CLI's chip shows of its status (bar.rs): its phase, a download's
-/// percent, and whether a chat can start on what is there; and what a pane that
-/// waits for the CLI says more (term/ `cli_wait`): whether an install is on
-/// its way, and what is on offer.
-fn cli_shown(s: &CliStatus) -> (String, Option<u64>, bool, bool, Option<CliOffer>) {
+/// What the window shows of a CLI's status (the chip, its panel, the first
+/// start's card, a pane that waits for the CLI): all of it, a
+/// download's bytes as the percent they make.
+pub(super) fn cli_shown(s: &CliStatus) -> CliStatus {
     let percent = if s.phase == "downloading" { updates::percent(s.got, s.total) } else { None };
-    (s.phase.clone(), percent, s.runs(), s.target.is_some(), s.offer.clone())
+    CliStatus { got: percent.unwrap_or_default(), total: percent.map(|_| 100), ..s.clone() }
 }
+
+/// The person's last yes to a version of a CLI, from whichever part of the
+/// window it came.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Yes {
+    /// On its way to the core, whose status has not told of it yet: another
+    /// click meanwhile is the same yes.
+    Given(String),
+    /// Not taken, and why: the version is no more on offer, as a rule.
+    Refused { version: String, why: String },
+}
+
+/// How long until a core that took a yes, and could not say how the CLI stands
+/// then, is asked again.
+const YES_AGAIN: Duration = Duration::from_secs(10);
 
 /// The system's clock in epoch milliseconds.
 pub fn system_ms() -> u64 {
@@ -214,6 +228,9 @@ pub struct Vitals {
     /// next one: said beside the switch, here and in Settings.
     awake_failed: Option<String>,
     clis: Vec<CliStatus>,
+    /// By CLI, with the number of the click it came from.
+    yeses: [Option<(u64, Yes)>; PROVIDERS.len()],
+    yes_count: u64,
     accounts: Vec<Usage>,
     blocked: Vec<String>,
     blocked_lookup: Option<Task<()>>,
@@ -342,6 +359,8 @@ impl Vitals {
             cancel_failed: None,
             awake_failed: None,
             clis: Vec::new(),
+            yeses: Default::default(),
+            yes_count: 0,
             accounts: Vec::new(),
             blocked: Vec::new(),
             blocked_lookup: None,
@@ -750,10 +769,23 @@ impl Vitals {
         }
         let epoch = self.core.read(cx).epoch();
         if epoch != self.epoch || self.ready_scope.as_ref().is_none_or(|s| s.ensure_current().is_err()) {
+            let again = self.epoch != 0;
             self.epoch = epoch;
             self.ready_scope = Some(Attachment::capture(&self.host));
-            if self.host.session_paths().is_guest() {
+            // A new core takes a yes only to what it has said is on offer
+            // itself, and one given to the core before it is gone.
+            if again && !self.clis.is_empty() {
+                for cli in &mut self.clis {
+                    (cli.phase, cli.error) = ("checking".into(), None);
+                    (cli.offer, cli.target, cli.agreed) = (None, None, None);
+                }
+                self.notify(cx);
+            }
+            if self.host.session_paths().is_guest() || again {
                 self.refresh_clis(cx);
+            }
+            if std::mem::take(&mut self.yeses).iter().any(Option::is_some) {
+                self.notify(cx);
             }
             self.start_polling(cx);
             // A core that is new knows nothing the window told the old one,
@@ -996,31 +1028,47 @@ impl Vitals {
     // ------------------------------------------------------------------ CLIs
 
     fn refresh_clis(&self, cx: &mut Context<Self>) {
-        for p in PROVIDERS {
-            let before = self.clis.iter().find(|c| c.provider == Some(p)).cloned();
-            let answer = self.host.call(cmd::CLI_STATUS, json!({ "provider": provider_key(p) }));
-            cx.spawn(async move |this, cx| {
-                if let Some(status) = answer.await.ok().and_then(|v| serde_json::from_value::<CliStatus>(v).ok()) {
-                    let _ = this.update(cx, |this, cx| {
-                        // A newer event may already have completed the install.
-                        if status.provider == Some(p) && this.clis.iter().find(|c| c.provider == Some(p)) == before.as_ref() {
-                            this.take_cli(status, cx);
-                        }
-                    });
-                }
-            })
-            .detach();
-        }
+        PROVIDERS.into_iter().for_each(|p| self.refresh_cli(p, cx));
     }
 
-    /// A CLI's status, kept whole; a redraw only when its chip would change:
-    /// a download tells its bytes five times a second, and its chip moves a
-    /// percent at a time.
+    fn refresh_cli(&self, p: Provider, cx: &mut Context<Self>) {
+        let before = self.cli(p).cloned();
+        let answer = self.host.call(cmd::CLI_STATUS, json!({ "provider": provider_key(p) }));
+        cx.spawn(async move |this, cx| {
+            if let Some(status) = answer.await.ok().and_then(|v| serde_json::from_value::<CliStatus>(v).ok()) {
+                let _ = this.update(cx, |this, cx| {
+                    // A newer event may already have completed the install.
+                    if status.provider == Some(p) && this.cli(p) == before.as_ref() {
+                        this.take_cli(status, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     /// A CLI's status, from its event, an answer to `cli_status`, or a pane
-    /// that asked for it (term/ `refused`).
+    /// that asked for it (term/ `refused`). Kept whole; a redraw only when what
+    /// is shown of it would change: a download tells its bytes five times a
+    /// second, and what is shown moves a percent at a time.
     pub(crate) fn take_cli(&mut self, status: CliStatus, cx: &mut Context<Self>) {
         let Some(provider) = status.provider else { return };
         let shown = cli_shown(&status);
+        // What was said yes to waits its turn, has begun or is in: the status
+        // says the rest. Any other word may be of a pass that began before the
+        // yes, and ends nothing; what a yes that left no such word came to, the
+        // core is asked (`what_came_of`).
+        let yes = &mut self.yeses[provider as usize];
+        let over = match yes {
+            Some((_, Yes::Given(version))) => {
+                [&status.agreed, &status.target, &status.version].into_iter().any(|of| of.as_ref() == Some(version))
+            }
+            Some((_, Yes::Refused { .. })) => status.installing(),
+            None => false,
+        };
+        if over {
+            *yes = None;
+        }
         let before = match self.clis.iter_mut().find(|c| c.provider == Some(provider)) {
             Some(old) => Some(cli_shown(&std::mem::replace(old, status))),
             None => {
@@ -1028,23 +1076,95 @@ impl Vitals {
                 None
             }
         };
-        if before != Some(shown) {
+        if before != Some(shown) || over {
             self.notify(cx);
         }
     }
 
-    /// The person's yes to `version`, from a pane that waits for its CLI. One
-    /// that is refused is told as an install that failed is.
-    pub(crate) fn install_cli(&mut self, provider: Provider, version: String, cx: &mut Context<Self>) {
-        let Some(scope) = self.ready_scope.clone() else { return };
+    pub(crate) fn cli(&self, provider: Provider) -> Option<&CliStatus> {
+        self.clis.iter().find(|cli| cli.provider == Some(provider))
+    }
+
+    /// What became of the last yes here, until the status tells of it or another
+    /// is given.
+    pub(crate) fn yes(&self, provider: Provider) -> Option<&Yes> {
+        self.yeses[provider as usize].as_ref().map(|(_, yes)| yes)
+    }
+
+    pub(crate) fn yes_given(&self, provider: Provider) -> bool {
+        matches!(self.yes(provider), Some(Yes::Given(_)))
+    }
+
+    /// The person's yes to `version` of that CLI here, as the button they
+    /// clicked named it. The core holds it to that version, and refuses it
+    /// where it is not on offer. False where there is no core to give it to; true
+    /// too where one is on its way already.
+    pub(crate) fn install_cli(&mut self, provider: Provider, version: String, cx: &mut Context<Self>) -> bool {
+        let Some(scope) = self.ready_scope.clone().filter(|scope| scope.ensure_current().is_ok()) else { return false };
+        let Some(yes) = self.give_yes(provider, &version, cx) else { return true };
         let answer = scope.call(cmd::CLI_INSTALL, json!({ "provider": provider_key(provider), "version": version }));
         cx.spawn(async move |this, cx| {
-            let Err(e) = answer.await else { return };
-            log::warn!("cli_install: {e}");
+            let answer = answer.await.map(|_| ());
+            let _ = this.update(cx, |this, cx| this.yes_answered(provider, yes, answer, cx));
+        })
+        .detach();
+        true
+    }
+
+    /// A click is a yes, by the number this gives it: none while one is under
+    /// way, or a version is, so that two clicks are one yes.
+    pub(crate) fn give_yes(&mut self, provider: Provider, version: &str, cx: &mut Context<Self>) -> Option<u64> {
+        if self.yes_given(provider) || self.cli(provider).is_some_and(CliStatus::installing) {
+            return None;
+        }
+        self.yes_count += 1;
+        self.yeses[provider as usize] = Some((self.yes_count, Yes::Given(version.to_owned())));
+        self.notify(cx);
+        Some(self.yes_count)
+    }
+
+    /// What the core said to yes number `n`. Either way it is asked how the CLI
+    /// stands: what it offers now is then what the window shows.
+    pub(crate) fn yes_answered(&mut self, provider: Provider, n: u64, answer: Result<(), String>, cx: &mut Context<Self>) {
+        let yes = &mut self.yeses[provider as usize];
+        let Some((_, Yes::Given(version))) = yes.as_ref().filter(|(of, _)| *of == n) else { return };
+        match answer {
+            Ok(()) => self.what_came_of(provider, n, cx),
+            Err(why) => {
+                log::warn!("cli_install: {why}");
+                *yes = Some((n, Yes::Refused { version: version.clone(), why }));
+                self.refresh_cli(provider, cx);
+                self.notify(cx);
+            }
+        }
+    }
+
+    /// The core took yes number `n`, and tells of it in every status from then
+    /// on: one asked for now ends the yes here whatever it says, be it that it
+    /// waits, runs, failed already or had nothing left to do.
+    fn what_came_of(&self, provider: Provider, n: u64, cx: &mut Context<Self>) {
+        let given = move |this: &Self| matches!(&this.yeses[provider as usize], Some((of, Yes::Given(_))) if *of == n);
+        if self.ready_scope.is_none() || !given(self) {
+            return;
+        }
+        let before = self.cli(provider).cloned();
+        let answer = self.host.call(cmd::CLI_STATUS, json!({ "provider": provider_key(provider) }));
+        cx.spawn(async move |this, cx| {
+            let status = answer.await.ok().and_then(|v| serde_json::from_value::<CliStatus>(v).ok());
+            let Some(status) = status.filter(|status| status.provider == Some(provider)) else {
+                cx.background_executor().timer(YES_AGAIN).await;
+                let _ = this.update(cx, |this, cx| this.what_came_of(provider, n, cx));
+                return;
+            };
             let _ = this.update(cx, |this, cx| {
-                let known = this.clis.iter().find(|c| c.provider == Some(provider)).filter(|_| scope.ensure_current().is_ok());
-                if let Some(status) = known.cloned() {
-                    this.take_cli(CliStatus { phase: "error".into(), error: Some(e), ..status }, cx);
+                if this.cli(provider) != before.as_ref() {
+                    // An event came meanwhile: which of the two is newer is not
+                    // known.
+                    this.what_came_of(provider, n, cx);
+                } else if given(this) {
+                    this.yeses[provider as usize] = None;
+                    this.take_cli(status, cx);
+                    this.notify(cx);
                 }
             });
         })
@@ -1285,13 +1405,18 @@ impl Vitals {
 
     // ----------------------------------------------------------------- update
 
+    /// Whether a check asked for now would look.
+    pub fn may_check(&self) -> bool {
+        self.desktop_actions() && !self.checking && !self.update.busy() && !matches!(self.update, Update::Unsaved { .. })
+    }
+
     /// Looks for a release. One asked for (`manual`) reports its failure on
     /// the chip; the one at startup is quiet about being offline, and the
     /// host asks nobody then where the setting says Never.
     pub fn check(&mut self, manual: bool, cx: &mut Context<Self>) {
         // A second check on top of a download, or one with an install
         // pending a choice, would change the offer under it.
-        if !self.desktop_actions() || self.checking || self.update.busy() || matches!(self.update, Update::Unsaved { .. }) {
+        if !self.may_check() {
             return;
         }
         self.checking = true;

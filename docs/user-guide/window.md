@@ -539,8 +539,13 @@ and the CLIs' chips gather under a **...** button.
   last save until Tonarius closes for
   the installer, or the update is called off, the chat list takes no
   changes: a notice above the board says so.
-- **A CLI downloading** shows `CC download 31%` (`CC 31%` where the bar has no
-  room). One that failed is among [what waits for you](#what-waits-for-you).
+- **The CLIs** have one chip, there while one has a version to offer or is being
+  installed, on this PC or in an environment that is up: `CLI update`,
+  `2 CLI updates`, `CLI to download` for one you never had, `Installing CLI…`. A
+  click opens a panel with a line for each CLI and place, and **Install** with
+  the version: that click is for this version, in this place alone. The panel shows how
+  far a download is, and **Open Updates** leads to the whole page. One that failed
+  stays in the open panel with the reason, and is among [what waits for you](#what-waits-for-you).
 - **Power**: **Power** opens the panel. *Keep the PC awake while sessions
   work* is the switch; *when every session is done* arms a shutdown (or, on
   Windows, a restart, hibernate or sleep) once nothing has run for the quiet

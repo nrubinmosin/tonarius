@@ -126,6 +126,12 @@ pub mod cmd {
     pub const WAITING_TEXTS: &str = "waiting_texts";
     /// `{ value }`: answered with the texts as they are then kept.
     pub const SET_WAITING_TEXTS: &str = "set_waiting_texts";
+    /// `{}`: `UpdateSettings`, who says when a CLI version is installed and
+    /// when Tonarius looks for a newer one of itself. This PC's alone.
+    pub const UPDATE_SETTINGS: &str = "update_settings";
+    /// `{ value }`: answered with the value as it then stands.
+    pub const SET_CLI_UPDATES: &str = "set_cli_updates";
+    pub const SET_APP_UPDATES: &str = "set_app_updates";
     pub const CLI_STATUS: &str = "cli_status";
     pub const CLI_VERSIONS: &str = "cli_versions";
     pub const CLI_UPDATE_NOW: &str = "cli_update_now";
@@ -270,6 +276,9 @@ pub mod cmd {
         SET_COPY_ON_SELECT,
         WAITING_TEXTS,
         SET_WAITING_TEXTS,
+        UPDATE_SETTINGS,
+        SET_CLI_UPDATES,
+        SET_APP_UPDATES,
         CLI_STATUS,
         CLI_VERSIONS,
         CLI_UPDATE_NOW,
@@ -382,6 +391,9 @@ pub struct Prefs {
     /// G-SYNC off there (`desktop::event::GSYNC_OFFER`): its Don't ask again
     /// turns this off. Settings can still turn G-SYNC off.
     pub gsync_ask: bool,
+    /// The card of the first start may still offer the CLIs: its answer,
+    /// whichever it is, turns this off (first_start.rs).
+    pub cli_ask: bool,
     /// What a report's questions stand under, looked for when the person
     /// answers them (`dialogs::questions`).
     pub report_question_heading: crate::dto::ReportQuestionHeading,
@@ -402,6 +414,7 @@ impl Default for Prefs {
             editor: String::new(),
             new_chat: NewChatStart::default(),
             gsync_ask: true,
+            cli_ask: true,
             report_question_heading: Default::default(),
         }
     }

@@ -1363,6 +1363,17 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The card of the first start was answered: it comes no more, in this run
+    /// whether or not the host could keep that.
+    pub(crate) fn first_start_answered(&mut self, cx: &mut Context<Self>) {
+        let Some(mut prefs) = self.settled_prefs().cloned() else { return };
+        prefs.cli_ask = false;
+        if let Err(e) = self.host.send(panels_cmd::SET_WINDOW_PREFS, json!({ "prefs": prefs })) {
+            log::warn!("{}: {e}; the first start's card may come again", panels_cmd::SET_WINDOW_PREFS);
+        }
+        self.take_prefs(prefs, cx);
+    }
+
     /// Turn off: the host sets it in the profile the offer named, where its
     /// exe still resolves to it; the notice goes, and where the host could
     /// not, why takes its place as the G-SYNC hint.
@@ -1497,8 +1508,10 @@ impl Workspace {
     }
 
     fn hold_prefs(&mut self, prefs: Prefs, cx: &mut Context<Self>) {
-        self.prefs_taken = true;
-        if self.prefs != prefs {
+        // The first are news also where they are the defaults: until then they
+        // were not known (`settled_prefs`).
+        let first = !std::mem::replace(&mut self.prefs_taken, true);
+        if first || self.prefs != prefs {
             self.prefs = prefs;
             cx.notify();
         }

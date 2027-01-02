@@ -3067,13 +3067,10 @@ fn cli_wait(p: &mut Pane) -> Option<(String, bool)> {
 fn a_start_before_the_clis_first_download_waits_for_it_and_starts_once_it_is_in(cx: &mut TestAppContext) {
     let mut p = refused_for_cli(cx, cli("downloading", None, 50, None));
     assert_eq!(p.phase(), Phase::ForCli);
-    assert_eq!(
-        cli_wait(&mut p),
-        Some(("Waiting for Tonarius to download Codex (50% of 100 MB): the chat starts once it is in.".into(), false))
-    );
+    assert_eq!(cli_wait(&mut p), Some(("Downloading · 50% of 100 MB. The chat starts once Codex is in.".into(), false)));
     assert!(!p.screen().iter().any(|l| l.contains("failed to start")), "{:?}", p.screen());
     p.tell(crate::status::event::CLI_STATUS, cli("downloading", None, 75, None));
-    assert!(cli_wait(&mut p).unwrap().0.contains("(75% of 100 MB)"));
+    assert!(cli_wait(&mut p).unwrap().0.contains("75% of 100 MB"));
     // In while the pane is out of sight: it starts once it is shown.
     p.view.update(p.cx, |v, cx| v.set_shown(false, cx));
     p.host.fail(cmd::ENSURE_CODEX_SESSION, None);
@@ -3096,6 +3093,7 @@ fn a_failed_first_download_is_said_with_retry_and_the_chat_starts_once_a_cli_is_
     assert_eq!(p.phase(), Phase::ForCli);
     let (said, failed) = cli_wait(&mut p).unwrap();
     assert!(failed && said.contains("could not download Claude Code") && said.contains("connection reset"), "{said}");
+    assert_eq!(p.view.read_with(p.cx, |v, cx| v.cli_offer(cx)), None, "the offer went with it: the button is Try again");
     p.view.update(p.cx, |v, cx| v.retry_cli(None, cx));
     p.cx.run_until_parked();
     assert_eq!(p.host.calls_of(crate::status::cmd::CLI_UPDATE_NOW), [json!({ "provider": "claude" })]);
@@ -3135,11 +3133,35 @@ fn a_chat_without_its_cli_waits_for_the_persons_yes(cx: &mut TestAppContext) {
         p.cx.run_until_parked();
         assert_eq!(p.host.calls_of(crate::status::cmd::CLI_INSTALL), [json!({ "provider": "codex", "version": "0.130.0" })]);
         assert!(cli_wait(&mut p).unwrap().0.contains("is not on offer now"), "a yes refused is said");
+        assert!(cli_wait(&mut p).unwrap().1, "the one on offer now takes a click of its own");
         p.host.fail(cmd::ENSURE_CODEX_SESSION, None);
         p.host.answer(cmd::ENSURE_CODEX_SESSION, demo::attached("", 3));
         p.tell(crate::status::event::CLI_STATUS, cli("idle", Some("0.131.0"), 0, None));
         assert_eq!(p.phase(), Phase::Live(3));
     }
+}
+
+/// In an environment the card is about that place, and its yes goes there.
+#[gpui::test]
+fn a_chat_in_an_environment_asks_for_the_cli_of_that_environment(cx: &mut TestAppContext) {
+    let host = FakeHost::new();
+    host.session_paths_as(crate::SessionPaths::GuestLinux(1));
+    let id = crate::identity::EnvironmentId::try_from("a".repeat(32)).unwrap();
+    *host.target.lock().unwrap() = crate::identity::Target::Docker(id);
+    host.reconnect(1);
+    host.answer(cmd::LIST_ACCOUNTS, json!([{ "provider": "codex", "name": "work", "path": "/home/agent/.tonarius/accounts/openai/work" }]));
+    let mut p = open_on(cx, host, Provider::Codex, LinkState::Starting, demo::attached("", 2));
+    p.host.fail(cmd::ENSURE_CODEX_SESSION, Some("not started: Tonarius has not installed this CLI yet"));
+    let mut status = cli("idle", None, 0, None);
+    status["offer"] = json!({ "version": "0.130.0", "why": "missing" });
+    p.host.answer(crate::status::cmd::CLI_STATUS, status);
+    p.core(LinkState::Up);
+    assert_eq!(p.phase(), Phase::ForCli);
+    let title = p.view.read_with(p.cx, |v, cx| v.cli_said(cx).unwrap().title);
+    assert!(title.starts_with("Codex is missing in "), "{title}");
+    p.view.update(p.cx, |v, cx| v.retry_cli(v.cli_offer(cx), cx));
+    p.cx.run_until_parked();
+    assert_eq!(p.host.calls_of(crate::status::cmd::CLI_INSTALL), [json!({ "provider": "codex", "version": "0.130.0" })]);
 }
 
 /// A start refused with a copy of the CLI there fails as any other; one

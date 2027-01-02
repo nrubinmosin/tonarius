@@ -110,8 +110,13 @@ setting `cliUpdates` where that is `automatic`:
 - **Neither**: the pass looks the version up, drops the marks of others and sweeps, and
   changes nothing else (`pass_in`). `CliStatus::offer` says what a yes would
   install and why (`missing`, `required`: the one here is below the floor, or
-  `newer`), worked out from the record each time it is asked; `target` is the
-  version being installed, `belowFloor` and `updates` the rest a page needs.
+  `newer`), worked out from the record each time it is asked, with the status held
+  (`cli_status`): a pass publishes a newer `latest` before it drops the marks of the
+  versions turned away. `agreed` is the version of a yes that waits for its pass,
+  `target` the version being installed; the pass turns the one into the other in
+  one hold. `belowFloor` and `updates` are the rest a page needs. Each change is
+  sent to the windows in the hold that makes it (`publish`), so the last
+  `cli://status` they get is how the CLI stands.
 
 Going back (`roll_back_by`) and taking up a lost record (`recover_in`) take no
 permit: they fetch nothing, and take only a version that had one, passed its
@@ -132,7 +137,7 @@ of Tonarius that runs unattended has `"cliUpdates": "automatic"` in its own
 
 A start never downloads. A chat's pane, refused, asks the CLI's status afresh
 and, with no version there that can start, waits (term/ `Phase::ForCli`): it
-offers the version (`cli_install`), or with none on offer Retry
+offers the version (`cli_install`), or with none on offer Try again
 (`cli_update_now`), shows a download's progress from the status the status bar
 keeps, and starts again once a version is in. A helper's turn is refused in the
 core before its launch (`cli::await_install`, from background/run.rs

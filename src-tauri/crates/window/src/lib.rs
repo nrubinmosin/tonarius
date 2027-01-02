@@ -24,6 +24,7 @@ mod drive;
 pub mod dto;
 mod environments;
 pub mod file_copy;
+mod first_start;
 mod font;
 mod glow;
 pub mod guest_attachment;

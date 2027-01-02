@@ -1,16 +1,16 @@
 //! The status bar, the full width of the window at its foot: what the chats
 //! are doing, every account at a glance with its usage meters, the update,
-//! the CLIs' downloads, and the power rule.
+//! the CLIs' versions, and the power rule.
 //!
 //! Static: it redraws when what it shows changed, nothing else; the one
 //! number that counts down (the power rule's) is the model's one-second
 //! clock, which runs only while a countdown does. The accounts move into a
 //! popover one pill at a time as the window narrows; the other fields
-//! never shrink. A panel (the power rule, the update's confirmation, what
-//! waits for the person) opens upward from the bar, over the board, and
-//! closes on Esc or a click away.
+//! never shrink. A panel (the power rule, the update's confirmation, the
+//! CLIs' versions, what waits for the person) opens upward from the bar, over
+//! the board, and closes on Esc or a click away.
 
-use super::dto::CliStatus;
+use super::clis;
 use super::pills::{self, CELL, Reading};
 use super::power::{self, Kind};
 use super::updates::{self, Tone, Update};
@@ -45,6 +45,14 @@ pub struct StatusBar {
     /// The list of what a narrow window leaves out of the bar is open.
     more: Option<More>,
     waits: Entity<Waits>,
+    /// The CLIs' panel is open. The bar's own, as it is of every place and not
+    /// of the one the bar is about.
+    clis_open: bool,
+    /// What was last drawn of the CLIs, of every place, and the ears for each.
+    clis: clis::Shown,
+    /// The CLIs the open panel has shown.
+    clis_seen: Vec<clis::Of>,
+    _places: Vec<gpui::Subscription>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,22 +64,96 @@ enum More {
 impl StatusBar {
     pub fn new(models: Models, cx: &mut Context<Self>) -> StatusBar {
         cx.observe(&models.shell, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&models.shell, |_, _, _: &crate::TargetsChanged, cx| {
+        cx.subscribe(&models.shell, |this, _, _: &crate::TargetsChanged, cx| {
+            this.follow_places(cx);
             if cx.global::<crate::Targets>().0.len() > 1 {
                 cx.notify();
             }
         })
         .detach();
         let vitals = models.status.clone();
-        cx.observe(&vitals, |_, _, cx| cx.notify()).detach();
+        // One panel at a time: another that opens takes the CLIs' place.
+        cx.observe(&vitals, |this, vitals, cx| {
+            this.clis_open &= vitals.read(cx).popover().is_none();
+            cx.notify();
+        })
+        .detach();
         let waits = waits::entity(cx);
-        cx.observe(&waits, |_, _, cx| cx.notify()).detach();
-        StatusBar { models, vitals, renders: 0, more: None, waits }
+        cx.observe(&waits, |this, waits, cx| {
+            this.clis_open &= !waits.read(cx).listed();
+            cx.notify();
+        })
+        .detach();
+        let mut bar = StatusBar {
+            models,
+            vitals,
+            renders: 0,
+            more: None,
+            waits,
+            clis_open: false,
+            clis: Vec::new(),
+            clis_seen: Vec::new(),
+            _places: Vec::new(),
+        };
+        bar.follow_places(cx);
+        bar
+    }
+
+    /// Hears of the CLIs of every place there is now. Each place's model tells
+    /// of much that is not drawn here: only what is draws the bar again.
+    fn follow_places(&mut self, cx: &mut Context<Self>) {
+        let places = cx.try_global::<crate::Targets>().map(|targets| targets.0.clone()).unwrap_or_default();
+        self._places = places
+            .iter()
+            .flat_map(|(_, models)| {
+                // A place out of reach has nothing to install.
+                let core = cx.observe(&models.core, |this, _, cx| this.look_at_clis(cx));
+                [core, cx.observe(&models.status, |this, _, cx| this.look_at_clis(cx))]
+            })
+            .collect();
+        self.look_at_clis(cx);
+    }
+
+    fn look_at_clis(&mut self, cx: &mut Context<Self>) {
+        let now = clis::shown(cx);
+        if self.clis != now {
+            self.clis = now;
+            self.see_clis(cx);
+            cx.notify();
+        }
+    }
+
+    /// What the open panel shows now it goes on showing where it fails.
+    fn see_clis(&mut self, cx: &gpui::App) {
+        if self.clis_open {
+            for row in clis::listed(clis::rows(cx), &self.clis_seen) {
+                if !self.clis_seen.contains(&row.of()) {
+                    self.clis_seen.push(row.of());
+                }
+            }
+        }
+    }
+
+    /// The CLIs' panel opened or closed: only ever by a click.
+    pub(crate) fn show_clis(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on {
+            self.more = None;
+            self.waits.update(cx, |w, cx| w.show_list(false, cx));
+            self.vitals.update(cx, |v, cx| v.close_popover(cx));
+        }
+        self.clis_open = on;
+        self.clis_seen.clear();
+        self.see_clis(cx);
+        cx.notify();
     }
 
     /// Closes the panel: Esc, or a click away. True when one was open.
     pub fn close_panel(&mut self, cx: &mut Context<Self>) -> bool {
         if self.more.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if std::mem::take(&mut self.clis_open) {
             cx.notify();
             return true;
         }
@@ -108,26 +190,6 @@ fn field(p: &Palette, raised: bool, fill: Option<Hsla>, content: impl IntoElemen
     }
 }
 
-fn provider_tag(provider: crate::term::paste::Provider) -> &'static str {
-    match provider {
-        crate::term::paste::Provider::Claude => "CC",
-        crate::term::paste::Provider::Codex => "CX",
-    }
-}
-
-/// A CLI's chip, while its pass downloads: `compact`, its tag and the number
-/// alone, where the bar has no room for more. A pass that failed is among what
-/// waits (settings/signal.rs), for every place and not the focused one alone.
-fn cli_text(cli: &CliStatus, compact: bool) -> Option<String> {
-    let tag = provider_tag(cli.provider?);
-    (cli.phase == "downloading").then(|| {
-        let pct = updates::percent(cli.got, cli.total).map_or("…".to_owned(), |n| format!("{n}%"));
-        if compact { format!("{tag} {pct}") } else { format!("{tag} download {pct}") }
-    })
-}
-
-/// The least the accounts' field is left before the CLIs' chips say less.
-const ACCOUNTS_MIN: f32 = 160.;
 const POWER_LABEL_MAX: f32 = 240.;
 const COUNT_GAP: f32 = 5.;
 
@@ -268,7 +330,7 @@ impl Render for StatusBar {
             + usize::from(questions.is_some())
             + usize::from(!waits_words.is_empty());
 
-        // The update, the CLIs' downloads, the power rule, in the order of
+        // The update, the CLIs' versions, the power rule, in the order of
         // how rarely they speak.
         let chip = v.power_chip();
         let full_power_width = chip_w(&chip.text).min(POWER_LABEL_MAX + CHIP_PAD);
@@ -297,30 +359,22 @@ impl Render for StatusBar {
                     .into_any_element(),
             );
         }
-        // Where every chip in words would leave the accounts too little, the
-        // CLIs' chips say less: the bar's controls stay in reach at the
-        // window's minimum width with every chip up.
-        let compact = {
-            let others = reserve + full_power_width + power_action_w;
-            let clis: f32 = v.clis().iter().filter_map(|c| cli_text(c, false)).map(|t| chip_w(&t)).sum();
-            // A narrow bar has them under its "…" button, in words.
-            let gaps = gap * (count_slots + 5) as f32;
-            !narrow && width - 2. * pad - counts_w - others - clis - gaps < ACCOUNTS_MIN
-        };
-        for cli in v.clis() {
-            let Some(provider) = cli.provider else { continue };
-            let key = vitals::provider_key(provider);
-            let Some(text) = cli_text(cli, compact) else { continue };
-            // The first download is the one that matters: without it a fresh
-            // install has nothing to run, so it alone is loud.
-            let fill = cli.version.is_none().then_some(p.info);
+        let cli_rows = clis::rows(cx);
+        if let Some((tone, text)) = clis::chip(&cli_rows) {
+            let fill = match tone {
+                Tone::Loud => p.attention,
+                Tone::Busy => p.info,
+                Tone::Bad => p.error,
+            };
             reserve += chip_w(&text);
+            let open = !self.clis_open;
             chips.push(
                 div()
-                    .id(SharedString::from(format!("status-cli-{key}")))
-                    .selector(move || format!("status-cli-{key}"))
+                    .id("status-clis")
+                    .selector(|| "status-clis".into())
                     .flex_none()
-                    .child(field(&p, false, fill, text))
+                    .on_click(cx.listener(move |bar, _, _, cx| bar.show_clis(open, cx)))
+                    .child(field(&p, true, Some(fill), text))
                     .into_any_element(),
             );
         }
@@ -443,6 +497,7 @@ impl Render for StatusBar {
 
         let panel = match v.popover() {
             _ if listed => Some(self.waits_panel(&p, &waits, max_h, cx)),
+            _ if self.clis_open => Some(self.cli_panel(&p, &clis::listed(cli_rows, &self.clis_seen), max_h, cx)),
             Some(Popover::Power) => Some(self.power_panel(&p, v, max_h, cx)),
             Some(Popover::Update) => Some(self.update_panel(&p, v, max_h, cx)),
             None => None,
@@ -497,7 +552,7 @@ impl Render for StatusBar {
 /// dark board, over what is under it. No taller than `max_h`, the room the
 /// window leaves above the bar: the body scrolls where it is longer, under
 /// the title and its close button.
-fn panel_frame(
+pub(super) fn panel_frame(
     p: &Palette,
     id: &'static str,
     title: &str,
@@ -618,7 +673,7 @@ impl StatusBar {
 
     /// A press outside the panel closes it, but not one on the bar itself:
     /// the chip that opened it toggles it, and another chip replaces it.
-    fn away(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn away(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if e.position.y < window.viewport_size().height - height() - u(1.) {
             self.close_panel(cx);
         }

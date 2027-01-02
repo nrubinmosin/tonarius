@@ -98,6 +98,27 @@ fn a_cli_that_does_not_work_is_told_for_each_of_them(cx: &mut TestAppContext) {
     }
 }
 
+/// A CLI that was never here waits for the person's yes, which the first start
+/// and the chip ask for: no notice on top, for one they do not want.
+#[gpui::test]
+fn a_cli_that_was_never_installed_is_no_fault(cx: &mut TestAppContext) {
+    let mut f = up(cx);
+    let event = super::super::super::event::CLI_STATUS;
+    let offer = |phase: &str| {
+        json!({ "provider": "codex", "phase": phase, "version": null, "path": "", "updates": "ask",
+                "offer": { "version": "0.181.0", "why": "missing" }, "error": (phase == "error").then_some("offline") })
+    };
+    f.host.respond(cmd::CLI_VERSIONS, |args| json!({ "provider": args["provider"], "versions": [], "bad": {} }));
+    assert!(f.mailbox.event(super::super::super::event::CLI_CANARY, json!({ "provider": "codex" })));
+    assert!(f.mailbox.event(event, offer("idle")));
+    pass(&mut f, CLI_AFTER * 5);
+    assert_eq!(names(&mut f), Vec::<String>::new());
+    // One the person said yes to, and that did not come, is.
+    assert!(f.mailbox.event(event, offer("error")));
+    pass(&mut f, CLI_AFTER);
+    assert_eq!(names(&mut f), ["Codex does not work on This PC"]);
+}
+
 /// Both at once, as with no network, are one row.
 #[gpui::test]
 fn updates_that_failed_are_one_mark(cx: &mut TestAppContext) {
@@ -238,7 +259,7 @@ fn the_bar_does_not_say_it_twice(cx: &mut TestAppContext) {
     let mut f = up(cx);
     status(&mut f, None, "codex", "error", Some("0.171.0"));
     pass(&mut f, CLI_AFTER);
-    assert!(f.cx.debug_bounds("status-waits").is_some() && f.cx.debug_bounds("status-cli-codex").is_none());
+    assert!(f.cx.debug_bounds("status-waits").is_some() && f.cx.debug_bounds("status-clis").is_none());
     go(&mut f, Some(waits::Open::Settings(Page::Updates)));
     let panel = f.settings();
     assert_eq!(panel.read_with(f.cx, |v, _| v.page()), Page::Updates);

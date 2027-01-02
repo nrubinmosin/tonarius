@@ -385,6 +385,9 @@ pub fn answer_all(host: &FakeHost) {
     host.respond(cmd::SET_COPY_ON_SELECT, |args| args["value"].clone());
     host.answer(cmd::WAITING_TEXTS, json!(crate::dto::WaitingTexts::default()));
     host.respond(cmd::SET_WAITING_TEXTS, |args| args["value"].clone());
+    host.answer(cmd::UPDATE_SETTINGS, json!({ "cli": "ask", "app": "atStart" }));
+    host.respond(cmd::SET_CLI_UPDATES, |args| args["value"].clone());
+    host.respond(cmd::SET_APP_UPDATES, |args| args["value"].clone());
     clis(host);
     host.answer(cmd::CLI_ROLL_BACK, json!({ "from": "2.1.330", "to": "2.1.328" }));
     host.answer(cmd::CLI_UPDATE_NOW, Value::Null);
@@ -495,6 +498,9 @@ pub fn scenes() -> Vec<(&'static str, Vec<&'static str>)> {
         ("settings-back", vec!["panel settings", "page updates", "settings-ask claude"]),
         ("settings-back-stopped", vec!["panel settings", "page updates", "settings-ask claude staging"]),
         ("settings-updates-environments", vec!["panel settings", "page updates"]),
+        ("settings-updates-offers", vec!["panel settings", "page updates"]),
+        ("settings-updates-coming", vec!["panel settings", "page updates"]),
+        ("settings-updates-automatic", vec!["panel settings", "page updates"]),
         ("settings-update-confirm", vec!["panel settings", "page updates", "update-check", "update-confirm"]),
         ("accounts", vec!["panel accounts"]),
         ("accounts-targets", vec!["panel accounts", "accounts-target This PC"]),

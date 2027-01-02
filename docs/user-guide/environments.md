@@ -218,7 +218,7 @@ open the panel. The status bar [says so](window.md#what-waits-for-you) when one
 is ready. If a look is refused because another environment is being made or
 updated, **Check again** asks once that is done.
 
-With [`appUpdates`](updates.md#tonarius) set to `"never"` it looks for none by
+With [**Check for Tonarius updates**](updates.md#tonarius) set to **Never** it looks for none by
 itself, for an environment of another version neither. The panel says so and has
 **Check now**, and the page of such an environment has **Check again**. Only these
 ask, and what installs an image: **Update…**, and making an environment.

@@ -13,6 +13,7 @@ use crate::carry::{self, Carry};
 use crate::diagnostics::keys::message_age;
 use crate::dialogs::DialogLayer;
 use crate::dialogs::card::Corner;
+use crate::first_start::FirstStart;
 use crate::font::FAMILY;
 use crate::identity::Target;
 use crate::keys::{self, CONTEXT};
@@ -54,6 +55,8 @@ pub struct TonariusWindow {
     pub(crate) dialogs: Entity<DialogLayer>,
     /// The card of a request to the person, over the board.
     pub(crate) corner: Entity<Corner>,
+    /// The card that offers the CLIs on the first start, over the board.
+    pub(crate) first_start: Entity<FirstStart>,
     /// An Esc closed the peek, and none since has come after `ESC_QUIET`:
     /// when the last one went down.
     esc_closed_peek: Option<Instant>,
@@ -136,6 +139,7 @@ impl TonariusWindow {
             panels,
             dialogs,
             corner,
+            first_start: cx.new(|cx| FirstStart::new(models.clone(), cx)),
             models,
             esc_closed_peek: None,
             esc_went_to: None,
@@ -507,6 +511,7 @@ impl Render for TonariusWindow {
                             .flex_1()
                             .min_w_0()
                             .child(board)
+                            .child(self.first_start.clone())
                             .child(self.models.viewer.clone())
                             .child(self.corner.clone()),
                     )

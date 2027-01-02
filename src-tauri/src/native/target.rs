@@ -27,6 +27,10 @@ fn owns_desktop(cmd: &str) -> bool {
         "coordinate_environment"
             | "settings_unread"
             | "settings_defaults"
+            // An environment follows This PC's choice, which its core is told.
+            | "update_settings"
+            | "set_cli_updates"
+            | "set_app_updates"
             | "read_text_file"
             | "open_text_file_editor"
             | "open_text_file_folder"

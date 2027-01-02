@@ -2,9 +2,9 @@
 //! place. What asks for something comes first, in the page's sentence and as
 //! a mark in the list.
 
-use super::parts::{Draw, card, plural};
+use super::parts::{Draw, card, plural, with_start};
 use super::view::{Place, SettingsPanel, sentence, slot, words};
-use super::{CliState, CliStatus, CliVersions, VersionRow};
+use super::{APP_UPDATES, CLI_UPDATES, CliState, CliStatus, CliVersions, VersionRow, starts};
 use crate::dto::LinkState;
 use crate::environments::Environment;
 use crate::kit::{self as ui, Tipped, Tone};
@@ -39,6 +39,24 @@ fn stands(status: &CliStatus, versions: Option<&CliVersions>) -> String {
         Some(note) if said(note) => CliStatus { note: None, ..status.clone() }.line(),
         _ => status.line(),
     }
+}
+
+fn cli_updates_say(value: &str) -> String {
+    let what = match value {
+        "automatic" => "Automatic: new versions install as Tonarius finds them.",
+        _ => "Ask me: Tonarius says when a version is out, and installs it once you click.",
+    };
+    with_start(format!("{what} It holds in your environments too."), value, starts::CLI_UPDATES, |_| "asking you".into())
+}
+
+fn app_updates_say(value: &str) -> String {
+    let text = match value {
+        "never" => "Never: Tonarius looks for a newer one of itself, or of the environments' image, only when you ask it to.",
+        _ => {
+            "At start: Tonarius looks by itself as it starts, and once a day for the environments' image. Nothing installs without your click."
+        }
+    };
+    with_start(text, value, starts::APP_UPDATES, |_| "looking by itself".into())
 }
 
 impl SettingsPanel {
@@ -194,7 +212,12 @@ impl SettingsPanel {
         let p = d.p;
         let mut parts = vec![
             sentence(p, d.narrow, &self.updates_say(cx)).into_any_element(),
-            card(p, "Tonarius").child(self.tonarius_row(d, cx)).child(self.core_row(d, cx)).into_any_element(),
+            card(p, "Tonarius")
+                .child(self.tonarius_row(d, cx))
+                .child(self.app_updates_row(d, cx))
+                .child(self.core_row(d, cx))
+                .into_any_element(),
+            card(p, "Claude Code and Codex").child(self.cli_updates_row(d, cx)).into_any_element(),
         ];
         parts.extend(Provider::ALL.map(|provider| self.cli_card(provider, d, cx).into_any_element()));
         let some = !self.environments.read(cx).rows().is_empty();
@@ -243,6 +266,32 @@ impl SettingsPanel {
         });
         let name = self.version.as_ref().map_or_else(|| "Tonarius".to_owned(), |version| format!("Tonarius {version}"));
         ui::setting_row("settings-tonarius-update", d.p, d.tips, name, about, div().children(update))
+    }
+
+    /// When Tonarius looks by itself, and a look now, which works with either.
+    fn app_updates_row(&self, d: &Draw<'_>, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let value = self.known(&self.update_settings, cx).map(|settings| settings.app.as_str());
+        let about = value.map_or_else(|| self.not_known(cx), app_updates_say);
+        let choices = APP_UPDATES
+            .iter()
+            .map(|&(key, label)| (label.into(), value == Some(key), self.act(cx, move |v, _, cx| v.set_app_updates(key, cx))));
+        let choices = self.choices("settings-app-updates", choices.collect(), value.is_some(), d.p);
+        let vitals = self.models.status.read(cx);
+        let (ready, label) = (vitals.may_check(), if vitals.checking() { "Checking…" } else { "Check now" });
+        let check = self.act(cx, |v, _, cx| v.check_update(cx));
+        let check = self.stop(ui::button("settings-tonarius-check", d.p, label, ready, check), ready);
+        let control = div().flex().flex_wrap().justify_end().items_center().gap(u(6.)).child(choices).child(check);
+        ui::next_setting_row("settings-app-updates-row", d.p, d.tips, "Check for Tonarius updates", about, control)
+    }
+
+    fn cli_updates_row(&self, d: &Draw<'_>, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let value = self.known(&self.update_settings, cx).map(|settings| settings.cli.as_str());
+        let about = value.map_or_else(|| self.not_known(cx), cli_updates_say);
+        let choices = CLI_UPDATES
+            .iter()
+            .map(|&(key, label)| (label.into(), value == Some(key), self.act(cx, move |v, _, cx| v.set_cli_updates(key, cx))));
+        let control = self.choices("settings-cli-updates", choices.collect(), value.is_some(), d.p);
+        ui::setting_row("settings-cli-updates-row", d.p, d.tips, "CLI updates", about, control)
     }
 
     /// What the row of the core says of it, and how it is marked, if at all.
@@ -403,7 +452,9 @@ impl SettingsPanel {
         let p = d.p;
         let key = place.as_ref().map_or_else(|| provider.key().to_owned(), |id| format!("{}-{id}", provider.key()));
         let status = state.status.as_ref();
-        let passing = status.is_some_and(CliStatus::passing);
+        let given = self.vitals_of(&place, cx).is_some_and(|vitals| vitals.read(cx).yes_given(provider.into()));
+        let coming = given || status.is_some_and(|status| status.target.is_some() || status.agreed.is_some());
+        let passing = coming || status.is_some_and(CliStatus::passing);
         let current = state.versions.as_ref().and_then(CliVersions::current).map(|row| row.version.as_str());
         let current = current.or(status.and_then(|status| status.version.as_deref()));
         let none = status.is_some() && current.is_none() && !passing;
@@ -413,6 +464,9 @@ impl SettingsPanel {
             None if none => ui::marked(p, Tone::Trouble, div().min_w_0().child(stands)),
             None => div().child(stands),
         });
+        if let Some(far) = status.filter(|status| status.phase == "downloading").and_then(|status| percent(status.got, status.total)) {
+            about = about.child(div().flex().py(u(4.)).child(ui::meter(p, Some(far as f32 / 100.), p.info)));
+        }
         if let Some(versions) = &state.versions {
             for (version, why) in &versions.bad {
                 let line = skipped(version, why);
@@ -436,7 +490,9 @@ impl SettingsPanel {
         // The click is the yes to the version the button names, and to no
         // other that is out by then.
         let offer = status.and_then(|status| status.offer.as_ref()).map(|offer| offer.version.clone());
+        let newer = offer.is_some();
         let label: SharedString = match &offer {
+            _ if coming => "Installing…".into(),
             _ if passing => "Checking…".into(),
             Some(version) => format!("Install {version}").into(),
             None if none => "Try again".into(),
@@ -446,7 +502,9 @@ impl SettingsPanel {
             Some(version) => v.install_cli_of(place.clone(), provider, version.clone(), cx),
             None => v.check_cli_of(place.clone(), provider, cx),
         });
-        let check = self.stop(ui::button(&format!("settings-cli-check-{key}"), p, label, !passing, check), !passing);
+        let button = ui::Button::new(format!("settings-cli-check-{key}"), label).enabled(!passing).on_click_rc(check);
+        let button = if newer && !passing { button.gel() } else { button };
+        let check = self.stop(button.render(p), !passing);
         let buttons = div().flex().flex_wrap().justify_end().gap(u(4.)).children(back).child(check);
         let row = ui::setting_row(&format!("settings-cli-version-{key}"), p, d.tips, name.to_owned(), about, buttons);
         let canary = state.versions.as_ref().and_then(|versions| versions.canary.as_ref()).filter(|canary| !canary.failures.is_empty());

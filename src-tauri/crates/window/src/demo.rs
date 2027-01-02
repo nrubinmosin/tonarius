@@ -468,7 +468,14 @@ impl Scene {
                 json!([{"serial":1,"id":"0123456789abcdef0123456789abcdef","name":"work","phase":"replacing","result":null}]),
             );
         }
-        if matches!(self.name, "settings-trust" | "settings-trust-browser" | "settings-updates-environments" | "settings-back-stopped") {
+        if matches!(
+            self.name,
+            "settings-trust"
+                | "settings-trust-browser"
+                | "settings-updates-environments"
+                | "settings-updates-offers"
+                | "settings-back-stopped"
+        ) {
             host.answer(
                 crate::panels::cmd::ENVIRONMENT_LIST,
                 json!({
@@ -682,6 +689,7 @@ impl Scene {
             let armed = json!({ "keepAwake": true, "holding": true, "armed": { "action": "shutdown", "quietS": 300 } });
             host.answer(crate::status::cmd::POWER_STATE, armed);
         }
+        crate::status::demo::clis(&host, self.name, false);
         for (command, answer) in &self.answers {
             host.answer(command, answer.clone());
         }
@@ -737,6 +745,10 @@ impl Scene {
                     | "settings-trust-browser"
                     | "settings-updates-environments"
                     | "settings-back-stopped"
+                    | "settings-updates-offers"
+                    | "status-clis-panel"
+                    | "status-clis-installing"
+                    | "chat-cli-environment"
                     | "shortcuts-guest"
             )
         {
@@ -858,7 +870,7 @@ impl Scene {
             } else {
                 guest.answer(cmd::LIST_ACCOUNTS, guest_chat_accounts());
             }
-            let clis = matches!(self.name, "settings-updates-environments" | "settings-back-stopped");
+            let clis = matches!(self.name, "settings-updates-environments" | "settings-updates-offers" | "settings-back-stopped");
             if clis || matches!(self.name, "accounts-targets" | "accounts-stopped" | "accounts-add-elsewhere") {
                 let stopped = FakeHost::new();
                 stopped.session_paths_as(crate::SessionPaths::GuestLinux(2));
@@ -871,6 +883,7 @@ impl Scene {
                 crate::panels::demo::clis(&guest);
                 guest.answer(crate::panels::cmd::CODEX_TRUSTED_ROOTS, json!(["/home/agent/projects"]));
             }
+            crate::status::demo::clis(&guest, self.name, true);
             if matches!(self.name, "settings-trust" | "settings-trust-browser") {
                 guest.answer(crate::panels::cmd::CODEX_TRUSTED_ROOTS, json!(["/home/agent/projects"]));
                 guest.answer(crate::panels::cmd::TRUST_CODEX_HOOKS, json!(true));
@@ -1537,6 +1550,7 @@ pub fn scenes() -> Vec<Scene> {
             term("term-attachment-folder", TermDemo::AttachmentFolder),
             chats("chats-1", chats_state(1, true)),
             chats("chats-targets", chats_state(1, true)),
+            chats("chat-cli-environment", chats_state(1, true)),
             chats("chats-targets-three", compact_native()),
             empty_target,
             chats("chats-2", chats_state(2, true)),
@@ -1576,6 +1590,7 @@ pub fn scenes() -> Vec<Scene> {
         ]);
         out.extend(row_menus);
         out.extend(crate::status::demo::scenes(theme));
+        out.extend(crate::status::demo::cli_scenes(theme));
         for (name, act) in crate::viewer::demo::scenes() {
             let pinned = matches!(name, "viewer-narrow-board" | "viewer-stress-board");
             let state = chats_state(if pinned { 1 } else { 2 }, pinned);

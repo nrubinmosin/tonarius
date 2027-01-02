@@ -462,8 +462,12 @@ impl CliOffer {
     /// Whether the version reads as one: an environment's core names it, and
     /// it stands on a button.
     pub fn plain(&self) -> bool {
-        (1..=64).contains(&self.version.len()) && self.version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+        plain_version(&self.version)
     }
+}
+
+pub fn plain_version(version: &str) -> bool {
+    (1..=64).contains(&version.len()) && version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
 }
 
 /// Where the line to the core stands.

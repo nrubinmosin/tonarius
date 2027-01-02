@@ -173,12 +173,16 @@ run on the version before, a CLI with a new version, one Tonarius went back from
 or has no working copy of.
 **Check all** looks for new versions of everything on the page. What it finds
 waits for you: a CLI's for **Install** and its number, Tonarius's own for
-**Update…**. Two choices are in `settings.json` in Tonarius's data folder alone so
-far: `cliUpdates`, to have new CLI versions installed without asking
-([the CLIs](updates.md#the-clis)), and `appUpdates`, to have Tonarius never look
-by itself for a newer one, or a newer environment image
-([Tonarius](updates.md#tonarius)). Your chats
-can read both, and change neither with Tonarius's tools. A version that Tonarius or you went back from is named as skipped until
+**Update…**.
+
+- **Check for Tonarius updates**, **At start** or **Never**: whether Tonarius looks by itself
+  for a newer one, or a newer environment image ([Tonarius](updates.md#tonarius)).
+  **Check now** beside it looks for a newer Tonarius with either.
+- **CLI updates**, **Ask me** or **Automatic**: whether a new CLI version waits
+  for your click or is installed as soon as it is found, here and in every
+  environment ([the CLIs](updates.md#the-clis)).
+
+Your chats can read both choices, and change neither with Tonarius's tools. A version that Tonarius or you went back from is named as skipped until
 a newer one is out.
 
 **Back to** the version before asks once, naming the CLI, the place and both

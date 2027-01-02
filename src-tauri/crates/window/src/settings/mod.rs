@@ -79,6 +79,8 @@ pub mod starts {
     pub const AGENT_SETTINGS: bool = true;
     pub const TRUST_CODEX_HOOKS: bool = true;
     pub const COPY_ON_SELECT: &str = "off";
+    pub const CLI_UPDATES: &str = "ask";
+    pub const APP_UPDATES: &str = "atStart";
 }
 
 /// How helpers are held (`HelperSettingsDto`).
@@ -115,6 +117,20 @@ pub const DELEGATE_COMPACT_STEP: u32 = 50_000;
 /// the value the host keeps, and its words on the New chats page.
 pub const COPY_ON_SELECT: [(&str, &str); 3] = [("off", "Off"), ("on", "On"), ("account", "As set")];
 
+/// Who says when a new CLI version is installed (`CliUpdates` in the host's
+/// settings.rs): the value the host keeps, and its words on the Updates page.
+pub const CLI_UPDATES: [(&str, &str); 2] = [("ask", "Ask me"), ("automatic", "Automatic")];
+
+/// When Tonarius looks for a newer one of itself (`AppUpdates` there).
+pub const APP_UPDATES: [(&str, &str); 2] = [("atStart", "At start"), ("never", "Never")];
+
+/// The two as the core keeps them (`UpdateSettings`).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct UpdateSettings {
+    pub cli: String,
+    pub app: String,
+}
+
 /// A CLI's update pass as it stands (`CliStatusDto`).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -135,6 +151,8 @@ pub struct CliStatus {
     pub checked_at_ms: Option<f64>,
     /// The version being installed; none while a pass only looks.
     pub target: Option<String>,
+    /// The version of a yes that waits for its pass.
+    pub agreed: Option<String>,
     /// What the person's yes would install.
     pub offer: Option<CliOffer>,
     /// `version` is older than this Tonarius runs.
@@ -160,6 +178,7 @@ impl CliStatus {
                 format!("No working copy yet. Sessions can start once Tonarius has one: {why}")
             }
             "error" => format!("The update failed: {}", self.error.as_deref().unwrap_or("Tonarius does not know why")),
+            _ if self.agreed.is_some() => format!("Installing {}…", self.agreed.as_deref().unwrap_or_default()),
             _ if self.offer.is_some() => self.offer.as_ref().map(offer_line).unwrap_or_default(),
             _ if self.below_floor => "Too old for this Tonarius: no session starts on it. Check for a newer one.".into(),
             _ if self.version.is_none() => "No working copy yet. Sessions can start once Tonarius has one.".into(),

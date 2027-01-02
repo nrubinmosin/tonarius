@@ -31,7 +31,7 @@ pub(super) struct Draw<'a> {
 
 /// `text`, and what Tonarius starts with (`start`, named by `name`) where the
 /// value `now` is another.
-fn with_start<T: PartialEq>(text: impl Into<String>, now: T, start: T, name: impl FnOnce(T) -> String) -> String {
+pub(super) fn with_start<T: PartialEq>(text: impl Into<String>, now: T, start: T, name: impl FnOnce(T) -> String) -> String {
     let text = text.into();
     if now == start { text } else { format!("{text} Tonarius starts with {}.", name(start)) }
 }
@@ -393,7 +393,7 @@ impl SettingsPanel {
     }
 
     /// A few choices in one row that takes the keyboard, each `{id}-{i}`.
-    fn choices(&self, id: &str, choices: Vec<(SharedString, bool, OnClick)>, enabled: bool, p: &Palette) -> Div {
+    pub(super) fn choices(&self, id: &str, choices: Vec<(SharedString, bool, OnClick)>, enabled: bool, p: &Palette) -> Div {
         let mut row = ui::Segmented::new().enabled(enabled);
         if self.reachable() {
             row = row.keyboard();

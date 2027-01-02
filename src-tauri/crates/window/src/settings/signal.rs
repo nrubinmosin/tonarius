@@ -10,7 +10,7 @@
 //! the network is at fault then, not the environment.
 
 use super::{CliVersions, updates::went_back};
-use crate::dto::LinkState;
+use crate::dto::{CliOfferWhy, LinkState};
 use crate::host::{Attachment, CommandSource};
 use crate::identity::Target;
 use crate::kit::Tone;
@@ -244,7 +244,12 @@ impl Signal {
                     // Not said yet, or under way: what was told stands.
                     None => [Fault::Missing(provider), Fault::Failed].into_iter().for_each(&mut hold),
                     Some(status) => {
-                        let (missing, failed) = (!status.runs(), status.runs() && status.phase == "error");
+                        // One that was never here waits for a yes, which the first start,
+                        // the chip and the chat that needs it ask for: no fault.
+                        let first = status.on_offer().is_some_and(|offer| offer.why == CliOfferWhy::Missing);
+                        let never = first && clis.versions[i].as_ref().is_none_or(|versions| versions.versions.is_empty());
+                        let never = never && status.phase == "idle";
+                        let (missing, failed) = (!status.runs() && !never, status.runs() && status.phase == "error");
                         clis.set(Fault::Missing(provider), i, missing, now);
                         clis.set(Fault::Failed, i, failed, now);
                     }
