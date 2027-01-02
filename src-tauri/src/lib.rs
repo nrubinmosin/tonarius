@@ -64,7 +64,7 @@ mod power;
 mod procs;
 mod provider;
 mod pty;
-// The tool, the page's window and the sending of answers come on top.
+// The tool and the lists of pages in the window come on top.
 #[allow(dead_code)]
 mod questions;
 mod records;

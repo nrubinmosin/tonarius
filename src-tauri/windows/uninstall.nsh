@@ -67,6 +67,7 @@ Var TonariusStaysSaid
   !insertmacro TonariusName remade "tonarius.log.lock"
   !insertmacro TonariusName remade "tonarius.run"
   !insertmacro TonariusName remade "tonarius.window.lock"
+  !insertmacro TonariusName remade "question-browser"
   !insertmacro TonariusName remade "tonarius.window.sock"
   !insertmacro TonariusName remade "updates"
   !insertmacro TonariusName asked "account-settings-draft.json"

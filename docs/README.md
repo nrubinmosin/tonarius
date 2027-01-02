@@ -107,6 +107,7 @@
 | [0053](adr/0053-a-request-outlives-its-call.md) | A request to the person outlives its call, and a notice brings the outcome | Accepted |
 | [0054](adr/0054-a-cli-is-installed-on-the-persons-yes.md) | A CLI is installed on the person's yes, or by a setting they chose | Accepted |
 | [0055](adr/0055-question-pages.md) | A question page is a checked form, kept on This PC by the window | Accepted |
+| [0057](adr/0057-question-page-window.md) | A question page is answered in a browser window of its own | Accepted |
 
 New decisions start from the [template](adr/0000-template.md).
 

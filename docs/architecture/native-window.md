@@ -1185,9 +1185,10 @@ power state, not the chats: it is the status bar's.
 
 ## Question pages
 
-`questions/` holds what question pages stand on
-([ADR-0055](../adr/0055-question-pages.md)). Nothing calls it yet: no tool takes a
-page, no window shows one and nothing is sent.
+`questions/` holds question pages: their form and store
+([ADR-0055](../adr/0055-question-pages.md)) and the browser window one is answered in
+([ADR-0057](../adr/0057-question-page-window.md)). Two things are still to come: no tool
+hands a page over, and no control of the window opens one.
 
 **The form** (`questions/page.rs`). `read` takes the arguments as a tool gets
 them, `requestKey`, `language`, `title`, `saveLabel`, `sendLabel` and `rows`, and
@@ -1222,14 +1223,14 @@ writes the pixels into a new PNG.
 
 **The store** (`questions/store.rs`) is the window process's, in
 `<data>/question-pages/`, a folder for each page. Its id is a digest of the
-environment, the chat and the `requestKey`, so a page sent again is found
-without a search:
+environment, the chat, its conversation and the `requestKey`, so a page sent again
+is found without a search:
 
 | File | |
 | --- | --- |
 | `page.json` | the page, the chat that asked and when; written last, so a folder without it and without answers is a page that was never kept, and goes |
 | `picture-<n>.png` | its pictures; the page has a digest of each |
-| `state.json` | when it was last opened, whether it is pinned, the revision last sent and the one being sent, and a count of its writes |
+| `state.json` | when it was last opened, whether it is pinned, the revision last sent, the one being sent and the name its send has at the core, and a count of its writes |
 | `answers-<revision>.json` | all the answers as they were at that edit: the newest two, the ones last sent and the ones being sent |
 | `removed` | the page is being taken away; the next look goes on with it |
 
@@ -1272,8 +1273,52 @@ without a search:
 - The caller says which chat asks, from the hub's record of it. There is one `Store`
   for a data folder, in the window's process alone.
 
-Tests: `questions/tests/`, which ends a run after each step of each call, and the
+Tests: `questions/tests/form.rs` and `keeping.rs`, which ends a run after each step of each call, and the
 fuzz target `question_page` ([testing](../testing.md#fuzzing)).
+
+**An open page** (`questions/pages.rs`). The window calls one command,
+`open_question_page` with a page's id (`native/question_pages.rs`, which has the chat's
+name, account and environment, and the way to its core). `Pages::open` blocks until the
+page is there or did not come, and answers `opened`, `noBrowser` or `failed` with words
+for the person. `noBrowser` is for a dialog that says so and offers the default
+browser; only a second call with `defaultBrowser: true` uses that.
+
+| Step | Where |
+| --- | --- |
+| a listener on `127.0.0.1`, a port of the system's choice, and a ticket | `pages.rs` `expect` |
+| Edge, else Chrome, by its place and signer; suspended, into a job, a new profile in `<data>/question-browser/` | `browser.rs` |
+| the document, with the ticket in it, to a process of that job alone | `serve.rs` |
+| `/claim` trades the ticket for a secret, ends any other window of the page and gives its content | `pages.rs` `claim` |
+| `/save` with every change, all answers and the edit's number; "saved" once it is on disk | `save`, `store.rs` |
+| `/look` waits up to 20 s for news: the chat's name, whether it can be reached, the theme, the send; every 4 s it looks whether the page is still there and its answers are its own | `look` |
+| `/take-back`, `/arrived`, `/not-arrived`: the person's word on the send it names | `deliver.rs` `word` |
+| `/send` saves, then `deliver.rs` marks the send, hands one message to the core (`submission`) and asks after it by its name | `send`, `set_off` |
+| the window closes: the listener goes; once the job is empty, the profile | `keep`, `turn` |
+
+- `Pages::open` waits for a browser whose ticket was traded until its page is read (`Entry`), and says why
+  where it was not, after two minutes at most. One that did not come is ended, its visit, listener and profile go,
+  and its claim, if one is still at work, takes the page over from no other window. The page waits for its claim longer than that.
+- The chat's name and account are the window's own list's (`question_pages::listed`), or the disk's until that has
+  come in this run. `Listed::Unread` is a list that says nothing: the place last known stays.
+- The page sends its answers as they were at the press. After a request that broke it sends no answers
+  until a `/look` was answered, and it offers a send that failed again once all is saved.
+- A page is over (`Over`) once it was opened again, its answers or the page changed in the
+  store, Tonarius closes, or nobody asked for it for three minutes of the process's own time. It says which, takes no
+  more answers, and says so if something in it is not saved. It never connects again by itself.
+- A send of a chat that is not in the list or not reachable is refused, with the answers saved. One
+  the core cannot tell about is looked for ten times, and then rests on the person's **They arrived** or **They did not
+  arrive**, as one does at once whose environment was removed. A send that ended with nothing typed is given up at the
+  core before another may go. The core's last word stays in memory until the store has it. `resume` takes up at the start what a run left on its way. With no page open, a send
+  that did not arrive is told by a notification.
+- `questions/web/` is one document with its style and script, and nothing it loads but pictures. The
+  palette is the one of `theme.rs`, by hand. Tonarius's words are English and marked `lang="en"`; the
+  agent's have the page's language, whose direction the layout takes.
+- Off Windows no browser is looked for, and every page is for the default one.
+
+Tests: `questions/tests/opening.rs` speaks to the listener as a page and as what is none;
+`window.rs` opens pages in the Edge and Chrome of GitHub's Windows runners and drives them, with the keyboard and by the
+names a screen reader gets, and runs `page.js` in them, which plays a Tonarius that does not answer or cannot save. It starts no
+browser anywhere else.
 
 ## What waits for the person
 

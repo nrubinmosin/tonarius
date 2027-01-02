@@ -1,5 +1,5 @@
 use crate::editor::{arguments, resolve, BLANK};
-use std::ffi::OsString;
+use crate::pty::without_tonarius_env;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -34,14 +34,6 @@ pub(super) fn launch(setting: &str, path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     let result = spawn(command);
     result.map_err(|error| error.to_string())
-}
-
-/// Takes Tonarius's own variables out of what the editor inherits, whichever way
-/// they are spelled: Windows reads no case in a name.
-fn without_tonarius_env(command: &mut Command, inherited: impl Iterator<Item = OsString>) {
-    for key in inherited.filter(|key| key.to_string_lossy().to_uppercase().starts_with("TONARIUS_")) {
-        command.env_remove(key);
-    }
 }
 
 #[cfg(windows)]
@@ -237,7 +229,7 @@ mod tests {
         let mut command = Command::new("code");
         let inherited =
             ["PATH", "TONARIUS_DEV_TOKEN", "tonarius_dev_folder", "TONARIUS_", "TONARIUS", "TONARIUSX_A", "MY_TONARIUS_A", "TONAR"];
-        without_tonarius_env(&mut command, inherited.into_iter().map(OsString::from));
+        without_tonarius_env(&mut command, inherited.into_iter().map(std::ffi::OsString::from));
         assert!(command.get_envs().all(|(_, value)| value.is_none()), "taken out, not set");
         let mut removed: Vec<_> = command.get_envs().map(|(key, _)| key.to_str().unwrap().to_lowercase()).collect();
         removed.sort();

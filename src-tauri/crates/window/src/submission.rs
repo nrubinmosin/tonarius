@@ -116,6 +116,43 @@ pub enum Refusal {
     Late,
 }
 
+/// What the person is told of a send that came to rest without being known to
+/// have arrived.
+pub const STANDING: &str = "Your answers stand in the chat's prompt, not sent yet. Press Enter there, or delete them there. Otherwise the next \
+                            message Tonarius puts into the chat sends them along.";
+pub const UNSURE: &str = "Tonarius cannot tell whether your answers arrived. Look into the chat before you send them again.";
+
+/// What the person is told a submission waits for.
+pub fn waits(why: Waits) -> &'static str {
+    match why {
+        Waits::Turn => "Your answers go in next.",
+        Waits::Working => "The chat is at work. Your answers go in once its turn is over.",
+        Waits::Dialog => "The chat's CLI shows a dialog. Your answers go in once you have dealt with it.",
+        Waits::Draft => "There is unsent text in the chat's prompt. Your answers go in once it is sent or deleted.",
+        Waits::Typing => "You typed in the chat just now. Your answers go in a moment after that.",
+        Waits::Starting => "The chat is starting. Your answers go in once its prompt is there.",
+        Waits::Away => "The chat is not running. Your answers go in if it is back within a minute, else they stay here unsent.",
+        Waits::OutOfView => "The chat's prompt is not in view. Close what covers it, and your answers go in.",
+        Waits::Conversation => "Tonarius cannot tell yet which conversation the chat is in. Your answers wait until it can.",
+        Waits::Stopping => "Tonarius is stopping, or cannot read its settings. Your answers wait until that is over.",
+        Waits::Unsaved => "Tonarius cannot save its files now, and types nothing it could not remember. Your answers wait.",
+    }
+}
+
+/// What the person is told of one that was not typed.
+pub fn refused(why: Refusal) -> &'static str {
+    match why {
+        Refusal::NotRunning => "Nothing was sent: the chat is not running. Open it and send again.",
+        Refusal::OtherConversation => "Nothing was sent: the chat is in another conversation now than the one that asked.",
+        Refusal::NoFile => "Nothing was sent: a message this long goes in as a file, which Tonarius could not write.",
+        Refusal::Unsaved => "Nothing was sent: Tonarius could not save the message first.",
+        Refusal::Full => "Nothing was sent: too many answers wait for this chat already.",
+        Refusal::NotPlain => "Nothing was sent: the message has something in it that Tonarius does not type into a chat.",
+        Refusal::Changed => "Nothing was sent: the answers changed on their way. Send again.",
+        Refusal::Late => "Nothing was sent: Tonarius could not read its saved messages in time. Send again.",
+    }
+}
+
 /// The most of one report's answers that is kept, in bytes of text
 /// (`KeptAnswers::len`): more could not be read again. Less in this crate's
 /// tests, which draw it.
@@ -264,6 +301,39 @@ pub fn reply(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| closed(format!("{REPLY}{text}")))
 }
 
+/// The answer to one item of a question page (questions/ in tonarius_lib), by the
+/// ids the agent gave the item and its options.
+#[derive(Clone, Copy, Debug)]
+pub struct PageAnswer<'a> {
+    pub item: &'a str,
+    pub option: Option<&'a str>,
+    pub words: &'a str,
+}
+
+/// The one message for the answers on a question page: which page, which
+/// revision of them and which one they take the place of, then an answer a
+/// line, and the items left open. It has the person's words and the ids in it,
+/// and none of the page's other text: that is the agent's, and is not to come
+/// back to it as the person's.
+pub fn page_answers(page: &str, revision: u64, before: Option<u64>, answers: &[PageAnswer<'_>], open: &[&str]) -> String {
+    let mut text = format!("My answers to question page {page}, revision {revision}:");
+    if let Some(before) = before {
+        text += &format!("\nThey take the place of all those of revision {before}.");
+    }
+    for answer in answers {
+        let words = plain(answer.words).split('\n').collect::<Vec<_>>().join("\n    ");
+        text += &match (answer.option, words.is_empty()) {
+            (Some(option), true) => format!("\n- {} = {option}", answer.item),
+            (Some(option), false) => format!("\n- {} = {option}; comment: {words}", answer.item),
+            (None, _) => format!("\n- {}: {words}", answer.item),
+        };
+    }
+    if !open.is_empty() {
+        text += &format!("\nNot answered: {}.", open.join(", "));
+    }
+    closed(text)
+}
+
 /// Whether `text` can only be read as a message by a CLI's composer, typed or
 /// pasted with an Enter after it: no key in it, no command, nothing it would
 /// complete.
@@ -353,6 +423,29 @@ mod tests {
         assert_eq!(reply("Take @src/main.rs first.").unwrap(), "Reply: Take @src/main.rs first.");
         assert_eq!(reply(" \u{1b} \r\n"), None);
         assert!(!inert("") && !inert(" a b") && !inert("a b\n") && !inert("a\rb c") && !inert("a\tb c"));
+    }
+
+    #[test]
+    fn a_pages_answers_name_their_revision_and_hold_no_text_of_the_pages() {
+        let of = |item, option, words| PageAnswer { item, option, words };
+        let list = [of("bed", Some("south"), ""), of("seeds", None, "Forty.\r\n\r\nNot more."), of("spade", Some("no"), "\tThe handle.")];
+        let said = page_answers("0f0f", 3, Some(1), &list, &["hoe", "rake"]);
+        let lines = [
+            "My answers to question page 0f0f, revision 3:",
+            "They take the place of all those of revision 1.",
+            "- bed = south",
+            "- seeds: Forty.",
+            "    ",
+            "    Not more.",
+            "- spade = no; comment: The handle.",
+            "Not answered: hoe, rake.",
+        ];
+        assert_eq!(said, lines.join("\n"));
+        assert_eq!(page_answers("0f0f", 1, None, &list[..1], &[]), "My answers to question page 0f0f, revision 1:\n- bed = south");
+        for hard in ["/clear", "see @notes", "one\\", "\u{1b}[201~\r/exit\r", "a\u{9b}x\u{7f}", "!ls"] {
+            let said = page_answers("0f0f", 1, None, &[of("seeds", None, hard)], &[]);
+            assert!(inert(&said), "{hard:?}: {said:?}");
+        }
     }
 
     #[test]

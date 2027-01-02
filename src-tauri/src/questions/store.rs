@@ -6,7 +6,7 @@
 //! | --- | --- |
 //! | `page.json` | the page and where it came from, written once and last, so that a page is there whole or not at all |
 //! | `picture-<n>.png` | its pictures, from 1, in its order |
-//! | `state.json` | when it was last opened, whether it is pinned, which answers were sent and which are being sent; with a count of its writes |
+//! | `state.json` | when it was last opened, whether it is pinned, which answers were sent, which are being sent and as which submission; with a count of its writes |
 //! | `answers-<revision>.json` | the answers, all of them in each; the newest two, the ones last sent and the ones being sent |
 //! | `removed` | the page is being taken away: what is left of it goes at the next look |
 //!
@@ -70,16 +70,26 @@ const WEIGHT_MAX: u64 = PAGE_MAX + STATE_MAX + (PICTURES_MAX * KEPT_MAX + (UNSUR
 const ASKER_MAX: usize = 256;
 
 /// The chat that asks, by what tells it from any other for good: a page is
-/// kept under it, and the same `requestKey` of two chats is two keys. Neither
-/// is looked up here: the caller vouches for both, from the hub's own record of
-/// the session and never from the tool's arguments. A page whose chat or
-/// environment is gone stays as it was.
+/// kept under it, and the same `requestKey` of two chats, or of two
+/// conversations in one, is two keys. None is looked up here: the caller
+/// vouches for them, from the hub's own record of the session and never from
+/// the tool's arguments. A page whose chat or environment is gone stays as it
+/// was.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Asker {
     /// The id of a Docker environment, as this PC has it; None for This PC.
     pub environment: Option<String>,
     pub chat: String,
+    /// The one the page was asked in, as `submission::Ask::Send` names it:
+    /// answers go into no other.
+    pub conversation: String,
+}
+
+impl Asker {
+    pub fn is_same_chat(&self, other: &Asker) -> bool {
+        (&self.environment, &self.chat) == (&other.environment, &other.chat)
+    }
 }
 
 /// The person's answer to one item.
@@ -156,6 +166,8 @@ pub(crate) struct Row {
     /// There are answers, or changes to them, that did not reach the chat as
     /// far as is known (`unsent`).
     pub unsent: bool,
+    /// Some are on their way, as far as is known.
+    pub sending: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -187,6 +199,8 @@ pub(crate) struct Opened {
     /// `mark_sent` nor `give_up_sending` came after it: it may have reached the
     /// chat or not.
     pub sending: Option<(u64, Option<Vec<Answer>>)>,
+    /// What that send is named to the chat's core.
+    pub submission: Option<String>,
     pub opened: u64,
     pub pinned: bool,
 }
@@ -217,6 +231,17 @@ struct State {
     sent: u64,
     /// The one being sent, 0 for none.
     sending: u64,
+    /// The name of that send, as `mark_sending` made it up.
+    submission: Option<String>,
+}
+
+impl State {
+    /// The send of `revision` is over, if that is the one.
+    fn over(&mut self, revision: u64) {
+        if self.sending == revision {
+            (self.sending, self.submission) = (0, None);
+        }
+    }
 }
 
 /// `answers-<revision>.json`.
@@ -268,7 +293,7 @@ pub(super) struct Room {
 /// There is one for a data folder, in the window's process alone: its lock is
 /// what keeps two calls apart, and another process's would not know of it.
 pub(crate) struct Store {
-    data: PathBuf,
+    pub(super) data: PathBuf,
     room: Room,
     one: Mutex<()>,
 }
@@ -465,7 +490,7 @@ fn page_of(dir: &Dir) -> io::Result<Found<Kept>> {
 /// A state that does not read is that of a pinned page with nothing sent: both
 /// keep it here.
 fn state_of(dir: &Dir) -> io::Result<State> {
-    let lost = State { count: 0, opened: 0, pinned: true, sent: 0, sending: 0 };
+    let lost = State { count: 0, opened: 0, pinned: true, sent: 0, sending: 0, submission: None };
     Ok(read_sealed(dir, STATE, STATE_MAX)?.whole().unwrap_or(lost))
 }
 
@@ -483,9 +508,13 @@ fn revisions(dir: &Dir) -> io::Result<Vec<(u64, EntryKind)>> {
     Ok(taken)
 }
 
+fn highest(taken: &[(u64, EntryKind)], state: &State) -> u64 {
+    taken.last().map_or(0, |(number, _)| *number).max(state.sent).max(state.sending)
+}
+
 fn answers_of(dir: &Dir, state: &State) -> io::Result<Current> {
     let taken = revisions(dir)?;
-    let highest = taken.last().map_or(0, |(number, _)| *number).max(state.sent).max(state.sending);
+    let highest = highest(&taken, state);
     let mut current = Current { last: Revision { revision: 0, base: 0, saved: 0, answers: Vec::new() }, highest };
     for (number, _) in taken.into_iter().rev() {
         if let Some(last) = revision(dir, number)? {
@@ -631,7 +660,7 @@ impl Store {
     /// room this one is refused: none that is kept goes for it. That `asker` is
     /// the chat that asks is the caller's word, and not looked at here.
     pub fn keep(&self, asker: &Asker, page: &Submission) -> Result<Receipt, Problem> {
-        let parts = asker.environment.iter().chain([&asker.chat]);
+        let parts = asker.environment.iter().chain([&asker.chat, &asker.conversation]);
         if parts.clone().any(|part| part.is_empty() || part.len() > ASKER_MAX) {
             return Err(Problem::Unfit("the chat that asks has no proper name"));
         }
@@ -640,7 +669,7 @@ impl Store {
         // By what makes it the same page, so that it is found without a look
         // at the others.
         let mut id = Sha256::new();
-        for part in [asker.environment.as_deref().unwrap_or_default(), &asker.chat, &page.key] {
+        for part in [asker.environment.as_deref().unwrap_or_default(), &asker.chat, &asker.conversation, &page.key] {
             id.update((part.len() as u64).to_le_bytes());
             id.update(part);
         }
@@ -665,7 +694,7 @@ impl Store {
         if kept.len() as u64 > PAGE_MAX {
             return Err(Problem::Unfit("the page is too large"));
         }
-        let state = seal(&State { count: 1, opened: now, pinned: false, sent: 0, sending: 0 })?;
+        let state = seal(&State { count: 1, opened: now, pinned: false, sent: 0, sending: 0, submission: None })?;
         let needs = (kept.len() + state.len() + page.pictures.iter().map(Vec::len).sum::<usize>()) as u64 + ANSWERS_ROOM;
         tidy_in(&root)?;
         let (mut all, mut environment) = (needs, needs);
@@ -703,14 +732,14 @@ impl Store {
         let Some(root) = self.root(false)? else { return Ok(Vec::new()) };
         let mut rows = Vec::new();
         for id in ids(&root)? {
-            let unread = |id| Row { id, page: None, opened: 0, pinned: true, revision: 0, unsent: true };
+            let unread = |id| Row { id, page: None, opened: 0, pinned: true, revision: 0, unsent: true, sending: false };
             let row = match page_dir(&root, &id) {
                 Ok(None) => continue,
                 Ok(Some(dir)) => row(&dir, &id).unwrap_or_else(|_| unread(id)),
                 Err(_) if is_gone(&root, &id) => continue,
                 Err(_) => unread(id),
             };
-            if asker.is_none_or(|asker| row.page.as_ref().is_some_and(|page| page.asker == *asker)) {
+            if asker.is_none_or(|asker| row.page.as_ref().is_some_and(|page| page.asker.is_same_chat(asker))) {
                 rows.push(row);
             }
         }
@@ -724,6 +753,13 @@ impl Store {
         let _one = self.lock();
         let (_, dir) = self.there(id)?;
         opened(&dir)
+    }
+
+    /// The highest revision of its answers there is, as `save` counts.
+    pub fn highest(&self, id: &str) -> Result<u64, Problem> {
+        let _one = self.lock();
+        let (_, dir) = self.there(id)?;
+        Ok(highest(&revisions(&dir)?, &state_of(&dir)?))
     }
 
     /// Saves the person's answers, all of them as they are now, made from the
@@ -777,15 +813,20 @@ impl Store {
 
     /// To be called before these answers go to the chat: they stay as they are,
     /// however many edits come, until `mark_sent` or `give_up_sending`. One
-    /// revision at a time; the same one again is a second try.
-    pub fn mark_sending(&self, id: &str, revision: u64) -> Result<(), Problem> {
+    /// revision at a time. Returns the name of the send, on disk before it is
+    /// used: the same revision again is the same send, under the same name, so
+    /// that the chat's core can tell that it had it already.
+    pub fn mark_sending(&self, id: &str, revision: u64) -> Result<String, Problem> {
         let _one = self.lock();
         let (_, dir) = self.there(id)?;
         sendable(&dir, revision)?;
-        if ![0, revision].contains(&state_of(&dir)?.sending) {
+        let State { sending, submission, .. } = state_of(&dir)?;
+        if ![0, revision].contains(&sending) {
             return Err(Problem::Unfit("other answers are still being sent"));
         }
-        change(&dir, |state| state.sending = revision)
+        let name = submission.filter(|_| sending == revision).unwrap_or_else(|| crate::secret::random_hex(16));
+        change(&dir, |state| (state.sending, state.submission) = (revision, Some(name.clone())))?;
+        Ok(name)
     }
 
     /// These answers reached the chat. What was saved since is unsent.
@@ -795,13 +836,13 @@ impl Store {
         sendable(&dir, revision)?;
         change(&dir, |state| {
             state.sent = state.sent.max(revision);
-            state.sending = if state.sending == revision { 0 } else { state.sending };
+            state.over(revision);
         })
     }
 
     /// These answers did not reach the chat, and are not being sent any more.
     pub fn give_up_sending(&self, id: &str, revision: u64) -> Result<(), Problem> {
-        self.change(id, |state| state.sending = if state.sending == revision { 0 } else { state.sending })
+        self.change(id, |state| state.over(revision))
     }
 
     fn change(&self, id: &str, change_it: impl FnOnce(&mut State)) -> Result<(), Problem> {
@@ -969,6 +1010,7 @@ fn row(dir: &Dir, id: &str) -> io::Result<Row> {
         pinned: state.pinned,
         revision: answers.highest,
         unsent: unsent(&state, &answers),
+        sending: state.sending != 0,
     })
 }
 
@@ -1002,6 +1044,7 @@ fn opened(dir: &Dir) -> Result<Opened, Problem> {
         recovered: highest > last.revision,
         sent,
         sending,
+        submission: state.submission,
         opened: state.opened,
         pinned: state.pinned,
     })

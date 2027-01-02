@@ -1590,6 +1590,27 @@ fn the_core_is_told_the_chats_names_and_boards(cx: &mut TestAppContext) {
     assert_eq!(told(&w).len(), n + 4);
 }
 
+/// A question page shows its chat as this list has it, and not as the disk does
+/// a while later. A list that has not come says nothing.
+#[gpui::test]
+fn a_question_page_knows_its_chat_as_the_list_does(cx: &mut TestAppContext) {
+    use crate::question_pages::listed;
+    let target = crate::identity::Target::Docker(crate::identity::EnvironmentId::try_from("9e".repeat(16)).unwrap());
+    let chat = |id: &str| listed(&target, id);
+    assert_eq!(chat("c-parser"), None);
+    let kept = demo::kept(&demo::chats_state(2, true));
+    let mut w = open_as(cx, kept, up(), json!([]), |host| *host.target.lock().unwrap() = target.clone());
+    let state = w.state();
+    for c in state.chats() {
+        let known = chat(&c.id).unwrap().unwrap();
+        assert_eq!((&known.name, known.provider, &known.account), (&c.name, c.provider, &c.account));
+    }
+    w.ws(|w, cx| w.rename("c-parser", "Parser, renamed", cx));
+    assert_eq!(chat("c-parser").unwrap().unwrap().name, "Parser, renamed");
+    w.ws(|w, cx| w.remove_chat("c-parser", cx));
+    assert_eq!(chat("c-parser"), Some(None));
+}
+
 /// With no chat to look at, no timer runs at all; a chat added is looked at
 /// from then on.
 #[gpui::test]

@@ -438,6 +438,42 @@ any message. Enter writes a new line; Tab goes to the next field.
 - If the answers stand in the chat's prompt unsent, press Enter there or delete them. The
   next message that Tonarius puts into the chat sends them along.
 
+#### Question pages
+
+A question page is a longer list of questions that an agent lays out, with
+options, recommendations and pictures. Agents cannot make one yet.
+
+A page opens when you click it, never by itself, in a window of Microsoft Edge or Google
+Chrome without tabs or an address bar. That window has none of your cookies,
+sign-ins or extensions. With neither browser on the PC, Tonarius says so and can use your
+default browser instead, whose extensions can read the page. On macOS it is
+always the default browser. While Tonarius runs as administrator it opens no page.
+
+- The line under the buttons says which chat and account the answers go to, and which
+  Docker environment the chat is in. These words are Tonarius's. The title, the questions and
+  the captions of the two buttons are the agent's, in the chat's language.
+- Choose an option, write a comment, or both. **Clear** takes an option back.
+  **Next unanswered** goes to the next question that is open; in a wide window all
+  of them are listed at the side. A click makes a large picture larger.
+- Each answer is saved as you give it. The line at the bottom says when it is. You can
+  close the window and go on another day.
+- The first button saves. The second saves and sends your answers into the chat as one message of
+  yours, which waits while the chat is at work, as the sheet's does; **Take back**
+  stops it until then. You can answer more and send again: the message says that it takes the place of the
+  one before.
+- What is sent is what the page showed as you pressed. A word you write after that is saved, and goes with
+  the next send.
+- If a chat is not connected or gone, nothing is sent and your answers stay saved. The line under the
+  buttons says so before you press. If a send fails, the page says it and offers **Send again**.
+- Tonarius looks for your answers in the chat for some seconds. If it cannot tell whether they arrived, look into
+  the chat, then press **They arrived** or **They did not arrive**.
+- If Tonarius does not answer, the page says so, keeps what you write and saves it once Tonarius is back. It asks for some
+  seconds.
+- A page is open in one window. Open it again, and the older window says that you go on
+  in the newer one. A page that lost Tonarius, because it was closed or the connection
+  broke, says so too. Open it again from Tonarius; if a last change was not saved, the page
+  says that, and you can copy it from there.
+
 ## The status bar
 
 The row along the foot of the native window says what Tonarius is doing and what

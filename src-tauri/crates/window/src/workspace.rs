@@ -870,6 +870,7 @@ impl Workspace {
         }
         cx.notify();
         self.tell_names(cx);
+        crate::question_pages::list(self.host.binding().target, &self.state);
         self.poll(cx);
         self.settle_openings(cx);
     }
@@ -1705,6 +1706,7 @@ impl Workspace {
         // A chat added, renamed or moved: the core is told, and its session
         // is looked at from now on.
         self.tell_names(cx);
+        crate::question_pages::list(self.host.binding().target, &self.state);
         self.schedule(cx);
         let critical = self.saver.last_key.as_ref() != Some(&self.state.critical_key());
         let now = cx.background_executor().now();

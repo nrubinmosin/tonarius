@@ -113,6 +113,8 @@ struct Links {
     workspaces: HashMap<EnvironmentId, Workspace>,
     busy: HashMap<EnvironmentId, Maintenance>,
     checking: HashMap<EnvironmentId, Check>,
+    /// Those of the last registry that read; None before the first.
+    registered: Option<HashSet<EnvironmentId>>,
     /// Until when a replaced guest may still be coming back. Its failed
     /// attempts to connect are not shown before then.
     settling: HashMap<EnvironmentId, Instant>,
@@ -524,6 +526,71 @@ pub(super) fn attached(binding: &Binding) -> bool {
     }
 }
 
+/// An environment as a question page tells of it.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Seen {
+    /// Nothing where the registry has none.
+    pub name: String,
+    /// Its core answers.
+    pub up: bool,
+    /// It was removed, and not only not heard of yet.
+    pub gone: bool,
+}
+
+pub(super) fn seen(id: &str) -> Seen {
+    seen_in(&links(), id)
+}
+
+fn seen_in(all: &Links, id: &str) -> Seen {
+    let Ok(id) = EnvironmentId::try_from(id.to_owned()) else { return Seen::default() };
+    match all.workspaces.get(&id) {
+        Some(workspace) => Seen {
+            name: workspace.container.names[0].clone(),
+            up: workspace.link.as_ref().is_some_and(|link| link.state().state == "up"),
+            gone: false,
+        },
+        None => {
+            let gone = !all.busy.contains_key(&id) && all.registered.as_ref().is_some_and(|ids| !ids.contains(&id));
+            Seen { gone, ..Seen::default() }
+        }
+    }
+}
+
+#[test]
+fn an_environment_is_gone_once_a_registry_without_it_has_read() {
+    let id = EnvironmentId::try_from("a".repeat(32)).unwrap();
+    let other = EnvironmentId::try_from("b".repeat(32)).unwrap();
+    let mut all = Links::default();
+    assert!(!seen_in(&all, id.as_str()).gone, "nothing was read yet");
+    all.registered = Some([id.clone(), other.clone()].into());
+    assert!(!seen_in(&all, id.as_str()).gone, "it has no workspace yet");
+    all.registered = Some([other].into());
+    all.busy.insert(id.clone(), Maintenance::ConfirmingRemoval(Vec::new()));
+    assert!(!seen_in(&all, id.as_str()).gone, "its removal is not sure");
+    all.busy.clear();
+    assert!(seen_in(&all, id.as_str()).gone);
+    assert_eq!(seen_in(&all, "no id"), Seen::default());
+}
+
+/// The link of the environment, with what stands for it now.
+fn standing(id: &str) -> Option<(Arc<GuestLink>, Binding)> {
+    let all = links();
+    let (_, workspace) = all.workspaces.iter().find(|(known, _)| known.as_str() == id)?;
+    let link = workspace.link.clone()?;
+    let binding = link.binding(workspace.serial);
+    Some((link, binding))
+}
+
+pub(super) fn binding(id: &str) -> Option<Binding> {
+    standing(id).map(|(_, binding)| binding)
+}
+
+/// Asks the environment's core a command for the window's process itself.
+pub(super) fn request(id: &str, cmd: String, args: Value, within: Duration) -> Result<Value, String> {
+    let (link, binding) = standing(id).ok_or(tonarius_window::identity::GUEST_NOT_CONNECTED)?;
+    link.request(&binding, cmd, args, Some(within))
+}
+
 /// Whether `name` is the environment's own container, by a name or its id.
 pub(super) fn is_container(id: &str, serial: u64, name: &str) -> bool {
     let Ok(id) = EnvironmentId::try_from(id.to_owned()) else { return false };
@@ -687,6 +754,7 @@ fn reconcile(inbox: &Mailbox, authority: &Binding, changes: u64, snapshot: &Valu
         return false;
     }
     all.changes += 1;
+    all.registered = Some(ids.iter().chain(&pending).cloned().collect());
     all.stopped.retain(|id| ids.contains(id));
     all.checking.retain(|id, _| ids.contains(id));
     for (row, id) in rows.iter().zip(&ids) {

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="google" content="notranslate">
+<title>Tonarius · Question page</title>
+<style>/*style*/</style>
+</head>
+<body translate="no" data-ticket="{ticket}">
+<header class="bar">
+  <div class="progress"><strong id="answered"></strong><progress id="meter" max="1" value="0" aria-labelledby="answered"></progress><button type="button" class="link" id="next">Next unanswered</button></div>
+  <div class="buttons"><button type="button" class="btn" id="save"></button><button type="button" class="btn on" id="send"></button></div>
+</header>
+<section class="origin" aria-label="Where the answers go">
+  <strong>Agent questions</strong>
+  <span>Chat: <b id="chat"></b></span>
+  <span>Account: <b id="account"></b></span>
+  <span id="inside">Docker environment: <b id="environment"></b></span>
+  <span id="goes">Answers go to this chat.</span>
+</section>
+<div class="scroll" id="scroll">
+  <div class="layout" id="layout">
+    <nav id="index" aria-label="Sections"></nav>
+    <main id="page">
+      <h1 id="title"></h1>
+      <div id="news" role="status"></div>
+      <div id="sections"></div>
+    </main>
+  </div>
+  <p class="shut" id="shut" role="alert"></p>
+</div>
+<footer id="foot"></footer>
+<script>/*script*/</script>
+</body>
+</html>

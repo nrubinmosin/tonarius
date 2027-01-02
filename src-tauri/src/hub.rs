@@ -343,17 +343,17 @@ fn on_hook(chat_id: &str, job: &str, body: &str) -> u16 {
     204
 }
 
-struct Head {
-    method: String,
-    path: String,
+pub(crate) struct Head {
+    pub method: String,
+    pub path: String,
     /// Names lowercased, values as text.
-    headers: Vec<(String, String)>,
+    pub headers: Vec<(String, String)>,
     /// The body's length: `Content-Length`, or 0 without one.
-    content_length: usize,
+    pub content_length: usize,
 }
 
 impl Head {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
     }
 }
@@ -370,7 +370,7 @@ fn unsupported(what: &str) -> io::Error {
 /// The request line and headers, up to `HEAD_MAX` bytes, parsed by
 /// `httparse`; what follows them stays in the reader. An error of kind
 /// `Unsupported` for a body framed other than by one `Content-Length`.
-fn read_head(r: &mut impl BufRead) -> io::Result<Head> {
+pub(crate) fn read_head(r: &mut impl BufRead) -> io::Result<Head> {
     let mut raw = Vec::new();
     loop {
         let left = HEAD_MAX.saturating_sub(raw.len()) as u64;
@@ -418,7 +418,7 @@ fn read_head(r: &mut impl BufRead) -> io::Result<Head> {
 
 /// The body of `Content-Length` bytes, refused past `max` with an error of
 /// kind `FileTooLarge` before any of it is read.
-fn read_body(r: &mut impl BufRead, head: &Head, max: usize) -> io::Result<Vec<u8>> {
+pub(crate) fn read_body(r: &mut impl BufRead, head: &Head, max: usize) -> io::Result<Vec<u8>> {
     if head.content_length > max {
         return Err(io::Error::new(io::ErrorKind::FileTooLarge, "body too large"));
     }

@@ -141,7 +141,7 @@ there after the start are private from creation (a protected DACL given by
 `secret::own_dir`, which what is put in the folder takes over: the library,
 its backups and conflicts, `agents`, the managed CLIs' `claude-cli` and
 `codex-cli` with the binaries they download, `tied-jobs`, `unread-records`,
-`question-pages` (which is not used at all where it is open to others, B2-S20),
+`question-pages` and `question-browser` (neither is used at all where it is open to others, B2-S20, B12-S4),
 `environment-cores`,
 `nvidia-profile.lock`; settings, logs, `agents.jsonl`, `helpers.json`,
 `chat-ties.json` and the `.since.json` beside each, notes, the library with its blobs and backups, the native

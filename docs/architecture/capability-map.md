@@ -41,8 +41,10 @@ settings a chat reads, which it changes and which stay the person's.
 ## Gaps in the window
 
 The rows below whose **In the window** cell says `gap`: the two choices
-on updates, which the core keeps and obeys and no page shows yet.
+on updates, which the core keeps and obeys and no page shows yet, and the
+opening of a question page, which no list shows yet.
 
+- `open_question_page`
 - `update_settings`
 - `set_cli_updates`
 - `set_app_updates`
@@ -217,6 +219,7 @@ The commands the window's host answers itself (`native.rs` and `native/`).
 | `open_text_file_editor` | Opens the viewed file in the editor | the viewer's **Open in editor**; the core banner's **Open the file** (Tonarius's settings file) | none: desktop launchers are not endpoint commands (threat model B2) | This PC |
 | `pane_repository` | Reads the repository a pane's folder is in | none: automatic in the pane header (window crate `board/`) | none: it labels the window's own pane (window crate `board/`) | This PC |
 | `open_pane_folder` | Opens a pane's folder | a pane's menu → **Open folder** | none: desktop launchers are not endpoint commands (threat model B2) | This PC |
+| `open_question_page` | Opens a question page in a browser window of its own, where it is answered and sent | gap | none: a page opens on the person's click alone (ADR-0057) | This PC |
 | `update_check` | Looks for a Tonarius update | Settings → Updates → **Check all** | none: the window looks and keeps the answer, and the core is not told (ADR-0050) | This PC |
 | `update_download` | Downloads it | **Update…** → **Download and install** | none: the window's updater, whose next step stops the person's chats (ADR-0050) | This PC |
 | `update_install` | Installs it and restarts | **Download and install**, **Retry**, **Install anyway** | none: it stops the person's chats (threat model §3) | This PC |

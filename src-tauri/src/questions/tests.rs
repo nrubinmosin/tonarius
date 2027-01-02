@@ -3,6 +3,9 @@
 
 mod form;
 mod keeping;
+mod opening;
+#[cfg(windows)]
+mod window;
 
 use super::page::{self, Submission};
 use super::store::{Answer, Asker, Store};
@@ -83,11 +86,11 @@ fn page(key: &str) -> Submission {
 }
 
 fn local(chat: &str) -> Asker {
-    Asker { environment: None, chat: chat.into() }
+    Asker { environment: None, chat: chat.into(), conversation: "0f".repeat(32) }
 }
 
 fn of(environment: &str, chat: &str) -> Asker {
-    Asker { environment: Some(environment.into()), chat: chat.into() }
+    Asker { environment: Some(environment.into()), ..local(chat) }
 }
 
 fn answer(item: &str, option: &str, words: &str) -> Answer {

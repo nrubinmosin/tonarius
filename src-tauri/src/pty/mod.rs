@@ -47,7 +47,7 @@ pub(crate) use probe::{
 pub(crate) use screen::{sane_title, session_modes, title_from_prompt, AtStart, Caret, CliTitle, Composer, SessionMeta, Stays};
 #[cfg(test)]
 pub(crate) use spawn::observe_claude_exit;
-pub(crate) use spawn::{clean_env, finish_spec};
+pub(crate) use spawn::{clean_env, finish_spec, without_tonarius_env};
 // Golden starts and the fake execute what a start finds of curl.
 #[cfg(all(test, tonarius_test))]
 pub(crate) use screen::read_composer;

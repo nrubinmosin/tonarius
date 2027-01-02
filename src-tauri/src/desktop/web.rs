@@ -19,13 +19,21 @@ pub(crate) fn open(address: &WebAddress) -> Result<(), String> {
 fn open_with(
     address: &WebAddress,
     own: impl FnOnce() -> Result<Vec<Own>, String>,
-    start: impl FnOnce(&WebAddress) -> Result<(), String>,
+    start: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<(), String> {
     if crate::elevation::refusal().is_some() {
         return Err("Tonarius runs as administrator, and so would the browser.".into());
     }
     outside(address, own)?;
-    start(address)
+    start(address.as_str())
+}
+
+/// A question page of this run's own (questions/) in the default browser, which
+/// is to have been agreed to by the person. Its address is this PC's, so it is
+/// made here and is no `WebAddress`. The ticket is in the part that a browser
+/// keeps to itself.
+pub(crate) fn open_page(port: u16, ticket: &str) -> Result<(), String> {
+    start(&format!("http://127.0.0.1:{port}/#{ticket}"))
 }
 
 /// Refuses an address in numbers that is this PC's own or a neighbor's.
@@ -208,13 +216,13 @@ fn shared(ip: IpAddr, mask: &[u8]) -> u8 {
 
 /// No test opens a browser, whatever it calls.
 #[cfg(test)]
-fn start(_: &WebAddress) -> Result<(), String> {
+fn start(_: &str) -> Result<(), String> {
     Err("no browser in a test".into())
 }
 
 #[cfg(all(windows, not(test)))]
-fn start(address: &WebAddress) -> Result<(), String> {
-    let file = windows::core::HSTRING::from(address.as_str());
+fn start(address: &str) -> Result<(), String> {
+    let file = windows::core::HSTRING::from(address);
     super::shell_execute(&mut request(&file)).map_err(|why| format!("Windows: {why}"))
 }
 
@@ -233,7 +241,7 @@ fn request(address: &windows::core::HSTRING) -> windows::Win32::UI::Shell::SHELL
 }
 
 #[cfg(not(any(windows, test)))]
-fn start(address: &WebAddress) -> Result<(), String> {
+fn start(address: &str) -> Result<(), String> {
     told(command(cfg!(target_os = "macos"), address), std::time::Duration::from_secs(5))
 }
 
@@ -263,9 +271,9 @@ fn told(mut command: std::process::Command, limit: std::time::Duration) -> Resul
 }
 
 #[cfg(not(windows))]
-fn command(macos: bool, address: &WebAddress) -> std::process::Command {
+fn command(macos: bool, address: &str) -> std::process::Command {
     let mut command = std::process::Command::new(if macos { "open" } else { "xdg-open" });
-    command.arg(address.as_str());
+    command.arg(address);
     command
 }
 
@@ -291,7 +299,7 @@ mod tests {
         }
         #[cfg(not(windows))]
         for (macos, program) in [(true, "open"), (false, "xdg-open")] {
-            let command = command(macos, &address);
+            let command = command(macos, address.as_str());
             assert_eq!(command.get_program(), program);
             assert_eq!(command.get_args().collect::<Vec<_>>(), [written.as_str()]);
         }

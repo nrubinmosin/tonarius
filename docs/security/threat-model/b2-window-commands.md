@@ -28,7 +28,7 @@ component can race that open (B5). These calls are outside the core and MCP comm
 | I, E, T, D | Terminal text becomes a file path at the native window's host boundary | mitigated (`native/files.rs`, `crates/window/src/term/links.rs`). Hover parses terminal cells and touches no filesystem. A folder goes to the file manager only by a click, after the reader's walk and a check of its names. [B2-S14, with a residual (R16)](#b2-s14-file-links-in-the-terminal) |
 | S | A CLI's or an environment's text in the strip over a pane, which tells of a failed session (`lastOutput`), reads as Tonarius's own words | mitigated (`crates/window/src/term/mod.rs` `failure_strip`, `spelled`). The strip is Tonarius's red bar, so the line opens with Tonarius's own `Last run failed` and the exit code, and the CLI's text follows the colon on that one line, cut at its end, with Tonarius's buttons outside it. [B2-S15, with a residual](#b2-s15-the-strip-over-a-failed-session) |
 | I, E, T | The native window launches an operator-configured editor on an agent-chosen path | mitigated (`native/files.rs` `open_text_file_editor`, `native/files/editor.rs`). Only an explicit click calls this window-owned command: Open in editor, whose only input is the viewed absolute path, or the core banner's Open the file, whose path is Tonarius's own `settings.json` as the core names it (`settings/unread.rs` `settings_unread`). [B2-S16, with a residual (R16)](#b2-s16-open-in-editor) |
-| T, E, D | A question page, which an agent fills, brings markup or a file of another kind to the person, makes the window decode something huge, or fills the drive | mitigated, and not reachable yet: no tool calls it (`questions/page.rs`, `questions/picture.rs`). The form is closed and of plain text, every bound is checked before anything is kept, and a picture is drawn anew. [B2-S20](#b2-s20-question-pages) |
+| T, E, D | A question page, which an agent fills, brings markup or a file of another kind to the person, makes the window decode something huge, or fills the drive | mitigated, and no tool hands one over yet (`questions/page.rs`, `questions/picture.rs`). The form is closed and of plain text, every bound is checked before anything is kept, and a picture is drawn anew. [B2-S20](#b2-s20-question-pages) |
 | T, I, R, D | A question page or the person's answers are lost, changed, mixed up between chats or read by another user | mitigated, with residuals (`questions/store.rs`): an owner-only folder reached by handle, a digest in each file, a revision for each edit, room refused to the new page and never taken from an old one. [B2-S20](#b2-s20-question-pages) |
 
 The account settings editor uses `native/panels.rs` to adapt Read, Check,
@@ -303,9 +303,10 @@ Tests: `file_viewer_bounds_reads_and_preserves_non_utf8_bytes`,
 
 ### B2-S20. Question pages
 
-Nothing calls this yet ([ADR-0055](../../adr/0055-question-pages.md)). What is
-here is what the later calls stand on: who may hand over a page (B3), what an
-environment's chat may say of itself (B10) and what shows a page come with them.
+The form and the store ([ADR-0055](../../adr/0055-question-pages.md)). What shows a
+page and takes its answers is [B12](b12-question-browser.md). No tool hands a page
+over yet: who may (B3), and what an environment's chat may say of itself (B10), come
+with it.
 
 **What an agent hands over.** `questions/page.rs` `read` takes five strings and a
 list of rows, each a JSON array of strings, and refuses any other field, kind, number
@@ -327,7 +328,7 @@ not cut off. What is kept is a new PNG of them, at most 1 MiB.
 owner and open to nobody else (`secret::private_folder`), or no call works. What is in it is
 reached through the folder's handle. A file that is a link, has a second name or is
 open to others is not read. A page's folder is named by a digest of the
-environment, the chat and the `requestKey`, each with its length: no part of it can
+environment, the chat, its conversation and the `requestKey`, each with its length: no part of it can
 be given so as to name another chat's page. Only 32 hex digits are taken as an id.
 Nothing of Tonarius's form is no reason to delete: other files stay, and the page's
 folder with them.

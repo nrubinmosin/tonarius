@@ -43,6 +43,27 @@ impl Job {
         !keep::active(self.0).is_ok_and(|count| count == 0)
     }
 
+    /// Whether the process `pid` is in it now. No where Windows does not say.
+    pub(crate) fn holds(&self, pid: u32) -> bool {
+        let mut inside = windows::core::BOOL(0);
+        // SAFETY: the process handle is opened and closed here; the job's is
+        // open for as long as `self` lives, and `inside` is writable.
+        unsafe {
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+            let read = IsProcessInJob(process, Some(self.0), &mut inside);
+            let _ = CloseHandle(process);
+            read.is_ok() && inside.as_bool()
+        }
+    }
+
+    /// Ends every process in it.
+    pub(crate) fn end(&self) {
+        // SAFETY: the job handle is open for as long as `self` lives.
+        unsafe {
+            let _ = TerminateJobObject(self.0, 1);
+        }
+    }
+
     /// Closes another copy without changing the job's limits for its owner.
     pub fn close_handle(self) {
         let handle = self.0;

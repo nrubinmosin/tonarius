@@ -116,7 +116,7 @@ fn require_with(
 /// The signer of the file at `path`, if Windows finds its embedded signature
 /// valid and trusted; why not otherwise.
 #[cfg(windows)]
-fn signer_of(path: &Path) -> Result<String, String> {
+pub(crate) fn signer_of(path: &Path) -> Result<String, String> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{HANDLE, HWND, INVALID_HANDLE_VALUE};

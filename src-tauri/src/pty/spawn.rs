@@ -1359,6 +1359,15 @@ pub(crate) fn clean_env(cmd: &mut Command) {
     }
 }
 
+/// Takes Tonarius's own variables out of what a program that is none of its
+/// CLIs inherits, whichever way they are spelled: Windows reads no case in a
+/// name.
+pub(crate) fn without_tonarius_env(command: &mut Command, inherited: impl Iterator<Item = std::ffi::OsString>) {
+    for key in inherited.filter(|key| key.to_string_lossy().to_uppercase().starts_with("TONARIUS_")) {
+        command.env_remove(key);
+    }
+}
+
 /// The variables a CLI process starts without, though this one has them: the
 /// inherited session's (`INHERITED_SESSION_VARS`), and NO_COLOR only when it
 /// came with such a session — set by hand, it stays. The fullscreen switch

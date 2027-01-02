@@ -97,7 +97,7 @@ fn a_page_is_opened_as_it_was_kept() {
 }
 
 #[test]
-fn a_request_key_is_one_page_of_one_chat() {
+fn a_request_key_is_one_page_of_one_conversation() {
     let data = tempfile::tempdir().unwrap();
     let store = Store::new(data.path());
     let asker = of("environment-1", "chat-1");
@@ -121,22 +121,30 @@ fn a_request_key_is_one_page_of_one_chat() {
         // Where one part ends and the next begins is a part of it.
         (of("environment-1c", "hat-1"), "garden-1"),
         (of("environment-1", "chat-1g"), "arden-1"),
+        // The chat begins anew: its answers go to who asks now.
+        (Asker { conversation: "a0".repeat(32), ..asker.clone() }, "garden-1"),
     ] {
         let receipt = store.keep(&asker, &page(key)).unwrap();
         assert!(receipt.new);
         ids.push(receipt.id);
     }
     let all: std::collections::HashSet<_> = ids.iter().collect();
-    assert_eq!((all.len(), store.list(None).unwrap().len()), (7, 7));
+    assert_eq!((all.len(), store.list(None).unwrap().len()), (8, 8));
     let of_one = store.list(Some(&asker)).unwrap();
-    assert_eq!(of_one.len(), 2);
+    assert_eq!(of_one.len(), 3);
     assert!(of_one.iter().any(|row| row.id == first.id));
 
     // Once it is removed, the key is free.
     store.remove(&first.id).unwrap();
     assert!(store.keep(&asker, &submission(&other)).unwrap().new);
 
-    for asker in [local(""), local(&"c".repeat(257)), of("", "chat-1"), of(&"e".repeat(257), "chat-1")] {
+    for asker in [
+        local(""),
+        local(&"c".repeat(257)),
+        of("", "chat-1"),
+        of(&"e".repeat(257), "chat-1"),
+        Asker { conversation: String::new(), ..asker.clone() },
+    ] {
         assert!(matches!(store.keep(&asker, &page("garden-1")), Err(Problem::Unfit(_))));
     }
 }
@@ -201,6 +209,26 @@ fn answers_stay_as_they_are_while_they_are_sent() {
     store.save(&id, 6, words("e")).unwrap();
     store.save(&id, 7, words("f")).unwrap();
     assert!(matches!(store.mark_sending(&id, 6), Err(Problem::Unfit(_))), "it is gone");
+}
+
+/// The chat's core types a message once for each name, so a second try after a
+/// lost answer, or in another run, has to have the first one's.
+#[test]
+fn a_send_has_one_name_until_it_is_over() {
+    let Kept { data, store, id } = kept();
+    let name = |store: &Store| store.open(&id).unwrap().submission;
+    assert_eq!(name(&store), None);
+    let first = store.mark_sending(&id, 2).unwrap();
+    assert!(crate::uninstall::hex(&first, 32));
+    assert_eq!(Store::new(data.path()).mark_sending(&id, 2).unwrap(), first);
+    store.mark_sent(&id, 1).unwrap();
+    assert_eq!(name(&store), Some(first.clone()), "another's word");
+    store.give_up_sending(&id, 2).unwrap();
+    assert_eq!(name(&store), None);
+    let second = store.mark_sending(&id, 2).unwrap();
+    assert_ne!(second, first, "what was given up is not what is sent now");
+    store.mark_sent(&id, 2).unwrap();
+    assert_eq!(name(&store), None);
 }
 
 #[test]
@@ -425,7 +453,7 @@ fn a_change_of_state_is_not_undone_with_its_rename() {
     let changes: [(Change, fn(&Opened) -> bool); 4] = [
         (|kept| kept.store.pin(&kept.id, true), |opened| opened.pinned),
         (|kept| kept.store.mark_sent(&kept.id, 2), |opened| opened.sent == Some((2, Some(second())))),
-        (|kept| kept.store.mark_sending(&kept.id, 2), |opened| opened.sending == Some((2, Some(second())))),
+        (|kept| kept.store.mark_sending(&kept.id, 2).map(drop), |opened| opened.sending == Some((2, Some(second())))),
         (|kept| kept.store.mark_opened(&kept.id), |opened| opened.opened > opened.created + 60_000),
     ];
     for (at, (change, shows)) in changes.into_iter().enumerate() {
@@ -584,8 +612,11 @@ fn a_revision_that_was_sent_and_is_lost_is_not_numbered_again() {
     let later = || vec![answer("seeds", "", "Fifty.")];
     for sent in [true, false] {
         let kept = kept();
-        let mark = if sent { Store::mark_sent } else { Store::mark_sending };
-        mark(&kept.store, &kept.id, 2).unwrap();
+        if sent {
+            kept.store.mark_sent(&kept.id, 2).unwrap();
+        } else {
+            kept.store.mark_sending(&kept.id, 2).unwrap();
+        }
         std::fs::remove_file(kept.file("answers-0000000002.json")).unwrap();
         let opened = kept.open().unwrap();
         assert_eq!((opened.revision, opened.answers, opened.recovered), (2, first(), true), "{sent}");

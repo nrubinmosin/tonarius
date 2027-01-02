@@ -34,6 +34,7 @@ mod pane_folder;
 pub(crate) mod panels;
 #[cfg(all(tonarius_test, windows))]
 mod probe;
+mod question_pages;
 pub(crate) mod state_file;
 mod target;
 
@@ -65,6 +66,7 @@ const OWN: &[(&str, Command)] = &[
     (tonarius_window::cmd::OPEN_TEXT_FILE_EDITOR, files::open_text_file_editor),
     (tonarius_window::cmd::PANE_REPOSITORY, pane_folder::repository),
     (tonarius_window::cmd::OPEN_PANE_FOLDER, pane_folder::open),
+    (tonarius_window::question_pages::OPEN, question_pages::open),
     ("update_check", desktop::update_check),
     ("update_download", desktop::update_download),
     ("update_install", desktop::update_install),
@@ -1253,6 +1255,7 @@ pub(crate) fn run() -> Result<(), String> {
                 crate::lifecycle::exiting("the window's app quit; the core and its sessions stay");
             }
             desktop::stop();
+            question_pages::stop();
             let guests = environments::close_guests();
             // A quit from the window or the tray waited for the chat list
             // (`flush_window_state`), or the person chose to quit without
@@ -1330,6 +1333,7 @@ fn start(mailbox: Mailbox) {
     // The sessions, the hooks' listener, the agents and power all run in the
     // core (coreproc.rs); the window finds or starts it.
     crate::corelink::start();
+    question_pages::start();
 }
 
 #[cfg(test)]

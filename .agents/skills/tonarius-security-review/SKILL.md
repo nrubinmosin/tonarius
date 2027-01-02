@@ -76,6 +76,7 @@ and why.
 | B9 host image selector → the environment channel and registry | `environments/image.rs`, `image_claims.rs`, `artifact.rs`, `image-baseline.json`, `.github/workflows/env-image.yml`, `scripts/env-image-*.ps1` | `b9-environment-image.md` |
 | B10 native core → guest core: the control link, settings and Library transfers, and every text a guest gives (it is not trusted) | `environments/control.rs`, `monitor.rs`, `monitor/`, `seed.rs`, `facts.rs`, `said.rs`, `library/exchange/` | `b10-guest-core.md` |
 | B11 native core → Docker proxy sidecar: held requests, the operator's approvals, host-read and network grants | `environments/sidecar.rs`, `approvals.rs`, `host_read.rs`, `net_join.rs`, `crates/docker-proxy/`, `crates/window/src/dialogs/held.rs` | `b11-docker-proxy.md` |
+| B12 a question page's browser → the window process: a listener on loopback, who may speak as the page, the browser Tonarius starts | `questions/serve.rs`, `pages.rs`, `browser.rs`, `deliver.rs`, `web/` (all in `questions/`), `native/question_pages.rs` | `b12-question-browser.md`; `b2-window-commands.md` for the form and the store |
 
 Also: private files and ACLs (`secret.rs`, `paths.rs`; F4 in `findings.md`), the
 installer (`src-tauri/windows/installer.nsi`, `hooks.nsh`; `installer.md`), the

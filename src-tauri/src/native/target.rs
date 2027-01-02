@@ -33,6 +33,7 @@ fn owns_desktop(cmd: &str) -> bool {
             | "open_session_folder"
             | "open_linked_folder"
             | "open_pane_folder"
+            | "open_question_page"
             | "pane_repository"
             | "library_open"
             | "library_overview"

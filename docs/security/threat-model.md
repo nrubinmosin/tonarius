@@ -43,6 +43,7 @@ flowchart LR
     D[("Tonarius data dir<br/>core/ (core.json: pid, endpoint),<br/>hooks/, mcp/,<br/>settings, logs, agents.jsonl,<br/>managed CLI binaries")]
     A[("Account folders<br/>CLI credentials, settings,<br/>skills")]
     P[("Project folders<br/>and worktrees")]
+    Q["Question page's browser<br/>Edge or Chrome, a profile of its own"]
   end
   GH["GitHub Releases<br/>latest.json + signed bundle"]
   API["Anthropic / OpenAI APIs"]
@@ -58,6 +59,8 @@ flowchart LR
   S -- "reads/writes code" --> P
   C -- "reads: .git files, git check-ignore" --> P
   S -- "HTTPS" --> API
+  W -- "starts, in a job" --> Q
+  Q -- "loopback HTTP, one page's listener,<br/>ticket and secret, process checked" --> W
   W -- "HTTPS, minisign-verified" --> GH
   C -- "HTTPS; Claude Code: manifest signed by a pinned key,<br/>Codex: sha256 from the same origin,<br/>and on Windows the publisher's Authenticode<br/>cli.rs, claude/cli.rs, codex/cli.rs" --> VR
   C -- "install, then exec<br/>(the managed copy only)" --> D
@@ -74,7 +77,7 @@ flowchart LR
 | Source code and git state of the user's projects | project folders, worktrees | integrity, confidentiality |
 | The approved hooks: their versions and the index of approvals and ticks | `<data>/library-hooks/`, owner-only (`library/hooks/store.rs`) | a command that every session of the ticked accounts runs without asking |
 | Prompts, transcripts, agent history | CLI transcript dirs; `agents.jsonl` (`agentlog.rs`) | may hold pasted secrets |
-| Question pages and the person's answers, also to chats of environments | `<data>/question-pages/`, owner-only (`questions/store.rs`) | the person's decisions and words; lost work |
+| Question pages and the person's answers, also to chats of environments | `<data>/question-pages/`, owner-only (`questions/store.rs`); an open one also in its browser (B12) | the person's decisions and words, typed into a chat as theirs; lost work |
 | Integrity of the Tonarius binary | install dir, updater | code execution as the user |
 | Availability of the PC and sessions | `power/`, `agents/` kill/delete | lost work, forced shutdown |
 | Docker environment identity and data | private host `docker-environments/registry.json` and the selected engine's named volume | starting foreign workloads or losing access to guest code, settings and accounts |
@@ -217,8 +220,9 @@ Each boundary has a part of its own in [threat-model/](threat-model/), as have
 sections 5 to 9: "section 5" or "§5" in code and docs is the part with that
 number here. The window renders no web page and no markup from a CLI's text:
 terminal output is drawn as terminal cells, and the file viewer renders
-restricted Markdown. A change that rendered a page or a CLI's markup would be a
-boundary of its own.
+restricted Markdown. A question page is shown by a browser, which is a boundary of
+its own (B12). A change that rendered a page or a CLI's markup in the window would
+be another.
 
 | Section | IDs | Covers | Part | Read it when |
 | --- | --- | --- | --- | --- |
@@ -236,6 +240,7 @@ boundary of its own.
 | 4 | B9 | The environment image and its channel | [b9-environment-image](threat-model/b9-environment-image.md) | the image, its selection or its publishing changes |
 | 4 | B10 | The control link to a guest core | [b10-guest-core](threat-model/b10-guest-core.md) | a message to or from a guest core changes |
 | 4 | B11 | Held Docker requests and grants | [b11-docker-proxy](threat-model/b11-docker-proxy.md) | an approval, a host-read grant or a network grant changes |
+| 4 | B12 | A question page's browser: the listener on loopback, who may speak as the page, the browser that Tonarius starts | [b12-question-browser](threat-model/b12-question-browser.md) | `questions/` (but for the form and the store, B2), `questions/web/` or `native/question_pages.rs` changes |
 | 5, 6 | M, L | The MCP authorization matrix and the limits of Tonarius's own admission | [authorization](threat-model/authorization.md) | a tool, its targets or its checks change, `agents/admission.rs`, `agents/authority.rs` and `agents/registry.rs` among them |
 | 7 | F, H | Findings and their status, the repair of data folder permissions | [findings](threat-model/findings.md) | a finding is opened or closed, or private files and ACLs change |
 | 7.1 | — | The installer and the uninstaller | [installer](threat-model/installer.md) | `src-tauri/windows/` changes |

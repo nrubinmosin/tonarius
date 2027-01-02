@@ -139,6 +139,8 @@ const OWN_NAMES: &[&str] = &[
     "notes-served.json",
     // Answers written and not sent (native/panels/question_drafts.rs).
     "question-answers.json",
+    // The profiles of the browsers that question pages are open in.
+    crate::questions::PROFILES_DIR,
     crate::questions::PAGES_DIR,
     // Role layers too long for a Codex command line (library/role.rs `Spill`).
     "role-layers",

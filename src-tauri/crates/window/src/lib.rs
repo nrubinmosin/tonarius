@@ -39,6 +39,7 @@ mod models;
 mod motion;
 mod offscreen;
 pub mod panels;
+pub mod question_pages;
 pub mod reading;
 mod rename;
 mod root;

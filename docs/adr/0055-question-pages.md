@@ -51,7 +51,7 @@ until the sender says that it reached the chat or was given up, so a run that
 ended in between leaves a send that is known to be open, with the very answers
 that went.
 
-**A page is known by its chat and `requestKey`.** The same content under the
+**A page is known by its chat, that chat's conversation and `requestKey`.** The same content under the
 same key is the same page, so a call whose answer got lost can be made again.
 Other content under it is refused.
 
@@ -65,12 +65,10 @@ removes it.
 
 ## Consequences
 
-- Nothing calls the store yet. Later slices bring the tool, the page's window
-  and the sending of answers. Three questions are theirs and open: whether a
-  page opens by itself or on a click, whether a code is compared, and whether a
-  send is confirmed. The store has no state that assumes an answer: it knows
-  when a page was opened, whether it is pinned, and which revision was sent and
-  which is being sent.
+- How a page is opened, answered and sent is
+  [ADR-0057](0057-question-page-window.md). The store has no state that assumes it:
+  it knows when a page was opened, whether it is pinned, which revision was sent
+  and which is being sent, under which name.
 - Whoever calls it says which chat asks. The store takes that name as it is, so
   the caller has to have it from the hub's own record of the session, never from
   the tool's arguments.

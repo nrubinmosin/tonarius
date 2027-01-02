@@ -133,6 +133,8 @@ risk more than an attacker's: a file of theirs must not go with Tonarius's.
   goes: a folder named by 32 hex digits with nothing in it but the files
   `questions/store.rs` writes, by their names. A page's folder with any other file in it
   stays whole, the answers in it too, and the last page names it.
+- A question page's browser profiles (`question-browser`) always go, as far as they
+  are folders named by 32 hex digits: they hold no answer.
 - The box starts unticked, only the click on **Uninstall** reads it, and a silent or passive run has
   none. A silent run deletes no data but `core`.
 - No account file is written. Tonarius's own status hooks are passed to each CLI as

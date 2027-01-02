@@ -47,6 +47,8 @@ pub(super) const FOLDERS: &[(&str, Form)] = &[
         File => of_session(name) && reads(path).is_some_and(|config| names_tonarius_alone(&config)),
         Writing => of_session(name),
     }),
+    // All in one is the browser's.
+    (crate::questions::PROFILES_DIR, |_, name, kind| kind == Folder && crate::questions::is_profile(name)),
     (crate::questions::PAGES_DIR, |path, name, kind| {
         kind == Folder && crate::questions::is_page(name) && all_in(path, |_, name, kind| kind != Folder && crate::questions::is_file(name))
     }),
@@ -271,6 +273,7 @@ mod tests {
             ("hooks", &[&format!("{ID}/CLAUDE.md"), &format!("{ID}.json.{word}.tmp")]),
             ("kept-jobs", &[&half]),
             ("mcp", &[&format!("{ID}.json.{word}.tmp")]),
+            ("question-browser", &[&format!("{half}/Default/Preferences")]),
             (
                 "question-pages",
                 &[
@@ -475,6 +478,7 @@ mod tests {
     fn every_place_that_reaches_these_folders_is_known() {
         const REACHED: &[(&str, &str, usize)] = &[
             ("(PAGES_DIR", "questions/store.rs", 2),
+            ("(PROFILES_DIR", "questions/browser.rs", 5),
             ("ASIDE)", "records.rs", 3),
             ("ASK_CWD", "claude/models.rs", 2),
             ("CLAUDE_CONFIG_LOCKS)", "account_settings/mod.rs", 1),
@@ -607,6 +611,7 @@ mod tests {
     const NEEDLES: &[&str] = &[
         "KEPT_JOBS_DIR",
         "(PAGES_DIR",
+        "(PROFILES_DIR",
         "PLUGINS_DIR",
         "SPILL_DIR",
         "ASIDE)",

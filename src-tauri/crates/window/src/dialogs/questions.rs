@@ -24,7 +24,7 @@ use crate::models::Models;
 use crate::panels::{ask, cmd};
 use crate::scale::u;
 use crate::selector::Selector;
-use crate::submission::{self, Answer, Ask, Keep, KeptAnswers, KeptRead, Questions, Refusal, State, Waits};
+use crate::submission::{self, Answer, Ask, Keep, KeptAnswers, KeptRead, Questions, Refusal, STANDING, State, UNSURE, refused, waits};
 use crate::theme::Palette;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
@@ -675,39 +675,6 @@ fn new_id() -> Option<String> {
     let mut random = [0; 16];
     getrandom::fill(&mut random).ok()?;
     Some(random.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-const STANDING: &str = "Your answers stand in the chat's prompt, not sent yet. Press Enter there, or delete them there. Otherwise the next \
-                        message Tonarius puts into the chat sends them along.";
-const UNSURE: &str = "Tonarius cannot tell whether your answers arrived. Look into the chat before you send them again.";
-
-fn waits(why: Waits) -> &'static str {
-    match why {
-        Waits::Turn => "Your answers go in next.",
-        Waits::Working => "The chat is at work. Your answers go in once its turn is over.",
-        Waits::Dialog => "The chat's CLI shows a dialog. Your answers go in once you have dealt with it.",
-        Waits::Draft => "There is unsent text in the chat's prompt. Your answers go in once it is sent or deleted.",
-        Waits::Typing => "You typed in the chat just now. Your answers go in a moment after that.",
-        Waits::Starting => "The chat is starting. Your answers go in once its prompt is there.",
-        Waits::Away => "The chat is not running. Your answers go in if it is back within a minute, else they stay here unsent.",
-        Waits::OutOfView => "The chat's prompt is not in view. Close what covers it, and your answers go in.",
-        Waits::Conversation => "Tonarius cannot tell yet which conversation the chat is in. Your answers wait until it can.",
-        Waits::Stopping => "Tonarius is stopping, or cannot read its settings. Your answers wait until that is over.",
-        Waits::Unsaved => "Tonarius cannot save its files now, and types nothing it could not remember. Your answers wait.",
-    }
-}
-
-fn refused(why: Refusal) -> &'static str {
-    match why {
-        Refusal::NotRunning => "Nothing was sent: the chat is not running. Open it and send again.",
-        Refusal::OtherConversation => "Nothing was sent: the chat is in another conversation now than the one that asked.",
-        Refusal::NoFile => "Nothing was sent: a message this long goes in as a file, which Tonarius could not write.",
-        Refusal::Unsaved => "Nothing was sent: Tonarius could not save the message first.",
-        Refusal::Full => "Nothing was sent: too many answers wait for this chat already.",
-        Refusal::NotPlain => "Nothing was sent: the message has something in it that Tonarius does not type into a chat.",
-        Refusal::Changed => "Nothing was sent: the answers changed on their way. Send again.",
-        Refusal::Late => "Nothing was sent: Tonarius could not read its saved messages in time. Send again.",
-    }
 }
 
 /// A report's own words, as they stand: no character in them draws nothing or
