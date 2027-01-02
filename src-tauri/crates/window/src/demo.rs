@@ -1344,6 +1344,9 @@ pub fn scenes() -> Vec<Scene> {
         questions.answers.push((cmd::SESSIONS_META, asking_looks()));
         let mut questions_wide = chats("chats-questions-strip", chats_state(1, false));
         questions_wide.answers.push((cmd::SESSIONS_META, asking_looks()));
+        // A new question page, and chats that have had some.
+        let mut pages = chats("chats-pages", chats_state(4, true));
+        pages.answers.extend(crate::dialogs::demo::pages_answers("chats-pages"));
         let mut peek = chats("peek", chats_state(2, true));
         peek.click = Some("c-notes");
         let mut menu = chats("pane-menu", chats_state(2, true));
@@ -1566,6 +1569,7 @@ pub fn scenes() -> Vec<Scene> {
             chats("chats-4", chats_state(4, true)),
             questions,
             questions_wide,
+            pages,
             chats("sidebar-pinned", sidebar_state),
             chats("sidebar-collapsed", chats_state(2, false)),
             sidebar_overlay,
@@ -1712,6 +1716,10 @@ pub fn scenes() -> Vec<Scene> {
                 n if n.starts_with("dialog-questions") => {
                     scene.kept = kept(&chats_state(2, true));
                     scene.answers.extend(crate::dialogs::demo::questions(n));
+                }
+                n if n.starts_with("dialog-pages") => {
+                    scene.kept = kept(&chats_state(2, true));
+                    scene.answers.extend(crate::dialogs::demo::pages_answers(n));
                 }
                 n if n.starts_with("dialog-") => scene.kept = kept(&chats_state(2, true)),
                 "accounts-signin" => scene.output = Some((Qualified(Target::ThisPc, "login:codex:main"), login_output())),

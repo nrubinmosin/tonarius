@@ -3,6 +3,7 @@
 
 mod form;
 mod keeping;
+mod listing;
 mod opening;
 #[cfg(windows)]
 mod window;
@@ -75,7 +76,7 @@ fn garden() -> Vec<Value> {
 }
 
 fn submission(args: &Value) -> Submission {
-    page::read(args).unwrap_or_else(|refused| panic!("{refused}"))
+    page::read(args).unwrap_or_else(|refused| panic!("{refused:?}"))
 }
 
 /// `garden`, under a `requestKey` of its own.

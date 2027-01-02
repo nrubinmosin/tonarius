@@ -170,6 +170,17 @@ const OPENS: &[Opens] = &[
     popup("dialog-questions-unavailable", "questions-close-it", "questions"),
     popup("dialog-questions-waiting", "questions-close-it", "questions"),
     popup("dialog-questions-unsure", "questions-close-it", "questions"),
+    popup("dialog-pages", "pages-open-p-rules", "pages"),
+    popup("dialog-pages-chat", "pages-all", "pages"),
+    popup("dialog-pages-none", "pages-none", "pages"),
+    popup("dialog-pages-many", "pages-open-p-1", "pages"),
+    popup("dialog-pages-menu", "pages-menu-remove", "pages-menu"),
+    popup("dialog-pages-copied", "pages-all", "pages"),
+    popup("dialog-pages-failed", "pages-open-again", "pages"),
+    popup("dialog-pages-browser", "pages-ask-yes", "pages-ask"),
+    popup("dialog-pages-remove", "pages-ask-yes", "pages-ask"),
+    popup("dialog-pages-unread", "pages-undone-p-names", "pages"),
+    opens("chats-pages", "pane-1-delete"),
     popup("peek", "peek-close", "peek"),
     popup("peek-long", "peek-menu", "peek"),
     opens("pane-header-full", "pane-1-delete"),
@@ -1506,6 +1517,8 @@ fn behind_panel_popup(frame: Option<&str>, selector: &str) -> bool {
         Some("environments" | "shortcuts") => selector.starts_with("env-"),
         // An environment's request covers the sidebar, which has its chats.
         Some("file-copy" | "helper-approval") => selector.starts_with("env-"),
+        // The list does not scroll under its question: the scenes without one check it.
+        Some("pages-ask") => selector.starts_with("pages-") && !selector.starts_with("pages-ask"),
         // The questions about an environment, and its page's own menu.
         Some("environment-ask" | "environment-new") => {
             selector.starts_with("environments")

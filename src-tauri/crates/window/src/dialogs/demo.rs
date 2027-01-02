@@ -284,6 +284,7 @@ pub fn answer_all(host: &FakeHost) {
     host.answer(cmd::BACKGROUND_KILL, Value::Null);
     host.answer(cmd::BACKGROUND_TRANSCRIPT, transcript());
     host.answer(cmd::CRASH_REPORT, Value::Null);
+    host.answer(cmd::LIST_QUESTION_PAGES, json!([]));
     host.answer(cmd::TEMPORARY_FOLDERS, temporary_folders(json!([])));
     host.answer(cmd::TEMPORARY_FOLDER_MAKE, temporary_folder("1f:9", "chat-2026-11-19-4c81d2"));
     host.answer(cmd::TEMPORARY_FOLDER_SIZE, json!({ "bytes": 5_242_880, "inCloud": false, "unread": false }));
@@ -425,6 +426,80 @@ pub(crate) fn questions(scene: &str) -> Vec<(&'static str, Value)> {
     ]
 }
 
+/// Question pages of the demo's chats, each as far as another: two of one chat, a
+/// new one with a long title, one on its way in, and one whose chat is gone.
+pub(crate) fn pages() -> Value {
+    let page = |id: &str, title: &str, (chat, name, account): (&str, &str, &str), stands: &str, (answered, items): (usize, usize)| {
+        json!({
+            "id": id, "opened": 1_750_000_000_000_u64, "pinned": false, "stands": stands, "copies": true,
+            "unsent": (!matches!(stands, "sent" | "unanswered")).then(|| json!({ "revision": answered, "sending": stands == "waiting" })),
+            "page": {
+                "title": title, "environment": null, "chat": chat, "new": false, "items": items, "answered": answered,
+                "place": { "name": name, "account": account, "environment": null, "away": null },
+            },
+        })
+    };
+    let parser = ("c-parser", "Parser fix", "Claude Code · work");
+    let mut all = [
+        page("p-rules", "Rules of the new grammar", parser, "inProgress", (9, 15)),
+        page("p-names", "Names for the public functions", parser, "sent", (4, 4)),
+        page(
+            "p-cases",
+            "Which of the recorded cases stay in the test suite, and which of them go with the old reader",
+            ("c-codex", "Lexer tests", "Codex · personal"),
+            "unanswered",
+            (0, 8),
+        ),
+        page("p-words", "Wording of the release notes", ("c-old", "Release notes", "Claude Code · work"), "waiting", (6, 6)),
+        page("p-gone", "Colors of the landing page", ("c-gone", "", ""), "inProgress", (2, 5)),
+    ];
+    all[1]["pinned"] = true.into();
+    all[2]["page"]["new"] = true.into();
+    all[4]["page"]["place"]["away"] = "noChat".into();
+    json!(all)
+}
+
+/// The row of a page whose file was cut, and its answers were not.
+pub(crate) fn unread_page() -> Value {
+    json!({
+        "id": "p-torn", "page": null, "opened": 1_750_000_000_000_u64, "pinned": false, "stands": "unread",
+        "unsent": { "revision": 3, "sending": false }, "copies": true,
+    })
+}
+
+/// The answers of the question pages' scenes, over `answer_all`'s.
+pub(crate) fn pages_answers(scene: &str) -> Vec<(&'static str, Value)> {
+    let listed = match scene {
+        "dialog-pages-none" => json!([]),
+        "dialog-pages-many" => {
+            let one = pages()[0].clone();
+            let nth = |n: usize| {
+                let mut one = one.clone();
+                one["id"] = format!("p-{n}").into();
+                one["page"]["title"] = format!("Part {n} of the format").into();
+                one
+            };
+            (1..=14).map(nth).collect::<Vec<_>>().into()
+        }
+        "dialog-pages-unread" => {
+            let mut all = pages();
+            all.as_array_mut().expect("rows").insert(0, unread_page());
+            all
+        }
+        _ => pages(),
+    };
+    let opened = match scene {
+        "dialog-pages-browser" | "dialog-pages-unread" => json!({ "state": "noBrowser" }),
+        _ => json!({ "state": "failed", "why": "The browser did not start. Tonarius's log says why." }),
+    };
+    vec![
+        (cmd::LIST_QUESTION_PAGES, listed),
+        (cmd::OPEN_QUESTION_PAGE, opened),
+        (cmd::COPY_QUESTION_PAGE, json!("Rules of the new grammar.html")),
+        (cmd::REMOVE_QUESTION_PAGE, json!({ "state": "removed" })),
+    ]
+}
+
 /// A request of each kind, put aside: the status bar's list has them. Later is for
 /// the helpers and chats of one place, or for one Docker request.
 pub(crate) fn asked_aside(window: &mut gpui::Window, cx: &mut gpui::App) {
@@ -529,6 +604,17 @@ pub fn scenes() -> Vec<(&'static str, Vec<&'static str>)> {
         ("dialog-questions-waiting", [ANSWERED, &["questions send"]].concat()),
         ("dialog-questions-unsure", [ANSWERED, &["questions send"]].concat()),
         ("dialog-questions-refused", [ANSWERED, &["questions send"]].concat()),
+        ("dialog-pages", vec!["dialog pages"]),
+        ("dialog-pages-chat", vec!["dialog pages c-parser"]),
+        ("dialog-pages-none", vec!["dialog pages"]),
+        ("dialog-pages-many", vec!["dialog pages"]),
+        ("dialog-pages-menu", vec!["dialog pages", "pages menu p-rules"]),
+        ("dialog-pages-copied", vec!["dialog pages c-parser", "pages copy p-rules"]),
+        ("dialog-pages-failed", vec!["dialog pages", "pages open p-rules"]),
+        ("dialog-pages-browser", vec!["dialog pages", "pages open p-rules"]),
+        ("dialog-pages-remove", vec!["dialog pages", "pages remove p-rules"]),
+        // One that does not read, and one not opened as another was asked about.
+        ("dialog-pages-unread", vec!["dialog pages", "pages open p-rules", "pages open p-names", "pages no"]),
         ("dialog-crash", vec!["dialog crash"]),
         ("dialog-settings-defaults", vec!["dialog defaults"]),
         ("dialog-docker-held", vec!["dialog docker-held"]),

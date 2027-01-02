@@ -28,7 +28,7 @@ component can race that open (B5). These calls are outside the core and MCP comm
 | I, E, T, D | Terminal text becomes a file path at the native window's host boundary | mitigated (`native/files.rs`, `crates/window/src/term/links.rs`). Hover parses terminal cells and touches no filesystem. A folder goes to the file manager only by a click, after the reader's walk and a check of its names. [B2-S14, with a residual (R16)](#b2-s14-file-links-in-the-terminal) |
 | S | A CLI's or an environment's text in the strip over a pane, which tells of a failed session (`lastOutput`), reads as Tonarius's own words | mitigated (`crates/window/src/term/mod.rs` `failure_strip`, `spelled`). The strip is Tonarius's red bar, so the line opens with Tonarius's own `Last run failed` and the exit code, and the CLI's text follows the colon on that one line, cut at its end, with Tonarius's buttons outside it. [B2-S15, with a residual](#b2-s15-the-strip-over-a-failed-session) |
 | I, E, T | The native window launches an operator-configured editor on an agent-chosen path | mitigated (`native/files.rs` `open_text_file_editor`, `native/files/editor.rs`). Only an explicit click calls this window-owned command: Open in editor, whose only input is the viewed absolute path, or the core banner's Open the file, whose path is Tonarius's own `settings.json` as the core names it (`settings/unread.rs` `settings_unread`). [B2-S16, with a residual (R16)](#b2-s16-open-in-editor) |
-| T, E, D | A question page, which an agent fills, brings markup or a file of another kind to the person, makes the window decode something huge, or fills the drive | mitigated, and no tool hands one over yet (`questions/page.rs`, `questions/picture.rs`). The form is closed and of plain text, every bound is checked before anything is kept, and a picture is drawn anew. [B2-S20](#b2-s20-question-pages) |
+| T, E, D | A question page, which an agent fills, brings markup or a file of another kind to the person, makes the window decode something huge, or fills the drive | mitigated (`questions/page.rs`, `questions/picture.rs`). The form is closed and of plain text, every bound is checked before anything is kept, and a picture is drawn anew. [B2-S20](#b2-s20-question-pages) |
 | T, I, R, D | A question page or the person's answers are lost, changed, mixed up between chats or read by another user | mitigated, with residuals (`questions/store.rs`): an owner-only folder reached by handle, a digest in each file, a revision for each edit, room refused to the new page and never taken from an old one. [B2-S20](#b2-s20-question-pages) |
 
 `temporary_folders`, `temporary_folder_make`, `temporary_folder_size` and
@@ -312,9 +312,25 @@ Tests: `file_viewer_bounds_reads_and_preserves_non_utf8_bytes`,
 ### B2-S20. Question pages
 
 The form and the store ([ADR-0055](../../adr/0055-question-pages.md)). What shows a
-page and takes its answers is [B12](b12-question-browser.md). No tool hands a page
-over yet: who may (B3), and what an environment's chat may say of itself (B10), come
-with it.
+page and takes its answers is [B12](b12-question-browser.md), and who may hand one over
+is [B3](b3-hub.md). Only chats on This PC can: no link of an environment carries a page.
+
+**How it gets here.** This PC's core gives a page to one native window by an event and names the chat and its
+conversation from its own record of the session (`questions/handover.rs`). The window's process checks the page as if
+nothing had looked at it, and answers by `question_page_kept`, which the core takes from a native window's connection alone
+and for a page it waits for (test `word_of_a_question_page_requires_a_window`). Four pages are on their way at most, and the window has eight threads
+for them at most, those that nobody waits for any more among them (tests
+`the_window_takes_as_many_pages_as_it_is_at_and_no_more`, `a_page_too_many_is_answered_at_once_and_without_a_thread`).
+
+**What the list shows and does.** None of its texts turns the text round it. A title goes through `text::title` in the
+window (`kit/text.rs`), which spells out what hides, but for no-break spaces, shown as spaces, and the two selectors
+of a sign's look, left out. The names of chats, accounts and environments are cleaned in the host as it makes the rows
+(`questions/pages.rs` `shown`), which takes control characters and those that turn text out of them. Opening, pinning, copying and removing are commands of the window's own process with a page's id and
+nothing else: no tool and no core names one. A page opens on the person's click, and `Remove` asks where answers
+would go that were not sent: by what the store has under its lock, not by the list (tests
+`a_removal_takes_no_more_than_was_agreed_to`, `a_removal_by_an_old_list_asks_by_what_is_kept`). A page whose answers
+the core may still type in stays, also where only its state on the drive tells of that (test
+`a_send_that_only_the_drive_tells_of_keeps_its_page`).
 
 **What an agent hands over.** `questions/page.rs` `read` takes five strings and a
 list of rows, each a JSON array of strings, and refuses any other field, kind, number
@@ -343,13 +359,15 @@ folder with them.
 
 The store logs how many pages went, and no id, title or answer. What the system says
 of a failure, which may have a path or an access list in it, goes to the log and not
-into the error's text. The copy that
-`export` makes names neither the chat nor the environment.
+into the error's text. The copy
+in Downloads (`questions/copy.rs`) names neither the chat nor the environment. It is one HTML file whose texts are
+escaped, with no script and no link, and a policy that loads nothing but the pictures in it. It is written over no file
+and is marked as come from outside (tests `a_copy_is_written_over_no_file`, `a_copy_is_inert_and_says_nothing_of_where_it_is_from`).
 
 Residuals:
 
-- **The caller says which chat asks.** The store cannot check it. The tool has to
-  take it from the hub's record of the session.
+- **The caller says which chat asks.** The store cannot check it. It is the core's word, from the hub's
+  record of the session. A program of the same user that speaks to the window as its core can name any chat (R3).
 - **A second `Store` on one folder** is not kept out. The lock is one process's: there is one
   window for a data folder, and nothing else may make a `Store`. With two, no edit would
   be written over, but a pin or the word of a send could be lost.

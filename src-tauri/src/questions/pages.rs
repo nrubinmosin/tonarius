@@ -17,16 +17,18 @@
 //! there is a newer one.
 
 use super::browser::{self, Running};
+use super::copy::Copied;
 use super::deliver::Sending;
 use super::page::{Item, Page};
 use super::serve;
-use super::store::{Answer, Asker, Opened, Problem, Store};
+use super::store::{Answer, Asker, Opened, Problem, Row, Store};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tonarius_window::dto::ThemePref;
+use tonarius_window::question_pages::{self as window, Away, Changed, Removed, Stands, Unsent};
 use tonarius_window::submission::{Ask, State};
 
 /// How long a ticket is good, and so how long a browser has to come up.
@@ -83,6 +85,9 @@ pub(crate) trait World: Send + Sync {
     fn theme(&self) -> ThemePref;
     /// Answers did not arrive, and no page is open to say so.
     fn tell(&self, asker: &Asker, why: &str);
+    /// What the window lists of the pages is another than it was. Said with locks
+    /// of this module's held: it only passes that on.
+    fn changed(&self, what: Changed);
 }
 
 /// What opens a page.
@@ -418,6 +423,8 @@ impl Pages {
     /// Expects a browser to come for the page `id`: the number of its visit, and
     /// the ticket it has to show. None where too many are open.
     pub(super) fn expect(&self, id: &str) -> Result<Option<(u64, String)>, Problem> {
+        // A removal finds either no page here or this visit to end.
+        let _writing = self.writing();
         let Opened { asker, page, .. } = self.store.open(id)?;
         let (place, theme) = (self.world.place(&asker), self.world.theme());
         let mut now = self.now();
@@ -454,6 +461,11 @@ impl Pages {
         let not = || Err("The browser did not open the page.".to_owned());
         let mut now = self.now();
         loop {
+            match now.visits.get(&number).filter(|visit| !visit.is_in()).and_then(|visit| visit.over) {
+                Some(Over::Gone) => return Err("The page was removed.".into()),
+                Some(_) => return not(),
+                None => {}
+            }
             let until = match now.visits.get(&number).map(|visit| &visit.entry) {
                 Some(Entry::In(_)) => return Ok(()),
                 Some(Entry::Failed(why)) => return Err(why.clone()),
@@ -521,6 +533,9 @@ impl Pages {
             if !matches!(&visit.entry, Entry::Awaited(own) if good(own)) {
                 return Err(Refused::Stranger);
             }
+            if let Some(over) = visit.over {
+                return Err(Refused::Over(over));
+            }
             // `came` waits on for this one.
             visit.entry = Entry::Reading(Instant::now() + READING);
             (visit.page.clone(), visit.asker.clone(), visit.place.clone())
@@ -564,7 +579,8 @@ impl Pages {
         (view["secret"], view["now"]) = (secret.into(), visit.answer());
         drop(now);
         self.changed.notify_all();
-        let _ = self.store.mark_opened(&id);
+        let first = self.store.mark_opened(&id).unwrap_or(false);
+        self.world.changed(if first { Changed::List } else { Changed::Page });
         Ok(view)
     }
 
@@ -623,12 +639,13 @@ impl Pages {
                 if let Some(visit) = self.now().visits.get_mut(&number) {
                     visit.revision = revision;
                 }
+                self.world.changed(Changed::Page);
                 Ok((page, revision))
             }
             Err(Problem::Stale(_)) => over(Over::Changed),
             Err(Problem::Gone | Problem::Broken) => over(Over::Gone),
             Err(Problem::Unfit(why)) => Err(Refused::Unfit(why.into())),
-            Err(Problem::Storage(_) | Problem::Conflict | Problem::Full) => Err(Refused::Storage),
+            Err(Problem::Storage(_) | Problem::Untold(_) | Problem::Conflict | Problem::Full) => Err(Refused::Storage),
         }
     }
 
@@ -743,12 +760,112 @@ impl Pages {
 
     /// Once a day: pages whose time is over go (`Store::tidy`).
     pub fn tidy(&self) {
-        let _ = self.store.tidy();
+        if self.store.tidy().is_ok_and(|gone| gone > 0) {
+            self.world.changed(Changed::List);
+        }
+    }
+
+    /// Every page for the window's list, the last opened first. Blocks for a
+    /// drive, as all of these do.
+    pub fn list(&self) -> Result<Vec<window::Row>, Problem> {
+        let rows = self.store.list(None)?;
+        let sends: HashMap<String, bool> = self.now().sends.iter().map(|(page, sending)| (page.clone(), sending.rests())).collect();
+        // Of each chat once: its list may have to be read from the drive.
+        let mut places: Vec<(Asker, window::Place)> = Vec::new();
+        let mut place = |asker: &Asker| {
+            if let Some((_, place)) = places.iter().find(|(other, _)| other.is_same_chat(asker)) {
+                return place.clone();
+            }
+            let Place { name, account, environment, listed, gone, .. } = self.world.place(asker);
+            let away = match listed {
+                _ if gone => Some(Away::NoEnvironment),
+                Listed::No => Some(Away::NoChat),
+                Listed::Yes | Listed::Unread => None,
+            };
+            let place = window::Place { name, account, environment, away };
+            places.push((asker.clone(), place.clone()));
+            place
+        };
+        let row = |row: Row| {
+            let answered = row.page.as_ref().is_some_and(|page| page.answered > 0);
+            window::Row {
+                unsent: row.loses(),
+                copies: row.copies,
+                stands: match sends.get(&row.id) {
+                    _ if row.page.is_none() => Stands::Unread,
+                    Some(true) => Stands::Unsure,
+                    Some(false) => Stands::Waiting,
+                    None if row.sending => Stands::Waiting,
+                    None if !answered && !row.sent => Stands::Unanswered,
+                    None if row.sent && !row.unsent => Stands::Sent,
+                    None => Stands::InProgress,
+                },
+                page: row.page.map(|page| window::About {
+                    place: place(&page.asker),
+                    title: shown(&page.title),
+                    environment: page.asker.environment,
+                    chat: page.asker.chat,
+                    new: !row.seen,
+                    items: page.items,
+                    answered: page.answered,
+                }),
+                id: row.id,
+                opened: row.opened,
+                pinned: row.pinned,
+            }
+        };
+        Ok(rows.into_iter().map(row).collect())
+    }
+
+    pub fn pin(&self, id: &str, pinned: bool) -> Result<(), Problem> {
+        self.store.pin(id, pinned)?;
+        self.world.changed(Changed::Page);
+        Ok(())
+    }
+
+    /// Takes the page away for good, by the person's word, and no more with it
+    /// than they `agreed` to. Not while its answers are on their way: they would
+    /// go in with nothing left here to say so.
+    pub fn remove(self: &Arc<Self>, id: &str, agreed: Option<Unsent>) -> Result<Removed, Problem> {
+        let _writing = self.writing();
+        // One that could not be followed as the window started.
+        self.take_up(id);
+        let rests = self.now().sends.get(id).map(Sending::rests);
+        if rests == Some(false) {
+            return Err(Problem::ON_THEIR_WAY);
+        }
+        match self.store.remove(id, agreed, rests.is_some()) {
+            // What was asked for is so.
+            Ok(Removed::Removed) | Err(Problem::Gone) => {}
+            other => return other,
+        }
+        let mut now = self.now();
+        now.sends.remove(id);
+        // Also one whose browser is still coming: a page made later may have this
+        // name, and is none of its.
+        let here: Vec<u64> = now.visits.iter().filter(|(_, visit)| visit.page == id).map(|(number, _)| *number).collect();
+        for number in here {
+            now.visits.get_mut(&number).expect("it is there").end(Over::Gone);
+            now.refresh(number);
+        }
+        drop(now);
+        self.changed.notify_all();
+        self.world.changed(Changed::List);
+        Ok(Removed::Removed)
+    }
+
+    /// For a copy in Downloads.
+    pub fn copied(&self, id: &str) -> Result<Copied, Problem> {
+        self.store.copied(id)
     }
 }
 
 #[cfg(test)]
 impl Pages {
+    pub(super) fn with_store_for_test(store: Store, world: Box<dyn World>) -> Arc<Pages> {
+        Arc::new(Pages { store, world, now: Mutex::default(), changed: Condvar::new(), writing: Mutex::new(()) })
+    }
+
     pub(super) fn minute_over_for_test(&self, number: u64) {
         let mut now = self.now();
         match &mut now.visits.get_mut(&number).unwrap().entry {

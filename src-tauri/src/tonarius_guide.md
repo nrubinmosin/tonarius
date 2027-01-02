@@ -337,6 +337,37 @@ The Library holds the skills and instructions Tonarius gives its sessions. Read 
   when its core restarts: put what the project needs into the project, and ask again if the copy is
   gone.
 
+## Question pages
+- `tonarius_question_page_create` gives the user one page with all your questions. They open it from
+  this chat's **Pages** when they like, answer in a browser window, and send the answers into this
+  chat. Use it for many questions, or where a picture or a longer text helps them choose. Ask one or
+  two in the chat.
+- Write every text in the chat's language, plain: Markdown and HTML would show as they are.
+  `saveLabel` and `sendLabel` are the captions of the page's two buttons: the first keeps the answers
+  on their PC, the second sends them to you.
+- `rows` is a list of strings, and each string is a JSON array of strings. In the order they show:
+  `["section", title]`, then its items, each `["item", id, question]`, and after an item what is its:
+  `["option", id, label]` for each choice; one `["recommend", id of the option, why]`, with `""` for
+  the id where the item has no options; `["picture", caption, a PNG as base64]`. An item without
+  options is answered in words, and a comment can go with any choice.
+- An id has 1 to 32 letters, digits, `-` and `_`, and begins with a letter or a digit. An item's is
+  the only one on the page, an option's the only one in its item. The answers name them and nothing
+  else of the page, so choose ids you will know again: `roof-color`, not `q7`.
+- At most 20 sections, 100 items, 12 options to an item and 8 pictures. A question or a why has up to
+  4 KiB, any other text one line of 256 bytes, all the texts 128 KiB. A picture has up to 512 KiB and
+  2,048 pixels a side; all of them together 2 MiB and 8 million pixels.
+- A page that does not fit is refused whole. The error names the rows at fault, counted from 1: put
+  them all right and hand the whole page over again with the same `requestKey`. The same key with the
+  same content is the same page, after a restart of Tonarius too. A page that was kept cannot be
+  changed: another one takes a new key, and say in the chat which of the two counts.
+- `status: "saved"`: it is on their PC and the chat shows it. Say in the chat in a line what the page
+  asks. Do not wait, poll or ask again, and do not open it for them: go on with what needs no answer,
+  or end your turn.
+- The answers are a message of the user's that opens with `My answers to question page`, its id and
+  a revision: `- item = option; comment: words`, or `- item: words`. They may come in parts, and a
+  later revision takes the place of the one before it. An item left open is listed as such: it is no
+  yes to what you recommended.
+
 ## Settings
 - `tonarius_settings_get`: how Tonarius is set on This PC, as rows of `name`, `value` and `change`. With no
   `names`: every row but the skills', and how many `skills` there are. `names` takes whole names

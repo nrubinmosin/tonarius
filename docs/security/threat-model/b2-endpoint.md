@@ -153,6 +153,11 @@ Tests: `an_answer_goes_in_once_as_the_persons_own_message`,
 `only_a_message_is_taken_and_only_so_many`,
 `whatever_is_written_goes_in_as_a_message_alone`
 
+`question_page_kept` tells the core what became of a question page it gave a window
+(`questions/handover.rs`). It requires the window role, uses the Call lane and is taken only
+for a hand-over that waits, by the id the core made for it and once. Its words go to the chat whose page it is and nowhere else. An admitted same-user peer that says it is a window can
+claim a page was kept that was not (R3). Test `word_of_a_question_page_requires_a_window`.
+
 An `AccountPath` (the commands that write account config, use credentials, set
 trust or may run a CLI on the account, such as `codex_models`,
 `codex_defaults`, `claude_models`, `claude_defaults`; and `saved_title`,

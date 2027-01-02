@@ -1795,6 +1795,11 @@ pub(crate) fn native_event(reader: &(Mailbox, Binding), revision: u64, name: &st
     if native() != *origin || corelink::core_state().revision != revision {
         return true;
     }
+    if name == tonarius_window::question_pages::wire::EVENT {
+        // For the window's process, which keeps it, and not for its inbox.
+        super::question_pages::came(payload);
+        return true;
+    }
     #[cfg(test)]
     crate::emit::record_for_test(name, payload.clone());
     if name == event::PTY_OUTPUT {

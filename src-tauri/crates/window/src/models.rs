@@ -544,6 +544,8 @@ pub fn on_event(models: &Models, name: &str, payload: Value, cx: &mut App) {
         event::LIBRARY_INCOMING if !models.host.session_paths().is_guest() => {
             crate::panels::incoming(payload["request"].as_str(), payload["pending"].as_u64().map(|n| n as usize), cx)
         }
+        // This PC's host keeps them, whichever environment a chat of theirs is in.
+        event::QUESTION_PAGES if !models.host.session_paths().is_guest() => crate::dialogs::pages::changed(payload, cx),
         event::SETTINGS_CHANGED if !models.host.session_paths().is_guest() => {
             models.status.update(cx, |status, cx| status.read_blocked(cx));
             crate::panels::settings_changed(cx)

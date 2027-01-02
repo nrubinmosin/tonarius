@@ -63,6 +63,7 @@ pub const COMMANDS: &[(&str, Lane)] = &[
     ("clear_question", Lane::Call),
     (tonarius_window::cmd::REPORT_QUESTIONS, Lane::Call),
     (tonarius_window::cmd::SUBMISSION, Lane::Call),
+    ("question_page_kept", Lane::Call),
     ("session_modes", Lane::Call),
     ("session_properties", Lane::Call),
     ("background_helpers", Lane::Call),
@@ -425,6 +426,14 @@ pub fn dispatch_as(
                 return Err("An answer to a report requires a window connection to this core.".into());
             }
             answer(agents::submission(ask)?)
+        }
+        "question_page_kept" => {
+            let said: tonarius_window::question_pages::wire::Said = parse(args)?;
+            if asker.is_none() || crate::core_volume::root().is_some() {
+                return Err("Word of a question page requires a window connection to this core.".into());
+            }
+            crate::questions::said(said);
+            Ok(Value::Null)
         }
         "session_modes" => call!(ok args, pty::session_modes, id: String),
         "session_properties" => call!(res args, agents::session_properties, id: String),
@@ -1233,6 +1242,28 @@ mod tests {
             let mut bad = send.clone();
             bad[field] = value;
             assert!(dispatch_as(cmd, bad, window, 0, None, open).unwrap_err().contains("bad arguments"), "{field}");
+        }
+    }
+
+    /// Else a session could tell a chat that its page was kept.
+    #[test]
+    fn word_of_a_question_page_requires_a_window() {
+        let cmd = tonarius_window::question_pages::wire::COMMAND;
+        assert_eq!(lane(cmd), Some(Lane::Call));
+        assert!(!in_order(cmd) && !in_turn(cmd));
+        let said = json!({ "id": "0".repeat(32), "word": { "how": "kept", "page": "1".repeat(32), "items": 3, "new": true } });
+        let window = Some(crate::agents::Window::of(std::process::id()));
+        let open = &AtomicBool::new(true);
+        assert!(dispatch(cmd, said.clone()).unwrap_err().contains("window connection"));
+        assert_eq!(dispatch_as(cmd, said.clone(), window, 0, None, open), Ok(Value::Null), "of a page nobody waits for");
+        // An environment's core waits for none.
+        crate::core_volume::as_guest(std::path::Path::new("/environment"), || {
+            assert!(dispatch_as(cmd, said.clone(), window, 0, None, open).unwrap_err().contains("window connection"));
+            assert!(dispatch_as(cmd, said.clone(), None, 0, Some(crate::pty::GuestUi::default()), open).is_err());
+        });
+        for bad in [json!({ "id": "0" }), json!({ "id": "0", "word": { "how": "kept" } }), json!({ "id": "0", "word": { "how": "sent" } })]
+        {
+            assert!(dispatch_as(cmd, bad.clone(), window, 0, None, open).unwrap_err().contains("bad arguments"), "{bad}");
         }
     }
 

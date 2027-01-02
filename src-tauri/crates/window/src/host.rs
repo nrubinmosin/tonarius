@@ -639,6 +639,9 @@ pub mod event {
     pub const HELPER_APPROVAL: &str = "helper-approval://ask";
     /// A chat in an environment has a file for This PC (`file_copy::wire::Event`).
     pub const FILE_COPY: &str = "file-copy://ask";
+    /// The question pages in the store are others than they were
+    /// (`question_pages::Changed`).
+    pub const QUESTION_PAGES: &str = "question-pages://changed";
     /// A CLI was installed or an account finished signing in on this core.
     pub const MODEL_REFRESH: &str = "models://refresh";
 
@@ -666,6 +669,7 @@ pub mod event {
         DOCKER_HELD,
         HELPER_APPROVAL,
         FILE_COPY,
+        QUESTION_PAGES,
         MODEL_REFRESH,
     ];
     /// Of those, the ones where only the latest counts: one waits in the

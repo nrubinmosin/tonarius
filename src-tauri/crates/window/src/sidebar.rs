@@ -3,6 +3,7 @@
 
 use crate::carry::{self, Carry, apart};
 use crate::chat_ids::ChatId;
+use crate::dialogs::pages::Mark;
 use crate::dto::LinkState;
 use crate::identity::Target;
 use crate::kit::paint::source_list_shadow;
@@ -43,10 +44,11 @@ pub(crate) fn layout_width(pinned: bool) -> f32 {
     (if pinned { WIDTH } else { STRIP }) + 2. * INSET
 }
 
-fn chat_tip(chat: &Chat, live: &Live) -> Vec<SharedString> {
+fn chat_tip(chat: &Chat, live: &Live, pages: Mark) -> Vec<SharedString> {
     let title = if chat.account.is_empty() { chat.name.clone() } else { format!("{} · {}", chat.name, chat.account) };
     let mut lines = vec![title.into()];
     lines.extend(live.question_tip());
+    lines.extend(pages.tip());
     lines.extend(live.draft_tip());
     lines
 }
@@ -93,6 +95,8 @@ struct RowFocus {
 enum RowAction {
     Answer,
     ClearQuestion,
+    /// Its question pages.
+    Pages,
     Properties,
     Rename,
     Copy(ChatId),
@@ -110,6 +114,8 @@ struct Offers {
     has_session: bool,
     /// It has a question standing, without which there is no item to clear it.
     asks: bool,
+    /// It has question pages, without which there is no item for them.
+    pages: bool,
     /// The panes of the board on screen, and the one the chat stands in.
     panes: usize,
     pane: Option<usize>,
@@ -117,9 +123,10 @@ struct Offers {
 
 impl RowAction {
     /// In the order the menu shows them.
-    const MENU: [Self; 12] = [
+    const MENU: [Self; 13] = [
         Self::Answer,
         Self::ClearQuestion,
+        Self::Pages,
         Self::Properties,
         Self::Rename,
         Self::Copy(ChatId::Tonarius),
@@ -146,6 +153,7 @@ impl RowAction {
             && match self {
                 Self::Copy(ChatId::Session) => o.has_session,
                 Self::Answer | Self::ClearQuestion => o.asks,
+                Self::Pages => o.pages,
                 Self::Pane(n) => n < o.panes && o.pane != Some(n),
                 Self::AddPane => o.panes < 4,
                 _ => true,
@@ -156,6 +164,7 @@ impl RowAction {
         match self {
             Self::Answer => ("answer", crate::dialogs::questions::ANSWER),
             Self::ClearQuestion => ("clear-question", crate::workspace::CLEAR_QUESTION),
+            Self::Pages => ("question-pages", crate::dialogs::pages::OF_A_CHAT),
             Self::Properties => ("properties", "Properties…"),
             Self::Rename => ("rename", "Rename…"),
             Self::Copy(id) => id.item(),
@@ -340,6 +349,7 @@ impl Sidebar {
             online: connected(&owner, cx),
             has_session: ws.state.find(place.id()).is_some_and(|chat| chat.session_id.is_some()),
             asks: ws.asks(place.id()),
+            pages: crate::dialogs::pages::mark(place, cx).all > 0,
             panes: board.layout(),
             pane: board.pane_of(place),
         })
@@ -410,6 +420,7 @@ impl Sidebar {
         match action {
             RowAction::Answer => crate::dialogs::questions::open(owner, id, window, cx),
             RowAction::ClearQuestion => owner.workspace.update(cx, |w, cx| w.clear_question(id, cx)),
+            RowAction::Pages => crate::dialogs::pages::open(Some(place.clone()), window, cx),
             RowAction::Properties => crate::panels::properties_from_pane(owner, id, window, cx),
             RowAction::Rename => self.rename(place, window, cx),
             RowAction::Copy(id) => id.copy(&owner, place, cx),
@@ -462,9 +473,9 @@ impl Sidebar {
     }
 
     fn menu(&self, p: &Palette, menu_at: &RowMenu, chat: &Chat, cx: &mut Context<Self>) -> AnyElement {
-        let offers =
-            self.offers(&menu_at.chat, cx).unwrap_or(Offers { online: false, has_session: false, asks: false, panes: 1, pane: None });
-        let Offers { online, asks, .. } = offers;
+        let none = Offers { online: false, has_session: false, asks: false, pages: false, panes: 1, pane: None };
+        let offers = self.offers(&menu_at.chat, cx).unwrap_or(none);
+        let Offers { online, asks, pages, .. } = offers;
         let item = |action: RowAction| {
             let enabled = action.enabled(offers);
             let (key, label) = action.item();
@@ -496,6 +507,9 @@ impl Sidebar {
             Line::Rule,
             item(RowAction::Delete),
         ];
+        if pages {
+            lines.insert(0, item(RowAction::Pages));
+        }
         if asks {
             lines.splice(0..0, [item(RowAction::Answer), item(RowAction::ClearQuestion)]);
         }
@@ -585,10 +599,16 @@ impl Sidebar {
         let actions = editing.is_none() && (active || focused || self.hovered_row.as_ref() == Some(&id) || has_menu);
         let name = match editing {
             Some(r) => div().selector(|| "rename-input".into()).flex_1().min_w_0().child(field(p, &r.input, true).h(u(18.))),
-            None => div().flex_1().min_w_0().truncate().child(SharedString::from(chat.name.clone())),
+            None => {
+                let selector = key(&group.target, format!("sidebar-name-{}", chat.id));
+                // Its badges leave a few letters of it: the account gives way first.
+                let least = if actions { 0. } else { 44. };
+                div().debug_selector(move || selector).flex_1().min_w(u(least)).truncate().child(SharedString::from(chat.name.clone()))
+            }
         };
         let draft = live.row_draft_tag();
-        let lines = chat_tip(chat, &live);
+        let pages = ws.pages(&chat.id, cx);
+        let lines = chat_tip(chat, &live, pages);
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let measure = {
             let bounds = bounds.clone();
@@ -697,6 +717,18 @@ impl Sidebar {
                         this.act(RowAction::Answer, &asked, window, cx);
                     }))
             }))
+            .children(pages.tag(true).map(|tag| {
+                let selector = key(&group.target, format!("sidebar-pages-{}", chat.id));
+                let of = place.clone();
+                apart(row_badge(p, Some(p.attention), tag, active), &self.carry)
+                    .id("row-pages")
+                    .selector(move || selector.clone())
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.act(RowAction::Pages, &of, window, cx);
+                    }))
+            }))
             .children(draft.map(|tag| {
                 let width = if live.prompt_hidden { 78. } else { 60. };
                 row_badge(p, Some(p.attention), div().max_w(u(width)).truncate().child(tag), active)
@@ -800,7 +832,8 @@ impl Sidebar {
                     let selected = active == Some(&Place::new(&group.target, &id));
                     let live = ws.live(&id);
                     let status = ws.shown_status(chat, cx);
-                    let mut lines = chat_tip(chat, &live);
+                    let pages = ws.pages(&id, cx);
+                    let mut lines = chat_tip(chat, &live, pages);
                     lines.insert(0, format!("{} · {}", group.name, crate::link_label(&group.models, cx)).into());
                     rows.push(
                         list::row(p, selected)
@@ -815,7 +848,7 @@ impl Sidebar {
                             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.clicked(ev, &place, &ws_entity, cx)))
                             .child(row_dot(p, status, selected))
                             // Beside a dot that says the chat works.
-                            .when(live.question.is_some() && status != crate::state::Status::Waiting, |row| {
+                            .when((live.question.is_some() || pages.new > 0) && status != crate::state::Status::Waiting, |row| {
                                 let selector = key(&group.target, format!("strip-question-{}", chat.id));
                                 let mark = dot_in_row(p, p.attention, 6., selected).debug_selector(move || selector.clone());
                                 row.relative().child(div().absolute().top(u(1.)).right(u(1.)).child(mark))
@@ -1206,14 +1239,17 @@ mod tests {
 
     #[test]
     fn a_chats_tooltip_shows_its_name_account_and_draft() {
+        use crate::dialogs::pages::Mark;
         use crate::workspace::Live;
         let state = crate::demo::chats_state(1, true);
         let chat = state.find("c-parser").expect("the fixture's chat");
         let title = format!("{} · {}", chat.name, chat.account);
         let live = Live { draft: true, ..Default::default() };
-        assert_eq!(super::chat_tip(chat, &live), [SharedString::from(title), "draft".into()]);
+        assert_eq!(super::chat_tip(chat, &live, Mark::default()), [SharedString::from(title), "draft".into()]);
+        let tip = super::chat_tip(chat, &live, Mark { all: 3, new: 1 });
+        assert_eq!(tip[1..], ["A question page for you, not opened yet".into(), SharedString::from("draft")]);
         let hidden = Live { held: 2, prompt_hidden: true, ..Default::default() };
-        let tip = super::chat_tip(chat, &hidden);
+        let tip = super::chat_tip(chat, &hidden, Mark::default());
         assert_eq!(tip[1].as_ref(), "2 held · prompt not visible");
         assert!(tip[2].contains("press Esc"));
     }

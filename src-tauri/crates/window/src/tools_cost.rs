@@ -4,7 +4,7 @@
 //! docs/user-guide/context.md holds these, and what the docs say, to the texts
 //! themselves (src/context_page.rs).
 
-pub const THIS_PC: usize = 3_500;
+pub const THIS_PC: usize = 3_800;
 pub const ENVIRONMENT: usize = 3_100;
 
 /// A number of tokens as the window and the docs write it.

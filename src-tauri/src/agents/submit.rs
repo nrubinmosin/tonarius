@@ -833,6 +833,52 @@ mod tests {
         }
     }
 
+    /// What a question page is kept under is what its answers are held to: a chat
+    /// that asks nothing in its reports has a conversation too.
+    #[test]
+    fn a_question_page_goes_by_the_conversation_its_chat_is_in() {
+        use crate::agents::{conversation_of_call, CallOf};
+        let _alone = stops_for_test();
+        for (name, provider) in [("su-page", Provider::Claude), ("su-page-codex", Provider::Codex)] {
+            let _sweep = sweep_only(&[name]);
+            let chat = Chat::new(name, provider);
+            chat.says("user", "The second.");
+            chat.says("assistant", "I make a page of the rest.");
+            assert_eq!(crate::agents::question_of(name), None);
+            // Codex names the thread of each call.
+            let threads: &[&str] = if provider == Provider::Codex { &[OWN] } else { &[] };
+            assert_eq!(conversation_of_call(name, threads), CallOf::In(chat.conversation.clone()), "{provider:?}");
+            assert_eq!(where_is(crate::pty::manager(), name, &chat.conversation), Where::There);
+            chat.starts_anew();
+            assert_eq!(conversation_of_call(name, threads), CallOf::CannotTell, "{provider:?}: nothing is said there yet");
+        }
+        assert_eq!(conversation_of_call("su-nobody", &[]), CallOf::CannotTell);
+    }
+
+    /// Codex keeps the chat's token over a `/new`, and says whose a call is.
+    #[test]
+    fn a_call_of_the_thread_before_is_not_the_new_ones() {
+        use crate::agents::{conversation_of_call, CallOf};
+        const KID: &str = "5b0c4c1e-0000-4000-8000-000000000003";
+        let _alone = stops_for_test();
+        let name = "su-page-late";
+        let _sweep = sweep_only(&[name]);
+        let mut chat = Chat::new(name, Provider::Codex);
+        let first = CallOf::In(chat.conversation.clone());
+        assert_eq!(conversation_of_call(name, &[OWN, OWN]), first);
+        assert_eq!(conversation_of_call(name, &[KID, OWN]), first, "a subagent's, which works for the chat's");
+        assert_eq!(conversation_of_call(name, &[KID, KID]), CallOf::CannotTell, "of none that is known");
+        assert_eq!(conversation_of_call(name, &[]), CallOf::CannotTell, "of one that is not said");
+        chat.starts_anew();
+        assert_eq!(conversation_of_call(name, &[OWN, OWN]), CallOf::CannotTell);
+        chat.path = crate::codex::session::cli_rollout_for_test(&chat.root, now_ms() - 30_000, NEW);
+        chat.says("user", "Something else.");
+        chat.says("assistant", "Yes.");
+        let CallOf::In(second) = conversation_of_call(name, &[NEW, NEW]) else { panic!("the new thread has a conversation") };
+        assert_ne!(second, chat.conversation);
+        assert_eq!(conversation_of_call(name, &[OWN, OWN]), CallOf::Another);
+    }
+
     /// Codex watching a subagent of the chat's would give the text to that one.
     #[test]
     fn it_waits_while_codex_shows_another_thread() {

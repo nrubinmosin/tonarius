@@ -1190,8 +1190,58 @@ power state, not the chats: it is the status bar's.
 
 `questions/` holds question pages: their form and store
 ([ADR-0055](../adr/0055-question-pages.md)) and the browser window one is answered in
-([ADR-0057](../adr/0057-question-page-window.md)). Two things are still to come: no tool
-hands a page over, and no control of the window opens one.
+([ADR-0057](../adr/0057-question-page-window.md)), how a chat hands one over, and the list a
+person finds it in. An environment's chats cannot make one yet.
+
+**From the chat to the store** (`questions/handover.rs`). `tonarius_question_page_create` runs in
+This PC's core, and the store is the window's process's:
+
+1. The dispatch lets a person's chat on This PC pass (`PERSONS_ONLY`, `NATIVE`). Who asks is the hub's caller,
+   and the conversation is the one the hub knows that chat to be in (`agents/question.rs` `conversation_of_call`). None is made
+   up: without it nothing is kept. Codex names the thread of a call, and the conversation has to hold that one, or the
+   one a subagent works for: a call from before a `/new` is refused, and so is one that names none, as every version that
+   Tonarius runs names it. After the look the call must not be canceled,
+   which is how one of Claude Code's ends before its chat goes to another conversation. What is left is
+   Claude Code's alone: a cancellation that reaches the core before the call itself does nothing, and where a `/clear`
+   follows before that call is looked at, its page is the new conversation's.
+2. The core gives the arguments as they came to one window, by the event `question-page://keep`, and waits up to
+   45 s. Four pages at most are on their way.
+3. The window's process checks and keeps the page on a thread of its own (`Pages::take_in`), and says with the
+   command `question_page_kept` what became of it. The core takes that from a window's connection alone. Eight such
+   threads run at most (`handover.rs` `UNDER_WAY`), each counted to its end, also where the core waits for it no longer. One
+   page more is answered at once, without a thread.
+4. The tool answers once the page is on the drive.
+
+What the chat is told of a page that was not kept says no more than is known:
+
+| | The chat hears |
+| --- | --- |
+| The page or its key is at fault, or there is no room | Nothing was kept, and why. A refusal names every fault there is, up to eight, and says where there may be more |
+| The drive failed before the page could be there | Nothing was kept: ask in the chat |
+| It failed later, or nobody could look whether an earlier call had kept it (`Problem::Untold`); no word came; the call was canceled meanwhile | It cannot be told. The same call again is the same page; after a second answer of this kind the chat tells the person instead |
+| The call gave the page to no window: none is open or takes it, too many are under way, the conversation is not known or another | This call kept nothing, an earlier one with this key may have: the same call again, and the chat only if there was none |
+
+**The list.** `Pages::list` has each page's title, place, state and time, and no text of an item. Whatever changes it
+is told to the window by `question-pages://changed`: `new` with the chat and the title, `list`, or `page` for what only
+the list shows. In the window crate `dialogs/pages.rs` keeps the rows (`Shelf`), read as the window starts and after
+each `new` and `list`, one read at a time. From them each chat has its `Mark`, how many pages it has and how many were
+not opened yet (`State::seen`). `Workspace::shown_status` makes a chat at rest with such a page a waiting one. The
+notification is the one of any chat (`Workspace::tell_page`), sent for the `new` and so once.
+
+| Command | |
+| --- | --- |
+| `list_question_pages` | the rows, the last opened first |
+| `open_question_page` | below |
+| `pin_question_page` | a pinned page stays past its 90 days |
+| `copy_question_page` | of a page that reads, or whose answers do: one HTML file (`questions/copy.rs`) into Downloads, by the way a file of an environment takes: whole or not at all, under a free name, marked as from outside |
+| `remove_question_page` | takes what the person agreed to lose (`Unsent`: a revision, and whether a send of it is open). Where the store has other answers that were not sent, it answers `asks` with those and removes nothing. Refused while a send is on its way, unless it rests on the person's word. One that only the drive tells of is taken up first (`deliver.rs` `take_up`), and where that fails the page stays; one that does not read can go. An open page is over, and so is a browser still on its way to it |
+
+The rows may be older than the store, so a list never decides alone that nothing is lost: it sends what its question
+was about, or that it asked none, and the store compares under its lock (`Store::remove`). Where a question is up, it stays
+as it is. A second page that finds no browser, or has answers after all, is told so in its own row.
+
+The copy is a file a person can read, and print: the page's texts escaped, its pictures in it, no script, and a policy
+that loads nothing. It names neither the chat nor the environment.
 
 **The form** (`questions/page.rs`). `read` takes the arguments as a tool gets
 them, `requestKey`, `language`, `title`, `saveLabel`, `sendLabel` and `rows`, and
@@ -1218,8 +1268,10 @@ them:
 | a picture as it is kept | 1 MiB |
 
 A text with nothing in it that shows, only blanks and characters drawn as nothing,
-is an empty one. A page is taken whole or refused whole, with the number of the row
-and one of the reasons in the code. `questions/picture.rs` goes through a PNG's chunks before
+is an empty one. A page is taken whole or refused whole, with the number of each row at fault
+and one of the reasons in the code. What can be checked is checked whatever else is wrong: the heads, each row, empty
+sections, recommendations and the pictures' pixels. What hangs on a row that was refused is not held against the
+page, and `Refused::more` says that not all was looked at. `questions/picture.rs` goes through a PNG's chunks before
 anything is decoded, unpacks the rows once to see that they are as many as its size
 says, hands the decoder only the chunks that make up the picture, and
 writes the pixels into a new PNG.
@@ -1233,7 +1285,7 @@ is found without a search:
 | --- | --- |
 | `page.json` | the page, the chat that asked and when; written last, so a folder without it and without answers is a page that was never kept, and goes |
 | `picture-<n>.png` | its pictures; the page has a digest of each |
-| `state.json` | when it was last opened, whether it is pinned, the revision last sent, the one being sent and the name its send has at the core, and a count of its writes |
+| `state.json` | when it was last opened, whether it ever was, whether it is pinned, the revision last sent, the one being sent and the name its send has at the core, and a count of its writes |
 | `answers-<revision>.json` | all the answers as they were at that edit: the newest two, the ones last sent and the ones being sent |
 | `removed` | the page is being taken away; the next look goes on with it |
 
@@ -1243,8 +1295,7 @@ is found without a search:
   says so. Without its state a page counts as pinned, with nothing sent, and its
   newest eight revisions stay. A page
   whose `page.json` is broken is in the list by its id, keeps its answers and can be
-  removed. `export` gives its answers by the ids of their items and says
-  `withoutPage`.
+  removed. `copied` gives what a copy is made of: without the page, the answers by the ids of their items.
 - Each file is written beside its name, flushed and renamed. What a run that
   ended left is seen to at the next look (`settle`): whole and its name free, or a
   `state.json` with a higher count than the one there, and no larger than a file of
@@ -1279,7 +1330,7 @@ is found without a search:
 Tests: `questions/tests/form.rs` and `keeping.rs`, which ends a run after each step of each call, and the
 fuzz target `question_page` ([testing](../testing.md#fuzzing)).
 
-**An open page** (`questions/pages.rs`). The window calls one command,
+**An open page** (`questions/pages.rs`). The window calls
 `open_question_page` with a page's id (`native/question_pages.rs`, which has the chat's
 name, account and environment, and the way to its core). `Pages::open` blocks until the
 page is there or did not come, and answers `opened`, `noBrowser` or `failed` with words
@@ -1311,7 +1362,7 @@ browser; only a second call with `defaultBrowser: true` uses that.
 - A send of a chat that is not in the list or not reachable is refused, with the answers saved. One
   the core cannot tell about is looked for ten times, and then rests on the person's **They arrived** or **They did not
   arrive**, as one does at once whose environment was removed. A send that ended with nothing typed is given up at the
-  core before another may go. The core's last word stays in memory until the store has it. `resume` takes up at the start what a run left on its way. With no page open, a send
+  core before another may go. The core's last word stays in memory until the store has it. `resume` takes up at the start what a run left on its way, and the page's removal what that could not. With no page open, a send
   that did not arrive is told by a notification.
 - `questions/web/` is one document with its style and script, and nothing it loads but pictures. The
   palette is the one of `theme.rs`, by hand. Tonarius's words are English and marked `lang="en"`; the

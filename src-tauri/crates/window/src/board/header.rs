@@ -3,6 +3,7 @@
 use super::{Board, DIVIDER, MenuAt, Splits};
 use crate::carry::{self, apart};
 use crate::chat_ids::ChatId;
+use crate::dialogs::pages::{BY_CLICK, OF_A_CHAT};
 use crate::dialogs::questions::{ANSWER, ANSWER_BY_CLICK, ANSWER_TIP};
 use crate::dialogs::rows::HelperCounts;
 use crate::font::FAMILY;
@@ -144,6 +145,8 @@ impl BarLook {
             "model" => self.width > 420.,
             "word" => !self.tight(),
             "draft" => self.width >= 300.,
+            // Its menu has it too.
+            "pages" => self.width >= 260.,
             "folder" | "account" => self.width >= 260.,
             _ => true,
         }
@@ -385,6 +388,7 @@ impl Board {
         };
         let live: Live = ws.live(id);
         let status = ws.shown_status(&chat, cx);
+        let pages = ws.pages(id, cx);
         let counts = ws.helper_counts(Some(id));
         let key = match (at, look.peek) {
             (MenuAt::Pane(i), false) => format!("pane-{}", i + 1),
@@ -476,6 +480,8 @@ impl Board {
         let draft = live.draft_tag().map(|tag| tag.replace(" · ", ", "));
         let word = status.word().to_uppercase();
         let question_at = |ease| live.question_tag(ease == Ease::Narrow).filter(|_| look.shows("question", renaming));
+        let new_pages_at = |ease| pages.tag(ease < Ease::Whole).filter(|_| look.shows("new-pages", renaming));
+        let pages_label = (pages.all > 0 && pages.new == 0).then(|| format!("Pages {}", pages.all));
         let helpers_at = |ease: Ease| {
             let (working, waiting) = counts.labels(ease < Ease::Whole);
             let measured = |label: String| {
@@ -498,10 +504,12 @@ impl Board {
             let [working, waiting] = helpers_at(ease).map(|label| label.map(|(_, whole)| whole.min(u(HELPERS_CAP))));
             [
                 ("question", question_at(ease).as_deref().map(pill)),
+                ("new-pages", new_pages_at(ease).as_deref().map(pill)),
                 ("helpers-waiting", waiting),
                 ("helpers", working),
                 ("folder", folder_least),
                 ("account", detail("account")),
+                ("pages", pages_label.as_deref().map(pill)),
                 ("draft", draft.as_ref().map(|_| u(PILL_LEAST))),
                 // In place of the dot, whose room and gap are taken above.
                 ("word", look.shows("word", false).then(|| pill(&word) - u(DOT + ease.gap()))),
@@ -530,7 +538,7 @@ impl Board {
             })
             .unwrap_or(Ease::Narrow);
         let gap = ease.gap();
-        let question = question_at(ease);
+        let (question, new_pages) = (question_at(ease), new_pages_at(ease));
         let helper_labels = helpers_at(ease);
         let [working, waiting] = helper_labels;
         let helper_labels = [working.filter(|_| shown("helpers")), waiting.filter(|_| shown("helpers-waiting"))];
@@ -652,6 +660,17 @@ impl Board {
                     .tip(self.tips, p, live.question_tip().into_iter().chain([ANSWER_BY_CLICK.into()]).collect())
                     .on_click(cx.listener(move |b, _, window, cx| b.answer_questions(&asked, window, cx)))
             }))
+            .children(new_pages.as_ref().filter(|_| shown("new-pages")).map(|label| {
+                let selector = format!("{key}-new-pages");
+                let of = place.clone();
+                apart(ease.trim(capsule_gel(Gel::attention(p), false, text(label))), &self.carry)
+                    .id(SharedString::from(selector.clone()))
+                    .selector(move || selector.clone())
+                    .cursor_pointer()
+                    .map(|mark| key_target(mark, p, H_PILL / 2.).tab_stop(tab_stops))
+                    .tip(self.tips, p, pages.tip().into_iter().chain([BY_CLICK.into()]).collect())
+                    .on_click(cx.listener(move |b, _, window, cx| b.show_pages(&of, window, cx)))
+            }))
             .children(draft.as_ref().filter(|_| shown("draft")).map(|label| {
                 let gel = Gel::attention(p);
                 let whole = ease.pill_width(label, FontWeight::BOLD, window);
@@ -667,6 +686,15 @@ impl Board {
                     .tip(self.tips, p, live.draft_tip())
             }))
             .child(name)
+            .children(pages_label.as_ref().filter(|_| shown("pages")).map(|label| {
+                let of = place.clone();
+                let width = ease.pill_width(label, FontWeight::BOLD, window);
+                key_target(control("pages"), p, R)
+                    .tab_stop(tab_stops)
+                    .tip(self.tips, p, vec![BY_CLICK.into()])
+                    .on_click(cx.listener(move |b, _, window, cx| b.show_pages(&of, window, cx)))
+                    .child(Button::new("", label.clone()).w(width).face(p))
+            }))
             .children(self.helpers(p, (&key, ease), (place, &owner), counts, helper_labels, tab_stops))
             .children(folder_pill)
             .children(detail_pills)
@@ -786,6 +814,10 @@ impl Board {
             lines.push(self.action("clear-question", CLEAR_QUESTION.into(), vec![CLEAR_QUESTION_TIP.into()], cx, move |_, _, cx| {
                 ws.update(cx, |w, cx| w.clear_question(&asked, cx))
             }));
+        }
+        if pages.all > 0 {
+            let of = place.clone();
+            lines.push(self.action("question-pages", OF_A_CHAT.into(), vec![], cx, move |b, window, cx| b.show_pages(&of, window, cx)));
         }
         let session = place.clone();
         lines.push(self.action("properties", "Properties…".into(), vec![], cx, move |_, window, cx| {

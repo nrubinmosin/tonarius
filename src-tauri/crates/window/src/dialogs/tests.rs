@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 mod cards;
 mod files;
+mod pages;
 mod questions;
 mod reading;
 mod temp_folders;

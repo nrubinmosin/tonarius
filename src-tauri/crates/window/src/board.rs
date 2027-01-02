@@ -457,6 +457,14 @@ impl Board {
         }
     }
 
+    /// The question pages of chat `id`.
+    fn show_pages(&self, id: &Place, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace().read(cx).state.peeked_chat() == Some(id) {
+            window.focus(&self.peek_focus, cx);
+        }
+        crate::dialogs::pages::open(Some(id.clone()), window, cx);
+    }
+
     /// A terminal's place: the terminal, or why there is none yet.
     fn body(&mut self, p: &Palette, id: &Place, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.terminal(id, window, cx) {

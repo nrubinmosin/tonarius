@@ -667,24 +667,75 @@ pub(super) enum Where {
 /// terminal is the same and the conversation is not. To be asked with no lock
 /// of the registry's held.
 pub(super) fn where_is(pty: &crate::pty::PtyManager, id: &str, conversation: &str) -> Where {
-    let Some(probe) = pty.probe(id) else { return Where::CannotTell };
-    let now = match probe.provider {
-        Provider::Claude => claude_now(pty, &probe),
-        Provider::Codex => codex_now(pty, &probe),
-    };
-    let path = match now {
-        Ok(path) => path,
-        Err(place) => return place,
-    };
-    // Read up to now, which follows a fork or a copy.
-    question_of(id);
-    let chats = chats();
-    let Some(asked) = chats.get(id).filter(|asked| asked.transcript == path) else { return Where::CannotTell };
-    if asked.holds.iter().any(|held| held == conversation) {
-        Where::There
-    } else {
-        Where::Elsewhere
+    match holds_now(pty, id) {
+        Ok(holds) if holds.iter().any(|held| held == conversation) => Where::There,
+        Ok(_) => Where::Elsewhere,
+        Err(place) => place,
     }
+}
+
+/// The conversation a tool call came from.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CallOf {
+    /// By the name `where_is` knows it by.
+    In(String),
+    /// Not the one its chat is in.
+    Another,
+    /// The CLI has not said which one its chat is in.
+    CannotTell,
+}
+
+/// The conversation that made a call in the name of chat `id`: the one the chat is
+/// in now, also once that has gone on in a fork or a copy, which answers for the
+/// one before too. To be asked with no lock of the registry's held, and the
+/// caller then looks whether the call was canceled meanwhile.
+///
+/// `threads` are those its CLI names in the call, of which the conversation has
+/// to hold one. Codex names its thread, and for a subagent's call the one that
+/// works for (`_meta`, docs/cli-compatibility.md): its token stays the same in a
+/// `/new`, and a call that was under way then is the old thread's. Every version
+/// that Tonarius runs names them, so of a call without nobody can tell. Claude Code
+/// names none, and needs none: a `/clear` typed during a call waits for the end
+/// of the turn, and an Esc first cancels the call (seen on 2.1.358), so a call of
+/// its that stands is of the conversation its chat is in.
+pub(crate) fn conversation_of_call(id: &str, threads: &[&str]) -> CallOf {
+    let pty = crate::pty::manager();
+    let Some(probe) = pty.probe(id) else { return CallOf::CannotTell };
+    let Ok((path, mut holds)) = on_now(pty, &probe) else { return CallOf::CannotTell };
+    if probe.provider == Provider::Codex {
+        let own = path.file_name().and_then(|name| crate::codex::session::parse_name(name.to_str()?)).map(|(_, own)| own);
+        let held = |thread: &str| -> Option<bool> {
+            if own.as_deref() == Some(thread) {
+                return Some(true);
+            }
+            let of = conversation_of(Provider::Codex, &crate::codex::session::rollout_of_thread(&probe.account_path, thread)?)?;
+            Some(holds.contains(&of))
+        };
+        let held: Vec<_> = threads.iter().map(|thread| held(thread)).collect();
+        if !held.contains(&Some(true)) {
+            // One whose file is not there yet may still be found.
+            return if held.is_empty() || held.contains(&None) { CallOf::CannotTell } else { CallOf::Another };
+        }
+    }
+    holds.pop().map_or(CallOf::CannotTell, CallOf::In)
+}
+
+/// The conversations that the one chat `id` is in now answers for, its own last.
+fn holds_now(pty: &crate::pty::PtyManager, id: &str) -> Result<Vec<String>, Where> {
+    let probe = pty.probe(id).ok_or(Where::CannotTell)?;
+    on_now(pty, &probe).map(|(_, holds)| holds)
+}
+
+/// The transcript a chat is on, and what its conversation answers for.
+fn on_now(pty: &crate::pty::PtyManager, probe: &crate::pty::ActivityProbe) -> Result<(PathBuf, Vec<String>), Where> {
+    let path = match probe.provider {
+        Provider::Claude => claude_now(pty, probe),
+        Provider::Codex => codex_now(pty, probe),
+    }?;
+    // Read up to now, which follows a fork or a copy.
+    question_of(&probe.id);
+    let holds = chats().get(&probe.id).filter(|asked| asked.transcript == path).map(|asked| asked.holds.clone());
+    holds.map(|holds| (path, holds)).ok_or(Where::CannotTell)
 }
 
 /// The transcript a Claude Code chat is on.

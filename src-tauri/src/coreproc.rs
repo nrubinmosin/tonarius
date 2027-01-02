@@ -606,13 +606,24 @@ pub(crate) fn has_window() -> bool {
     !WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
 }
 
-/// A held request belongs to exactly one same-build native UI pipe.
+/// The one same-build native UI pipe that a held request or a question page
+/// belongs to.
 pub(crate) fn approval_window() -> Option<u64> {
     WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|w| w.native).map(|w| w.id)
 }
 
+/// Whether the window `id` is still linked.
+pub(crate) fn is_linked(id: u64) -> bool {
+    WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|w| w.id == id)
+}
+
 pub(crate) fn held_request(id: u64, payload: serde_json::Value) -> bool {
-    let Ok(frame) = ipc::encode(ipc::EVENT, &Event { event: "docker-proxy://held".into(), payload }) else { return false };
+    to_window(id, "docker-proxy://held", payload)
+}
+
+/// An event for the native window `id` alone. False where it did not go out.
+pub(crate) fn to_window(id: u64, event: &str, payload: serde_json::Value) -> bool {
+    let Ok(frame) = ipc::encode(ipc::EVENT, &Event { event: event.into(), payload }) else { return false };
     let mut windows = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
     let Some(i) = windows.iter().position(|w| w.native && w.id == id) else { return false };
     if windows[i].tx.try_send(frame).is_ok() {

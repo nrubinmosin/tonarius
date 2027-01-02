@@ -75,6 +75,15 @@ pub struct Call {
     left_asked: AtomicBool,
     /// Its result is a retry's too, an error or not (agents/late.rs `finish`).
     keeps: AtomicBool,
+    /// Those its CLI says it is of (`threads_of`).
+    threads: OnceLock<Vec<String>>,
+}
+
+/// The threads a Codex call names: its own, and the one a subagent works under.
+/// Claude Code's names none.
+fn threads_of(params: &Value) -> impl Iterator<Item = &str> {
+    let meta = &params["_meta"];
+    [&meta["threadId"], &meta["sessionId"]].into_iter().filter_map(Value::as_str)
 }
 
 /// A keyed call by its caller (dispatch.rs `key_owner`), tool and key.
@@ -103,6 +112,7 @@ impl Call {
             keyed: Default::default(),
             left_asked: Default::default(),
             keeps: Default::default(),
+            threads: Default::default(),
         }
     }
 
@@ -262,8 +272,7 @@ pub fn handle_in(caller: &str, job: &str, body: &str) -> Option<Value> {
     }
     let method = req["method"].as_str().unwrap_or("");
     let params = req.get("params").cloned().unwrap_or(json!({}));
-    let threads = [&params["_meta"]["threadId"], &params["_meta"]["sessionId"]];
-    let another = || crate::pty::manager().call_of_another(caller, job, threads.into_iter().filter_map(Value::as_str));
+    let another = || crate::pty::manager().call_of_another(caller, job, threads_of(&params));
     // A `tonarius_session_wait` held open is the call this matters for: let go, it must
     // not take the answer it was waiting for with it.
     // lang-check: allow
@@ -422,7 +431,8 @@ mod tests {
                 "tonarius_library_incoming_list",
                 "tonarius_library_incoming_decide",
                 "tonarius_settings_get",
-                "tonarius_setting_set"
+                "tonarius_setting_set",
+                "tonarius_question_page_create"
             ]
         );
         // One without them is offered none, and may call none.
@@ -675,6 +685,8 @@ mod tests {
         refused(call("lr-lead", "tonarius_notification_send", json!({ "text": "done" })), "is for a person's chats");
         refused(call("lr-lead", "tonarius_power_set", json!({ "action": "cancel" })), "is for a person's chats");
         refused(call("lr-lead", "tonarius_settings_get", json!({})), "is for a person's chats");
+        let page = json!({ "requestKey": "1", "language": "en", "title": "a", "saveLabel": "b", "sendLabel": "c", "rows": ["d"] });
+        refused(call("lr-lead", "tonarius_question_page_create", page), "is for a person's chats");
         let change = json!({ "changes": [{ "name": "keepAwake", "was": true, "value": false }] });
         refused(call("lr-lead", "tonarius_setting_set", change), "is for a person's chats");
         // Offered neither those tools nor a scope (tools.rs `tools_for`), and
@@ -1019,8 +1031,11 @@ mod tests {
         let file = size(guest) - shared;
         assert!(file < 610, "the file tool is {file} bytes in an environment");
         let native = size(tools());
+        let page = native - size(without(tools(), tools::QUESTION_PAGE));
+        assert!(page < 1_150, "the question page is {page} bytes on This PC");
+        let native = native - page;
         // The power tool, This PC's alone too, counts with the shared ones.
-        let shared = shared + native - size(without(tools(), tools::POWER_SET));
+        let shared = shared + native + page - size(without(tools(), tools::POWER_SET));
         // The last 800 of it buy what a call has to name said in the tool itself, with
         // the words for the caller's own, and what leaving a mode to the account comes
         // to: with those in the schema, a caller can supply them on the first

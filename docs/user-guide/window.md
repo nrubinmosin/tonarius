@@ -441,11 +441,29 @@ any message. Enter writes a new line; Tab goes to the next field.
 #### Question pages
 
 A question page is a longer list of questions that an agent lays out, with
-options, recommendations and pictures. Agents cannot make one yet.
+options, recommendations and pictures. A chat on This PC that has Tonarius's tools can make one,
+where it has more to ask than fits a message well. You can also ask for one.
+
+A new page is marked as a question is: a yellow **1 page** at the chat in the list, **1 new page** in its
+header, and one notification. A chat at rest counts as waiting until you have opened the page. Nothing
+opens by itself and nothing takes the keyboard from you.
+
+- **Pages** in a chat's header, there once it has made a page, lists that chat's, and so does
+  **Question pages…** in its menu. **Question pages** in the title bar's **Menu** lists those of all chats.
+- The list says how far each page is: **Unanswered**, **In progress**, **Sent**, **Waiting to go in** while
+  the chat has yet to take your answers, and **Did they arrive?** where only you can tell: open the page to say. **Cannot be read** is a page whose file is damaged.
+- **Open** or **Continue** opens the page. Answer as far as you like and come back another day.
+- A page's **…** menu has the rest. **Save a copy to Downloads** makes one file with the questions, the pictures and your
+  answers, which any browser shows and prints. It never replaces a file. Of a page that cannot be read you get your
+  answers alone.
+- A page goes 90 days after you last opened it. **Pin** keeps it. One with answers that were not sent stays too.
+  **Remove** takes it away for good, and asks first where there are such answers, also where you gave them a moment ago.
+- A page outlives its chat. It stays in the list of all pages, where you can read, answer and copy it. The
+  list says why its answers cannot be sent any more.
 
 A page opens when you click it, never by itself, in a window of Microsoft Edge or Google
 Chrome without tabs or an address bar. That window has none of your cookies,
-sign-ins or extensions. With neither browser on the PC, Tonarius says so and can use your
+sign-ins or extensions. With neither browser on the PC, Tonarius says so each time and can use your
 default browser instead, whose extensions can read the page. On macOS it is
 always the default browser. While Tonarius runs as administrator it opens no page.
 

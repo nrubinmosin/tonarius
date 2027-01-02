@@ -12,6 +12,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tonarius_window::dto::ThemePref;
+use tonarius_window::question_pages::Changed;
 use tonarius_window::submission::{inert, Ask, Refusal, State, Waits};
 
 /// The chat and its core, as the test has them.
@@ -27,6 +28,8 @@ pub(super) struct Chat {
     /// Held by a test, it leaves each question without its answer.
     pub slow: Mutex<()>,
     pub told: Mutex<Vec<String>>,
+    /// What the window was told of its list.
+    pub changed: Mutex<Vec<Changed>>,
 }
 
 struct Here(Arc<Chat>);
@@ -59,6 +62,9 @@ impl World for Here {
     fn tell(&self, _: &Asker, why: &str) {
         self.0.told.lock().unwrap().push(why.into());
     }
+    fn changed(&self, what: Changed) {
+        self.0.changed.lock().unwrap().push(what);
+    }
 }
 
 impl Chat {
@@ -73,7 +79,7 @@ impl Chat {
     }
 
     /// What the core says from now on.
-    fn now_says(&self, says: &[Option<State>]) {
+    pub fn now_says(&self, says: &[Option<State>]) {
         *self.says.lock().unwrap() = says.iter().copied().collect();
     }
 
@@ -105,11 +111,11 @@ pub(super) fn until(what: &str, mut holds: impl FnMut() -> bool) {
 }
 
 /// A page in a data folder of its own, and the pages that are open there.
-struct Garden {
-    data: tempfile::TempDir,
-    chat: Arc<Chat>,
-    pages: Arc<Pages>,
-    id: String,
+pub(super) struct Garden {
+    pub data: tempfile::TempDir,
+    pub chat: Arc<Chat>,
+    pub pages: Arc<Pages>,
+    pub id: String,
 }
 
 /// One opening of it: who came, by which ticket.
@@ -121,7 +127,7 @@ struct Window {
 }
 
 /// One that was claimed.
-struct Claimed {
+pub(super) struct Claimed {
     window: Window,
     secret: String,
     view: Value,
@@ -133,7 +139,7 @@ impl Drop for Window {
     }
 }
 
-fn planted(says: &[Option<State>]) -> Garden {
+pub(super) fn planted(says: &[Option<State>]) -> Garden {
     planted_as(says, &page("garden-1"))
 }
 
@@ -155,7 +161,7 @@ impl Garden {
         Window { number, ticket, at, door }
     }
 
-    fn open(&self) -> Claimed {
+    pub fn open(&self) -> Claimed {
         let window = self.window();
         let (status, view) = window.post("/claim", "", &json!({ "ticket": window.ticket }));
         assert_eq!(status, 200);
@@ -163,11 +169,11 @@ impl Garden {
     }
 
     /// The one there is: two at a time are not made for one folder.
-    fn store(&self) -> &Store {
+    pub fn store(&self) -> &Store {
         &self.pages.store
     }
 
-    fn folder(&self) -> std::path::PathBuf {
+    pub fn folder(&self) -> std::path::PathBuf {
         self.data.path().join(PAGES_DIR).join(&self.id)
     }
 
@@ -224,17 +230,17 @@ impl Claimed {
         self.window.post(path, &self.secret, body)
     }
 
-    fn save(&self, n: u64, answers: &[Answer]) -> (u16, Value) {
+    pub fn save(&self, n: u64, answers: &[Answer]) -> (u16, Value) {
         self.post("/save", &json!({ "n": n, "answers": answers }))
     }
 
-    fn send(&self, n: u64, answers: &[Answer]) -> (u16, Value) {
+    pub fn send(&self, n: u64, answers: &[Answer]) -> (u16, Value) {
         let to = &self.view["now"]["place"];
         self.post("/send", &json!({ "n": n, "answers": answers, "name": to["name"], "account": to["account"] }))
     }
 
     /// The person's word on the send that `now` shows.
-    fn word(&self, path: &str, now: &Value) -> (u16, Value) {
+    pub fn word(&self, path: &str, now: &Value) -> (u16, Value) {
         self.post(path, &json!({ "send": now["sending"]["send"] }))
     }
 
@@ -245,7 +251,7 @@ impl Claimed {
     }
 
     /// What the page is told once `holds` of it.
-    fn told(&self, what: &str, holds: impl Fn(&Value) -> bool) -> Value {
+    pub fn told(&self, what: &str, holds: impl Fn(&Value) -> bool) -> Value {
         let mut seen = json!(0);
         for _ in 0..40 {
             let (status, now) = self.post("/look", &json!({ "seen": seen }));
@@ -259,11 +265,11 @@ impl Claimed {
     }
 }
 
-fn north() -> Vec<Answer> {
+pub(super) fn north() -> Vec<Answer> {
     vec![answer("bed", "north", "")]
 }
 
-fn south() -> Vec<Answer> {
+pub(super) fn south() -> Vec<Answer> {
     vec![answer("bed", "south", "If it rains."), answer("seeds", "", "Forty.")]
 }
 
@@ -614,7 +620,8 @@ fn answers_changed_or_a_page_removed_behind_its_back_end_it() {
     assert_eq!(garden.answers(), south());
 
     let here = garden.open();
-    garden.store().remove(&garden.id).unwrap();
+    let unsent = garden.store().list(None).unwrap()[0].loses();
+    garden.store().remove(&garden.id, unsent, false).unwrap();
     assert_eq!(here.save(1, &north()), (410, json!({ "over": "gone" })));
     assert!(matches!(garden.pages.expect(&garden.id), Err(Problem::Gone)));
 }
@@ -857,6 +864,45 @@ fn a_claim_that_comes_too_late_ends_no_other_window() {
     }
 }
 
+/// Once it is removed, the chat may make another page that has its name: who was
+/// let in to the one before does not get that.
+#[test]
+fn a_browser_on_its_way_to_a_removed_page_gets_no_later_one() {
+    let garden = planted(&[]);
+    let another = || {
+        let mut other = args(&super::garden());
+        other["title"] = "Another garden".into();
+        assert_eq!(garden.store().keep(&local("chat-1"), &submission(&other)).unwrap().id, garden.id);
+    };
+    let (number, ticket) = garden.pages.expect(&garden.id).unwrap().unwrap();
+    garden.pages.remove(&garden.id, None).unwrap();
+    another();
+    assert_eq!(garden.pages.claim(number, &ticket), Err(Refused::Over(Over::Gone)));
+    let begun = Instant::now();
+    assert_eq!(garden.pages.came(number, None), Err("The page was removed.".into()));
+    assert!(begun.elapsed() < TICKET, "nobody waits its minute out");
+
+    // Nor does one that was let in while the page was being removed.
+    std::thread::scope(|scope| {
+        let slow = garden.chat.place.lock().unwrap();
+        let expected = scope.spawn(|| garden.pages.expect(&garden.id));
+        std::thread::sleep(Duration::from_millis(300));
+        let removed = scope.spawn(|| garden.pages.remove(&garden.id, None));
+        std::thread::sleep(Duration::from_millis(300));
+        drop(slow);
+        removed.join().unwrap().unwrap();
+        let expected = expected.join().unwrap();
+        another();
+        match expected {
+            Ok(let_in) => {
+                let (number, ticket) = let_in.unwrap();
+                assert_eq!(garden.pages.claim(number, &ticket), Err(Refused::Over(Over::Gone)));
+            }
+            Err(why) => assert!(matches!(why, Problem::Gone), "{why:?}"),
+        }
+    });
+}
+
 /// A page that gives up before Tonarius does would be said to be open.
 #[test]
 fn a_page_waits_for_longer_than_it_may_take_to_come() {
@@ -960,7 +1006,8 @@ fn an_open_page_is_told_within_a_turn_that_it_was_removed_or_changed() {
             until("it looks", || garden.pages.looking_for_test(here.window.number) == 1);
             let then = Instant::now();
             if removed {
-                garden.store().remove(&garden.id).unwrap();
+                let unsent = garden.store().list(None).unwrap()[0].loses();
+                garden.store().remove(&garden.id, unsent, false).unwrap();
             } else {
                 garden.store().save(&garden.id, 1, south()).unwrap();
             }

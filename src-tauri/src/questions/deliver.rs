@@ -22,6 +22,7 @@ use super::store::{Answer, Asker, Problem};
 use serde_json::{json, Value};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
+use tonarius_window::question_pages::Changed;
 use tonarius_window::submission::{self, Ask, PageAnswer, State};
 
 /// How often a send is asked after: while it may move by itself, and once only
@@ -100,7 +101,7 @@ impl Sending {
     }
 
     /// Whether the person's word settles it.
-    fn rests(&self) -> bool {
+    pub(super) fn rests(&self) -> bool {
         self.ended.is_none()
             && (self.gone
                 || match self.state {
@@ -177,20 +178,28 @@ impl Pages {
     /// Takes up what an ended run left on its way.
     pub(super) fn resume(self: &Arc<Self>) {
         let _writing = self.writing();
-        for row in self.store.list(None).unwrap_or_default() {
-            if !row.sending || self.now().sends.contains_key(&row.id) {
-                continue;
-            }
-            let Ok(opened) = self.store.open(&row.id) else { continue };
-            let (Some((revision, answers)), Some(submission)) = (opened.sending, opened.submission) else { continue };
-            let sending = Sending::new(&opened.asker, revision, answers.map_or(0, |answers| answers.len()), submission);
-            let _ = self.follow(&row.id, sending, None);
+        for row in self.store.list(None).unwrap_or_default().into_iter().filter(|row| row.sending) {
+            self.take_up(&row.id);
         }
+    }
+
+    /// Follows the send that the drive tells of, where nothing here does yet. Not
+    /// if the page cannot be read now, or there is no thread for it: the next
+    /// who needs to know tries again. Under `writing`.
+    pub(super) fn take_up(self: &Arc<Self>, page: &str) {
+        if self.now().sends.contains_key(page) {
+            return;
+        }
+        let Ok(opened) = self.store.open(page) else { return };
+        let (Some((revision, answers)), Some(submission)) = (opened.sending, opened.submission) else { return };
+        let sending = Sending::new(&opened.asker, revision, answers.map_or(0, |answers| answers.len()), submission);
+        let _ = self.follow(page, sending, None);
     }
 
     fn follow(self: &Arc<Self>, page: &str, sending: Sending, text: Option<String>) -> Result<(), ()> {
         let name = sending.submission.clone();
         self.now().sends.insert(page.to_owned(), sending);
+        self.world.changed(Changed::Page);
         let (pages, id) = (self.clone(), page.to_owned());
         let run = move || pages.see_through(&id, &name, text);
         let spawned = std::thread::Builder::new().name("tonarius-question-send".into()).spawn(run);
@@ -234,6 +243,7 @@ impl Pages {
         {
             let mut now = self.now();
             let sending = now.sends.get_mut(page).filter(|it| it.submission == name)?;
+            let rested = sending.rests();
             (sending.silent, sending.gone) = (word.is_none(), gone);
             // What it was before is what is known.
             sending.state = word.or(sending.state);
@@ -249,9 +259,13 @@ impl Pages {
                 let rests = word.is_some() && sending.rests();
                 let tell = rests && !std::mem::replace(&mut sending.noticed, rests);
                 let (state, asker) = (sending.state, sending.asker.clone());
+                let moved = sending.rests() != rested;
                 let read = now.is_read(page);
                 drop(now);
                 self.changed.notify_all();
+                if moved {
+                    self.world.changed(Changed::Page);
+                }
                 if tell && !read {
                     self.world.tell(&asker, words(state));
                 }
@@ -314,6 +328,7 @@ impl Pages {
         let read = now.said(page, &said, arrived.then_some((revision, count)));
         drop(now);
         self.changed.notify_all();
+        self.world.changed(Changed::Page);
         if let (false, Said::Not(why)) = (read, &said) {
             self.world.tell(&asker, why);
         }

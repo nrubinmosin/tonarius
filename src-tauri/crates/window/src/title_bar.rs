@@ -371,6 +371,11 @@ impl TitleBar {
         if pc.is_some_and(|pc| pc.host.offers_environments()) {
             lines.push(line("title-environments", "Environments", Rc::new(|window, cx| panels::open(Panel::Environments, window, cx))));
         }
+        lines.push(line(
+            "title-question-pages",
+            crate::dialogs::pages::ALL,
+            Rc::new(|window, cx| crate::dialogs::pages::open(None, window, cx)),
+        ));
         lines.push(line("title-shortcuts", "Shortcuts", Rc::new(|window, cx| panels::open(Panel::Shortcuts, window, cx))));
         lines.push(line("title-settings", "Settings", Rc::new(|window, cx| panels::open(Panel::Settings, window, cx))));
         if let Some(on) = auto_tile {

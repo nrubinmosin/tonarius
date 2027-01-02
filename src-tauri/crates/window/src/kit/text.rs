@@ -70,6 +70,15 @@ pub fn visible(text: &str) -> String {
     result
 }
 
+/// A title as its author wrote it, for the person to know something by: `visible`
+/// but for what stands in many a plain one and hides nothing. A no-break space,
+/// which French puts before a question mark, is a space, and the selectors that
+/// say whether a sign is drawn as a picture go.
+pub(crate) fn title(text: &str) -> String {
+    let plain = text.chars().filter(|c| !matches!(c, '\u{fe0e}' | '\u{fe0f}'));
+    visible(&plain.map(|c| if matches!(c, '\u{a0}' | '\u{202f}') { ' ' } else { c }).collect::<String>())
+}
+
 /// A run of spaces longer than this is counted instead of drawn: it could push
 /// what follows out of sight, or to where a line of the dialog's own begins.
 pub(crate) const SPACES: usize = 40;
@@ -138,6 +147,15 @@ pub(crate) fn show_to(s: &str, end: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_reads_as_it_was_written_and_hides_nothing() {
+        assert_eq!(title("Quels tests\u{202f}? Lesquels\u{a0}?"), "Quels tests ? Lesquels ?");
+        assert_eq!(title("\u{26a0}\u{fe0f} Names \u{26a0}\u{fe0e}"), "\u{26a0} Names \u{26a0}");
+        for c in "\u{202e}\u{200b}\u{200d}\u{3000}\u{3164}\u{fe01}\n".chars() {
+            assert_eq!(title(&format!("a{c}b")), format!("a{}b", c.escape_unicode()));
+        }
+    }
 
     #[test]
     fn what_draws_nothing_is_spelled_out_wherever_a_text_is_shown() {

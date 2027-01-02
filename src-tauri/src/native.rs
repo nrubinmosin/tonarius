@@ -67,6 +67,10 @@ const OWN: &[(&str, Command)] = &[
     (tonarius_window::cmd::PANE_REPOSITORY, pane_folder::repository),
     (tonarius_window::cmd::OPEN_PANE_FOLDER, pane_folder::open),
     (tonarius_window::question_pages::OPEN, question_pages::open),
+    (tonarius_window::question_pages::LIST, question_pages::list),
+    (tonarius_window::question_pages::PIN, question_pages::pin),
+    (tonarius_window::question_pages::REMOVE, question_pages::remove),
+    (tonarius_window::question_pages::COPY, question_pages::copy),
     ("update_check", desktop::update_check),
     ("update_download", desktop::update_download),
     ("update_install", desktop::update_install),
@@ -1675,6 +1679,7 @@ mod tests {
             include_str!("settings/unread.rs"),
             include_str!("mcp/settings/set.rs"),
             include_str!("troubles.rs"),
+            include_str!("native/question_pages.rs"),
         ];
         let own = [tonarius_window::event::STATE_SAVED, tonarius_window::event::WINDOW_UNSAVED];
         for event in tonarius_window::event::ALL.iter().filter(|e| !own.contains(*e)) {

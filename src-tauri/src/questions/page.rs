@@ -16,6 +16,9 @@
 //!
 //! All of it is checked before anything is kept. A refusal says which row and
 //! one of the fixed reasons here, never what was in it: it may go into a log.
+//! Each row at fault is named, up to `REFUSED_MAX`, so that a page of many rows
+//! is mended in one go and not sent again for each of them; where not all could be
+//! looked at, the refusal has that in it (`Refused::more`).
 //! Everything is plain text, shown as such; what may mislead in a text (bidi
 //! controls, look-alikes) is for what shows it.
 
@@ -42,6 +45,8 @@ pub(super) const SECTIONS_MAX: usize = 20;
 pub(super) const ITEMS_MAX: usize = 100;
 pub(super) const OPTIONS_MAX: usize = 12;
 pub(super) const PICTURES_MAX: usize = 8;
+/// How many rows at fault are named.
+pub(super) const REFUSED_MAX: usize = 8;
 
 /// Why a page was not taken.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -56,6 +61,34 @@ impl std::fmt::Display for Refusal {
         match self.row {
             Some(row) => write!(f, "row {row}: {}", self.why),
             None => f.write_str(self.why),
+        }
+    }
+}
+
+/// All that was found wrong with a page, in the order of its rows.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Refused {
+    /// At least one, and `REFUSED_MAX` at most.
+    pub faults: Vec<Refusal>,
+    /// Not all of the page was looked at, or there were more.
+    pub more: bool,
+}
+
+impl Refused {
+    /// A fault for which nothing else is looked at.
+    fn whole(why: &'static str) -> Refused {
+        Refused { faults: vec![Refusal { row: None, why }], more: true }
+    }
+
+    fn is_full(&self) -> bool {
+        self.faults.len() == REFUSED_MAX
+    }
+
+    fn add(&mut self, row: Option<usize>, why: &'static str) {
+        if self.is_full() {
+            self.more = true;
+        } else {
+            self.faults.push(Refusal { row, why });
         }
     }
 }
@@ -143,8 +176,24 @@ pub(crate) struct Submission {
 
 const FIELDS: [&str; 6] = ["requestKey", "language", "title", "saveLabel", "sendLabel", "rows"];
 
-pub(crate) fn read(args: &Value) -> Result<Submission, Refusal> {
-    let whole = |why| Refusal { row: None, why };
+/// A row that was not taken. `last`: a bound of the whole page is passed, and
+/// the rows after it are not read.
+struct Fault {
+    why: &'static str,
+    last: bool,
+}
+
+impl From<&'static str> for Fault {
+    fn from(why: &'static str) -> Fault {
+        Fault { why, last: false }
+    }
+}
+
+/// An error names all that was found wrong: what can be checked of a page is
+/// checked whatever else is wrong with it, and what hangs on a fault is not
+/// held against it.
+pub(crate) fn read(args: &Value) -> Result<Submission, Refused> {
+    let whole = Refused::whole;
     let fields = args.as_object().ok_or(whole("the arguments are no object"))?;
     if fields.keys().any(|name| !FIELDS.contains(&name.as_str())) {
         return Err(whole("there is a field that a page does not have"));
@@ -165,15 +214,21 @@ pub(crate) fn read(args: &Value) -> Result<Submission, Refusal> {
         return Err(whole("the page is over 3 MiB in all"));
     }
 
+    let mut refused = Refused { faults: Vec::new(), more: false };
     if key.trim().is_empty() || key.chars().count() > KEY_MAX {
-        return Err(whole("requestKey has to have 1 to 128 characters"));
+        refused.add(None, "requestKey has to have 1 to 128 characters");
     }
     if !is_language(language) {
-        return Err(whole("language has to be a language tag such as en or pt-BR"));
+        refused.add(None, "language has to be a language tag such as en or pt-BR");
     }
-    label(title).map_err(|_| whole("title has to be one line of 1 to 256 bytes with no control characters"))?;
-    for button in [save, send] {
-        label(button).map_err(|_| whole("saveLabel and sendLabel have to be one line of 1 to 256 bytes with no control characters"))?;
+    if label(title).is_err() {
+        refused.add(None, "title has to be one line of 1 to 256 bytes with no control characters");
+    }
+    if [save, send].into_iter().any(|button| label(button).is_err()) {
+        refused.add(None, "saveLabel and sendLabel have to be one line of 1 to 256 bytes with no control characters");
+    }
+    if rows.is_empty() {
+        refused.add(None, "the page has no sections");
     }
 
     let mut texts = heads.iter().map(|text| text.len()).sum::<usize>();
@@ -186,113 +241,167 @@ pub(crate) fn read(args: &Value) -> Result<Submission, Refusal> {
 
     let mut sections: Vec<Section> = Vec::new();
     let (mut ids, mut items) = (HashSet::new(), 0);
-    // The rows to go back to once the item they are in is whole.
-    let (mut section_rows, mut recommended) = (Vec::new(), Vec::new());
+    // The rows to go back to once the item they are in is whole; of a section,
+    // whether it has a row that is an item or may have been one.
+    let (mut section_rows, mut recommended) = (Vec::<(usize, bool)>::new(), Vec::new());
     let mut drawn: Vec<(usize, picture::Plain)> = Vec::new();
     let mut picture_bytes = 0;
+    // The item that the rows are of was refused, and they are not to be taken
+    // for the one before it.
+    let mut astray = false;
+    // A row was refused that was a section, or may have been.
+    let mut headless = false;
+    // The items with a row that was refused, which may have been an option.
+    let mut unsound = HashSet::new();
     for (at, row) in rows.iter().enumerate() {
         let at = at + 1;
-        let no = |why| Refusal { row: Some(at), why };
-        let cells = cells(row).ok_or(no("a row has to be a JSON array of strings"))?;
-        add(&cells.len().to_string());
-        cells.iter().for_each(|cell| add(cell));
-        let cells: Vec<&str> = cells.iter().map(String::as_str).collect();
-        texts += match cells.as_slice() {
-            ["picture", caption, _] => caption.len(),
-            cells => cells.iter().skip(1).map(|cell| cell.len()).sum(),
+        let full = |why| Fault { why, last: true };
+        // Of what it is a part, where it is no beginning of its own.
+        let mut of = None;
+        let mut skipped = false;
+        let mut take = || -> Result<(), Fault> {
+            let within = sections.last().and_then(|section| section.items.last()).filter(|_| !astray).map(|item| item.id.clone());
+            let Some(cells) = cells(row) else {
+                // It may have been an item, or a part of the one before it.
+                (astray, headless) = (true, true);
+                section_rows.last_mut().into_iter().for_each(|(_, items)| *items = true);
+                of = within;
+                return Err("a row has to be a JSON array of strings".into());
+            };
+            add(&cells.len().to_string());
+            cells.iter().for_each(|cell| add(cell));
+            let cells: Vec<&str> = cells.iter().map(String::as_str).collect();
+            texts += match cells.as_slice() {
+                ["picture", caption, _] => caption.len(),
+                cells => cells.iter().skip(1).map(|cell| cell.len()).sum(),
+            };
+            if texts > TEXTS_MAX {
+                return Err(full("the texts of the page come to over 128 KiB here"));
+            }
+            let begins = match cells.first() {
+                Some(&"section") => {
+                    headless = true;
+                    true
+                }
+                Some(&"item") => {
+                    // Until it is taken.
+                    astray = true;
+                    section_rows.last_mut().into_iter().for_each(|(_, items)| *items = true);
+                    true
+                }
+                _ => false,
+            };
+            if astray && !begins {
+                skipped = true;
+                return Ok(());
+            }
+            of = within.filter(|_| !begins);
+            let item = sections.last_mut().and_then(|section| section.items.last_mut());
+            match (cells.as_slice(), item) {
+                (["section", title], _) => {
+                    if sections.len() == SECTIONS_MAX {
+                        return Err(full("there are more than 20 sections"));
+                    }
+                    astray = false;
+                    sections.push(Section { title: title.to_string(), items: Vec::new() });
+                    section_rows.push((at, false));
+                    label(title)?;
+                }
+                (["item", id, question], _) => {
+                    let Some(section) = sections.last_mut() else {
+                        skipped = headless;
+                        return if headless { Ok(()) } else { Err("an item has to come after a section".into()) };
+                    };
+                    if items == ITEMS_MAX {
+                        return Err(full("there are more than 100 items"));
+                    }
+                    if !is_id(id) {
+                        return Err(BAD_ID.into());
+                    }
+                    if !ids.insert(id.to_string()) {
+                        return Err("another item of the page has this id".into());
+                    }
+                    text(question)?;
+                    items += 1;
+                    astray = false;
+                    section.items.push(Item {
+                        id: id.to_string(),
+                        question: question.to_string(),
+                        options: Vec::new(),
+                        recommendation: None,
+                        pictures: Vec::new(),
+                    });
+                }
+                (["option", id, name], Some(item)) => {
+                    if item.options.len() == OPTIONS_MAX {
+                        return Err("the item has more than 12 options".into());
+                    }
+                    if !is_id(id) {
+                        return Err(BAD_ID.into());
+                    }
+                    if item.options.iter().any(|option| option.id == *id) {
+                        return Err("another option of the item has this id".into());
+                    }
+                    label(name)?;
+                    item.options.push(Choice { id: id.to_string(), label: name.to_string() });
+                }
+                (["recommend", option, why], Some(item)) => {
+                    if item.recommendation.is_some() {
+                        return Err("the item has a recommendation already".into());
+                    }
+                    text(why)?;
+                    item.recommendation =
+                        Some(Recommendation { option: (!option.is_empty()).then(|| option.to_string()), why: why.to_string() });
+                    recommended.push((at, item.id.clone()));
+                }
+                (["picture", caption, png], Some(item)) => {
+                    if drawn.len() == PICTURES_MAX {
+                        return Err(full("there are more than 8 pictures"));
+                    }
+                    label(caption)?;
+                    let (plain, bytes) = picture::plain(png)?;
+                    picture_bytes += bytes;
+                    if picture_bytes > picture::ALL_MAX {
+                        return Err(full("the pictures come to over 2 MiB here"));
+                    }
+                    if drawn.iter().map(|(_, other)| other.pixels()).sum::<u32>() + plain.pixels() > picture::PIXELS_MAX {
+                        return Err(full("the pictures come to over 8 million pixels here"));
+                    }
+                    item.pictures.push(Picture {
+                        caption: caption.to_string(),
+                        width: plain.width,
+                        height: plain.height,
+                        sha256: String::new(),
+                    });
+                    drawn.push((at, plain));
+                }
+                (["option" | "recommend" | "picture", _, _], None) => {
+                    return Err("options, recommendations and pictures have to come after an item of their section".into())
+                }
+                (["section" | "item" | "option" | "recommend" | "picture", ..], _) => {
+                    return Err("a row of this kind has another number of strings".into())
+                }
+                _ => return Err("a row has to begin with section, item, option, recommend or picture".into()),
+            }
+            Ok(())
         };
-        if texts > TEXTS_MAX {
-            return Err(no("the texts of the page come to over 128 KiB here"));
-        }
-        let item = sections.last_mut().and_then(|section| section.items.last_mut());
-        match (cells.as_slice(), item) {
-            (["section", title], _) => {
-                if sections.len() == SECTIONS_MAX {
-                    return Err(no("there are more than 20 sections"));
-                }
-                label(title).map_err(no)?;
-                sections.push(Section { title: title.to_string(), items: Vec::new() });
-                section_rows.push(at);
+        let taken = take();
+        refused.more |= skipped;
+        if let Err(Fault { why, last }) = taken {
+            refused.add(Some(at), why);
+            unsound.extend(of);
+            if last || refused.is_full() {
+                // What the last section and item were to have is not known.
+                refused.more |= at < rows.len();
+                section_rows.last_mut().into_iter().for_each(|(_, items)| *items = true);
+                unsound.extend(sections.last().and_then(|section| section.items.last()).map(|item| item.id.clone()));
+                break;
             }
-            (["item", id, question], _) => {
-                let section = sections.last_mut().ok_or(no("an item has to come after a section"))?;
-                if items == ITEMS_MAX {
-                    return Err(no("there are more than 100 items"));
-                }
-                if !is_id(id) {
-                    return Err(no(BAD_ID));
-                }
-                if !ids.insert(id.to_string()) {
-                    return Err(no("another item of the page has this id"));
-                }
-                text(question).map_err(no)?;
-                items += 1;
-                section.items.push(Item {
-                    id: id.to_string(),
-                    question: question.to_string(),
-                    options: Vec::new(),
-                    recommendation: None,
-                    pictures: Vec::new(),
-                });
-            }
-            (["option", id, name], Some(item)) => {
-                if item.options.len() == OPTIONS_MAX {
-                    return Err(no("the item has more than 12 options"));
-                }
-                if !is_id(id) {
-                    return Err(no(BAD_ID));
-                }
-                if item.options.iter().any(|option| option.id == *id) {
-                    return Err(no("another option of the item has this id"));
-                }
-                label(name).map_err(no)?;
-                item.options.push(Choice { id: id.to_string(), label: name.to_string() });
-            }
-            (["recommend", option, why], Some(item)) => {
-                if item.recommendation.is_some() {
-                    return Err(no("the item has a recommendation already"));
-                }
-                text(why).map_err(no)?;
-                item.recommendation =
-                    Some(Recommendation { option: (!option.is_empty()).then(|| option.to_string()), why: why.to_string() });
-                recommended.push((at, item.id.clone()));
-            }
-            (["picture", caption, png], Some(item)) => {
-                if drawn.len() == PICTURES_MAX {
-                    return Err(no("there are more than 8 pictures"));
-                }
-                label(caption).map_err(no)?;
-                let (plain, bytes) = picture::plain(png).map_err(no)?;
-                picture_bytes += bytes;
-                if picture_bytes > picture::ALL_MAX {
-                    return Err(no("the pictures come to over 2 MiB here"));
-                }
-                if drawn.iter().map(|(_, other)| other.pixels()).sum::<u32>() + plain.pixels() > picture::PIXELS_MAX {
-                    return Err(no("the pictures come to over 8 million pixels here"));
-                }
-                item.pictures.push(Picture {
-                    caption: caption.to_string(),
-                    width: plain.width,
-                    height: plain.height,
-                    sha256: String::new(),
-                });
-                drawn.push((at, plain));
-            }
-            (["option" | "recommend" | "picture", _, _], None) => {
-                return Err(no("options, recommendations and pictures have to come after an item of their section"))
-            }
-            (["section" | "item" | "option" | "recommend" | "picture", ..], _) => {
-                return Err(no("a row of this kind has another number of strings"))
-            }
-            _ => return Err(no("a row has to begin with section, item, option, recommend or picture")),
         }
     }
 
-    if sections.is_empty() {
-        return Err(whole("the page has no sections"));
-    }
-    if let Some((_, row)) = sections.iter().zip(&section_rows).find(|(section, _)| section.items.is_empty()) {
-        return Err(Refusal { row: Some(*row), why: "the section has no items" });
+    for (row, _) in section_rows.iter().filter(|(_, items)| !items) {
+        refused.add(Some(*row), "the section has no items");
     }
     let mut page = Page { language: language.into(), title: title.into(), save_label: save.into(), send_label: send.into(), sections };
     for (row, id) in recommended {
@@ -302,8 +411,10 @@ pub(crate) fn read(args: &Value) -> Result<Submission, Refusal> {
             Some(option) => item.options.iter().any(|known| known.id == option),
             None => item.options.is_empty(),
         };
-        if !fits {
-            return Err(Refusal { row: Some(row), why: "the recommended option is none of the item's" });
+        if !fits && unsound.contains(&id) {
+            refused.more = true;
+        } else if !fits {
+            refused.add(Some(row), "the recommended option is none of the item's");
         }
     }
 
@@ -311,9 +422,22 @@ pub(crate) fn read(args: &Value) -> Result<Submission, Refusal> {
     let mut pictures = Vec::new();
     let mut said = page.sections.iter_mut().flat_map(|section| &mut section.items).flat_map(|item| &mut item.pictures);
     for (row, plain) in drawn {
-        let bytes = plain.redraw().map_err(|why| Refusal { row: Some(row), why })?;
-        said.next().expect("one for each").sha256 = hex(&Sha256::digest(&bytes));
-        pictures.push(bytes);
+        let picture = said.next().expect("one for each");
+        if refused.is_full() {
+            refused.more = true;
+            break;
+        }
+        match plain.redraw() {
+            Ok(bytes) => {
+                picture.sha256 = hex(&Sha256::digest(&bytes));
+                pictures.push(bytes);
+            }
+            Err(why) => refused.add(Some(row), why),
+        }
+    }
+    if !refused.faults.is_empty() {
+        refused.faults.sort_by_key(|fault| fault.row);
+        return Err(refused);
     }
     Ok(Submission { key: key.into(), content: hex(&content.finalize()), page, pictures })
 }

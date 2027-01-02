@@ -397,7 +397,8 @@ pub(crate) const CLAUDE_ALLOWED_TONARIUS_TOOLS: &str = concat!(
     "mcp__tonarius__tonarius_message_list,mcp__tonarius__tonarius_report_get,mcp__tonarius__tonarius_account_list,mcp__tonarius__tonarius_account_get,",
     "mcp__tonarius__tonarius_run_list,mcp__tonarius__tonarius_guide_get,mcp__tonarius__tonarius_notification_send,mcp__tonarius__tonarius_power_set,",
     "mcp__tonarius__tonarius_library_list,mcp__tonarius__tonarius_library_get,mcp__tonarius__tonarius_library_propose,",
-    "mcp__tonarius__tonarius_library_incoming_list,mcp__tonarius__tonarius_library_incoming_decide,mcp__tonarius__tonarius_settings_get,mcp__tonarius__tonarius_setting_set",
+    "mcp__tonarius__tonarius_library_incoming_list,mcp__tonarius__tonarius_library_incoming_decide,mcp__tonarius__tonarius_settings_get,mcp__tonarius__tonarius_setting_set,",
+    "mcp__tonarius__tonarius_question_page_create",
 );
 
 /// Tonarius's MCP server as Codex's `-c` overrides.

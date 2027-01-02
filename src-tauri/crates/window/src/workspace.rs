@@ -2793,14 +2793,15 @@ impl Workspace {
     /// record of it where it has one, else what it did last, while the core
     /// is up to say; `NoCore` while it is not, since whatever it was
     /// doing may have ended with the core. A chat at rest whose last report
-    /// asks something waits for the person; one at work stays so, the question
-    /// a mark beside it (`Live::question_tag`).
+    /// asks something, or whose question page is not opened yet, waits for the
+    /// person; one at work stays so, with a mark beside it (`Live::question_tag`,
+    /// `Workspace::pages`).
     pub fn shown_status(&self, chat: &Chat, cx: &App) -> Status {
         if !self.core_up(cx) {
             return Status::NoCore;
         }
         match self.lives.get(&chat.id).copied().unwrap_or(chat.status) {
-            Status::Resting if self.asks(&chat.id) => Status::Waiting,
+            Status::Resting if self.asks(&chat.id) || self.pages(&chat.id, cx).new > 0 => Status::Waiting,
             status => status,
         }
     }
@@ -2821,6 +2822,24 @@ impl Workspace {
 
     pub(crate) fn asks(&self, id: &str) -> bool {
         self.live.get(id).is_some_and(|live| live.question.is_some())
+    }
+
+    /// The question pages of chat `id`, which This PC keeps.
+    pub(crate) fn pages(&self, id: &str, cx: &App) -> crate::dialogs::pages::Mark {
+        crate::dialogs::pages::mark(&crate::state::Place::new(&self.host.binding().target, id), cx)
+    }
+
+    /// Chat `id` has made a question page: told once, as its host tells it once.
+    pub(crate) fn tell_page(&mut self, id: &str, title: &str, cx: &App) {
+        let title: String = crate::kit::text::title(title).chars().take(80).collect();
+        let (cli, body, chat) = match self.state.find(id) {
+            Some(chat) => {
+                let body = format!("\u{201c}{}\u{201d} asks: {title}", self.notice_name(chat));
+                (provider_label(chat.provider), body, Some(id.to_owned()))
+            }
+            None => ("A chat", title, None),
+        };
+        self.on_notice(format!("{cli} has a question page"), body, chat, cx);
     }
 
     /// The core's lifecycle record of each session, as a status by chat id

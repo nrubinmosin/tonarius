@@ -40,10 +40,7 @@ settings a chat reads, which it changes and which stay the person's.
 
 ## Gaps in the window
 
-The rows below whose **In the window** cell says `gap`. The one there is opens
-a question page, which no list shows yet:
-
-- `open_question_page`
+The rows below whose **In the window** cell says `gap`. There is none now.
 
 ## To be removed
 
@@ -75,6 +72,7 @@ The commands the window passes to a core (`corecmd.rs` `COMMANDS`).
 | `clear_question` | Puts away what a chat's last report asks its person | **Clear question** in a pane's or the sidebar's menu | none: it is the person's word that they have dealt with it (`agents/question.rs`) | both |
 | `report_questions` | Reads the questions of the report a chat's question mark stands for, as a list | the chat's question mark; its menu → **Answer questions…** | none: one chat's words to its person, for the window alone (threat model, `b2-endpoint.md`) | both |
 | `submission` | Puts the person's answers to a report into its chat as their own message, says what became of them, and takes them back while they wait | the question sheet's **Send** and **Take back** | none: it is typed unsigned, as the person's own word, for the window alone (threat model, `b2-endpoint.md`) | both |
+| `question_page_kept` | Tells the core what became of a question page a chat handed over | none: automatic (`native/question_pages.rs`) | `tonarius_question_page_create` | This PC |
 | `session_modes` | Restores terminal modes after a pane reattaches | none: automatic on reattach (window crate `term/mod.rs`) | none: it sets up the window's own terminal (`pty/screen.rs` `Modes`) | both |
 | `session_properties` | Reads one session's details | **Properties…** in a pane's or the sidebar's menu | `tonarius_session_get` | both |
 | `background_helpers` | Lists the helpers | the status bar's helper counts → **Background helpers** (**Working**, **Waiting**, **Idle**) | `tonarius_session_list` | both |
@@ -217,7 +215,11 @@ The commands the window's host answers itself (`native.rs` and `native/`).
 | `open_text_file_editor` | Opens the viewed file in the editor | the viewer's **Open in editor**; the core banner's **Open the file** (Tonarius's settings file) | none: desktop launchers are not endpoint commands (threat model B2) | This PC |
 | `pane_repository` | Reads the repository a pane's folder is in | none: automatic in the pane header (window crate `board/`) | none: it labels the window's own pane (window crate `board/`) | This PC |
 | `open_pane_folder` | Opens a pane's folder | a pane's menu → **Open folder** | none: desktop launchers are not endpoint commands (threat model B2) | This PC |
-| `open_question_page` | Opens a question page in a browser window of its own, where it is answered and sent | gap | none: a page opens on the person's click alone (ADR-0057) | This PC |
+| `open_question_page` | Opens a question page in a browser window of its own, where it is answered and sent | Menu → **Question pages**, or **Pages** in a chat's header → **Open**, **Continue** | none: a page opens on the person's click alone (ADR-0057) | This PC |
+| `list_question_pages` | Reads the question pages, how far each is and how its chat stands | Menu → **Question pages**; **Pages** in a chat's header; automatic as the window starts and when one changes (window crate `dialogs/pages.rs`) | none: no tool reads a page's answers, and the page comes back to its chat as the person's message (ADR-0055) | This PC |
+| `pin_question_page` | Keeps a page from going after 90 days, or no longer | the list of question pages, a page's **…** → **Pin**, **Unpin** | none: what stays is the person's choice (ADR-0055) | This PC |
+| `copy_question_page` | Saves a page with its answers as a file in Downloads | the list of question pages, a page's **…** → **Save a copy to Downloads** | none: no tool reads a page's answers (ADR-0055) | This PC |
+| `remove_question_page` | Takes a page and its answers away, or says which unsent answers the person has to agree to first | the list of question pages, a page's **…** → **Remove** | none: the answers are the person's (ADR-0055) | This PC |
 | `update_check` | Looks for a Tonarius update | Settings → Updates → **Check now** and **Check all** | none: the window looks and keeps the answer, and the core is not told (ADR-0050) | This PC |
 | `update_download` | Downloads it | **Update…** → **Download and install** | none: the window's updater, whose next step stops the person's chats (ADR-0050) | This PC |
 | `update_install` | Installs it and restarts | **Download and install**, **Retry**, **Install anyway** | none: it stops the person's chats (threat model §3) | This PC |

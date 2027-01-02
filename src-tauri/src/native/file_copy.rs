@@ -65,7 +65,7 @@ fn since_1970(written: u64) -> i64 {
 }
 
 /// The word of This PC's core on the folder, by its real path.
-fn judged(path: &Path) -> Result<bool, String> {
+pub(super) fn judged(path: &Path) -> Result<bool, String> {
     let path = path.to_str().ok_or("a path that is no text")?.to_owned();
     coordinate(Operation::JudgeDownloads { path })?.as_bool().ok_or("no answer to that".into())
 }

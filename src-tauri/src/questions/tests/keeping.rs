@@ -1,10 +1,12 @@
 //! Where pages and answers are kept (store.rs).
 
+use super::super::copy::Sent;
 use super::super::store::{Opened, Problem, Receipt, Room, Row, Store, ANSWERS_MAX, ANSWERS_ROOM, KEPT_MS, UNSURE_KEPT, WORDS_MAX};
 use super::super::{is_file, is_page, PAGES_DIR};
 use super::*;
 use crate::throttle::at_time_for_test;
 use std::path::PathBuf;
+use tonarius_window::question_pages::{Removed, Unsent};
 
 const NOW: u64 = 1_790_000_000_000;
 
@@ -96,6 +98,69 @@ fn a_page_is_opened_as_it_was_kept() {
     assert!(crate::secret::is_private_for_test(&data.path().join(PAGES_DIR)));
 }
 
+/// What `kept` has that was not sent.
+const UNSENT: Option<Unsent> = Some(Unsent { revision: 2, sending: false });
+
+/// Removes a page with all that is in it, as the person agreed to now.
+fn taken_away(store: &Store, id: &str) {
+    let agreed = store.list(None).unwrap().iter().find(|row| row.id == id).unwrap().loses();
+    assert_eq!(store.remove(id, agreed, false).unwrap(), Removed::Removed);
+}
+
+/// Who removes it goes by a list, and by the time they agree there may be more.
+#[test]
+fn a_removal_takes_no_more_than_was_agreed_to() {
+    let asks = |revision: u64, sending: bool| Removed::Asks { unsent: Unsent { revision, sending } };
+    let kept = kept();
+    let remove = |agreed: Option<(u64, bool)>| {
+        let agreed = agreed.map(|(revision, sending)| Unsent { revision, sending });
+        kept.store.remove(&kept.id, agreed, true).unwrap()
+    };
+    assert_eq!(remove(None), asks(2, false));
+    assert_eq!(remove(Some((1, false))), asks(2, false), "saved while they were asked");
+    kept.store.mark_sending(&kept.id, 2).unwrap();
+    assert_eq!(remove(Some((2, false))), asks(2, true), "a send began, and nobody knows how it ends");
+    // Agreed to or not, where it is not theirs to settle.
+    let sending = Some(Unsent { revision: 2, sending: true });
+    assert!(matches!(kept.store.remove(&kept.id, sending, false), Err(Problem::Unfit(why)) if why.contains("on their way")));
+    assert_eq!(kept.open().unwrap().answers, second(), "nothing went");
+    // One that does not read has answers all the same, and can go.
+    cut(&kept.file("page.json"), 70);
+    assert_eq!(remove(None), asks(2, true));
+    assert_eq!(kept.store.remove(&kept.id, sending, false).unwrap(), Removed::Removed);
+    assert_eq!(rows(kept.data.path()), []);
+    // What the chat has is lost to nobody.
+    let kept = keeping::kept();
+    kept.store.mark_sent(&kept.id, 2).unwrap();
+    assert_eq!(kept.store.remove(&kept.id, None, false).unwrap(), Removed::Removed);
+}
+
+/// A failure once the page is all but there: the next look may find it.
+#[test]
+fn a_page_that_may_be_there_is_not_said_to_be_lost() {
+    let (mut lost, mut untold) = (0, 0);
+    for steps in 0.. {
+        let data = tempfile::tempdir().unwrap();
+        let (said, left) = ending_after(steps, || Store::new(data.path()).keep(&local("chat-1"), &page("garden-1")));
+        let there = !rows(data.path()).is_empty();
+        match said {
+            Ok(_) => assert!(there),
+            Err(Problem::Storage(_)) => assert!(!there, "after {steps}"),
+            Err(Problem::Untold(_)) => untold += usize::from(there),
+            Err(other) => panic!("{other:?}"),
+        }
+        lost += usize::from(!there);
+        if left {
+            break;
+        }
+    }
+    assert!(lost > 3 && untold >= 2, "{lost}, {untold}: before its name, and after");
+    // What an earlier call kept is not known where nothing can be looked at.
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(data.path().join(PAGES_DIR), "mine").unwrap();
+    assert!(matches!(Store::new(data.path()).keep(&local("chat-1"), &page("garden-1")), Err(Problem::Untold(_))));
+}
+
 #[test]
 fn a_request_key_is_one_page_of_one_conversation() {
     let data = tempfile::tempdir().unwrap();
@@ -135,7 +200,7 @@ fn a_request_key_is_one_page_of_one_conversation() {
     assert!(of_one.iter().any(|row| row.id == first.id));
 
     // Once it is removed, the key is free.
-    store.remove(&first.id).unwrap();
+    taken_away(&store, &first.id);
     assert!(store.keep(&asker, &submission(&other)).unwrap().new);
 
     for asker in [
@@ -260,6 +325,14 @@ fn answers_that_do_not_read_are_neither_sent_nor_marked_so() {
     kept.store.mark_sending(&kept.id, now).unwrap();
     kept.store.mark_sent(&kept.id, now).unwrap();
     assert!(!rows(kept.data.path())[0].unsent);
+
+    // Those that went while they read have arrived: no send stays open for ever.
+    let kept = keeping::kept();
+    kept.store.mark_sending(&kept.id, 2).unwrap();
+    cut(&kept.file("answers-0000000002.json"), 80);
+    kept.store.mark_sent(&kept.id, 2).unwrap();
+    let opened = kept.open().unwrap();
+    assert_eq!((opened.sent, opened.sending), (Some((2, None)), None));
 }
 
 #[test]
@@ -454,7 +527,7 @@ fn a_change_of_state_is_not_undone_with_its_rename() {
         (|kept| kept.store.pin(&kept.id, true), |opened| opened.pinned),
         (|kept| kept.store.mark_sent(&kept.id, 2), |opened| opened.sent == Some((2, Some(second())))),
         (|kept| kept.store.mark_sending(&kept.id, 2).map(drop), |opened| opened.sending == Some((2, Some(second())))),
-        (|kept| kept.store.mark_opened(&kept.id), |opened| opened.opened > opened.created + 60_000),
+        (|kept| kept.store.mark_opened(&kept.id).map(drop), |opened| opened.opened > opened.created + 60_000),
     ];
     for (at, (change, shows)) in changes.into_iter().enumerate() {
         let kept = kept();
@@ -507,7 +580,7 @@ fn what_is_finished_is_on_disk_before_it_has_its_name() {
 #[test]
 fn a_run_that_ends_in_a_removal_leaves_the_page_or_nothing() {
     ending_everywhere(
-        |kept| kept.store.remove(&kept.id).is_ok(),
+        |kept| kept.store.remove(&kept.id, UNSENT, false).is_ok(),
         |kept, done| match kept.open() {
             Ok(opened) => assert!(!done && opened.answers == second() && opened.pictures.iter().all(Option::is_some)),
             Err(Problem::Gone) => {
@@ -758,27 +831,19 @@ fn a_page_that_does_not_read_keeps_its_answers_until_it_is_removed() {
         assert_eq!(kept.store.list(Some(&local("chat-1"))).unwrap(), []);
         assert!(matches!(kept.open(), Err(Problem::Broken)));
         // Its answers can still be had, by what they are to.
-        let copy: Value = serde_json::from_slice(&kept.store.export(&kept.id).unwrap()).unwrap();
-        assert_eq!(
-            copy,
-            json!({
-                "format": "tonarius-question-page",
-                "version": 1,
-                "created": null,
-                "page": null,
-                "withoutPage": true,
-                "pictures": [],
-                "revision": 2,
-                "recovered": false,
-                "sentRevision": 2,
-                "answers": second(),
-            })
-        );
+        let copy = kept.store.copied(&kept.id).unwrap();
+        assert!(copy.page.is_none() && copy.pictures.is_empty() && !copy.recovered);
+        assert_eq!((&copy.answers, &copy.sent), (&second(), &Sent::These));
+        let html = copy.html();
+        for part in ["<h3>bed</h3>", "Option: south", "If it rains.", "<h3>seeds</h3>", "Forty.", "by the ids of their items"] {
+            assert!(html.contains(part), "{part}: {html}");
+        }
+        assert_eq!(copy.name(), "Question page.html");
         assert!(matches!(kept.store.save(&kept.id, 2, vec![]), Err(Problem::Broken)));
         assert!(matches!(kept.store.keep(&local("chat-1"), &page("garden-1")), Err(Problem::Broken)));
         assert_eq!(at_time_for_test(u64::MAX, || kept.store.tidy()).unwrap(), 0);
         assert!(kept.file("answers-0000000002.json").exists());
-        kept.store.remove(&kept.id).unwrap();
+        taken_away(&kept.store, &kept.id);
         assert!(!kept.folder().exists());
     }
 }
@@ -871,8 +936,8 @@ fn refuses_all(data: &Path, id: &str, real: &Path) {
     assert!(store.mark_sending(id, 2).is_err());
     assert!(store.mark_sent(id, 2).is_err());
     assert!(store.give_up_sending(id, 2).is_err());
-    assert!(store.export(id).is_err());
-    assert!(store.remove(id).is_err());
+    assert!(store.copied(id).is_err());
+    assert!(store.remove(id, UNSENT, false).is_err());
     let _ = at_time_for_test(u64::MAX, || store.tidy());
     assert_eq!(tree(real), before);
 }
@@ -914,7 +979,7 @@ fn a_file_with_another_name_elsewhere_is_not_read() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(kept.file("answers-0000000001.json"), std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(matches!(kept.open(), Err(Problem::Broken)));
-        assert!(matches!(kept.store.export(&kept.id), Err(Problem::Broken)), "nothing of it reads");
+        assert!(matches!(kept.store.copied(&kept.id), Err(Problem::Broken)), "nothing of it reads");
     }
 }
 
@@ -932,7 +997,7 @@ fn what_is_somebody_elses_stays_where_it_is() {
     std::fs::create_dir(open.join(PAGES_DIR)).unwrap();
     let refused = Store::new(&open).keep(&local("chat-1"), &page("garden-1")).unwrap_err();
     // What the system says, the access list with it, is for the log.
-    let Problem::Storage(why) = &refused else { panic!("{refused:?}") };
+    let Problem::Untold(why) = &refused else { panic!("{refused:?}") };
     assert!(why.to_string().contains("not this user's alone"), "{why}");
     assert!(!refused.to_string().contains(&why.to_string()) && !refused.to_string().contains("alone"), "{refused}");
     assert_eq!(names(&open.join(PAGES_DIR)), [""; 0]);
@@ -948,7 +1013,7 @@ fn what_is_somebody_elses_stays_where_it_is() {
     std::fs::write(pages.join("ab".repeat(16)), "mine").unwrap();
     assert_eq!(rows(kept.data.path()).len(), 1);
     assert_eq!(kept.open().unwrap().answers, second());
-    kept.store.remove(&kept.id).unwrap();
+    taken_away(&kept.store, &kept.id);
     assert!(matches!(kept.open(), Err(Problem::Gone)));
     assert_eq!(rows(kept.data.path()), []);
     assert_eq!(kept.names(), ["answers-2.json", "notes.txt", "state.json.tmp"]);
@@ -988,7 +1053,7 @@ fn a_page_there_is_no_room_for_is_refused_and_none_goes_for_it() {
     }
     assert_eq!(store.list(None).unwrap().len(), 3);
     // One that the person removes makes room, and so does one whose time is over.
-    store.remove(&second_page).unwrap();
+    taken_away(&store, &second_page);
     keep(of("e-1", "chat-3"), "garden-3").unwrap();
     assert!(matches!(keep(local("chat-1"), "garden-4"), Err(Problem::Full)));
     at_time_for_test(NOW + KEPT_MS, || store.keep(&local("chat-1"), &page("garden-4"))).unwrap();
@@ -1048,23 +1113,19 @@ fn a_clock_that_goes_back_ages_no_page() {
 }
 
 #[test]
-fn a_copy_stands_alone_and_says_nothing_of_where_it_is_from() {
+fn a_page_is_new_until_it_is_opened_once() {
     let data = tempfile::tempdir().unwrap();
     let store = Store::new(data.path());
-    let id = store.keep(&of("environment-marigold", "chat-marigold"), &page("key-marigold")).unwrap().id;
-    store.save(&id, 0, second()).unwrap();
-    store.mark_sent(&id, 1).unwrap();
-    let bytes = store.export(&id).unwrap();
-    let text = std::str::from_utf8(&bytes).unwrap();
-    assert!(!text.contains("marigold") && !text.contains(&id) && !text.contains(PAGES_DIR));
-    let copy: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!((&copy["format"], &copy["version"]), (&json!("tonarius-question-page"), &json!(1)));
-    assert_eq!(copy["page"], serde_json::to_value(page("garden-1").page).unwrap());
-    assert_eq!((&copy["revision"], &copy["sentRevision"], &copy["recovered"]), (&json!(1), &json!(1), &json!(false)));
-    assert_eq!((&copy["withoutPage"], copy["created"].is_u64()), (&json!(false), true));
-    assert_eq!(copy["answers"], serde_json::to_value(second()).unwrap());
-    let picture = STANDARD.decode(copy["pictures"][0].as_str().unwrap()).unwrap();
-    assert_eq!(picture, png(4, 3));
+    let id = store.keep(&local("chat-1"), &page("garden-1")).unwrap().id;
+    store.save(&id, 0, first()).unwrap();
+    store.pin(&id, true).unwrap();
+    assert!(!rows(data.path())[0].seen);
+    assert!(store.mark_opened(&id).unwrap(), "the first time");
+    assert!(rows(data.path())[0].seen);
+    assert!(!store.mark_opened(&id).unwrap());
+    // Where nobody can tell any more, nobody is called to it again.
+    cut(&data.path().join(PAGES_DIR).join(&id).join("state.json"), 70);
+    assert!(rows(data.path())[0].seen);
 }
 
 #[test]
@@ -1072,7 +1133,7 @@ fn only_a_page_id_names_a_page() {
     let kept = kept();
     for id in ["", ".", "..", "garden", &kept.id[..31], &format!("{}0", kept.id), &format!("{}/", &kept.id[..31]), &"A".repeat(32)] {
         assert!(matches!(kept.store.open(id), Err(Problem::Gone)), "{id:?}");
-        assert!(matches!(kept.store.remove(id), Err(Problem::Gone)), "{id:?}");
+        assert!(matches!(kept.store.remove(id, UNSENT, false), Err(Problem::Gone)), "{id:?}");
     }
     for name in
         ["page.json", "state.json", "removed", "picture-1.png", "picture-8.png", "answers-0000000001.json", "answers-12345678901.json"]

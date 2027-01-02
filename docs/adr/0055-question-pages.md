@@ -69,6 +69,9 @@ removes it.
   [ADR-0057](0057-question-page-window.md). The store has no state that assumes it:
   it knows when a page was opened, whether it is pinned, which revision was sent
   and which is being sent, under which name.
+- A chat hands a page over with one tool, `tonarius_question_page_create`, from its core to the window's
+  process, and is answered once the page is on disk. It does not wait for the person: the answers come as a
+  message. No tool reads or changes a page.
 - Whoever calls it says which chat asks. The store takes that name as it is, so
   the caller has to have it from the hub's own record of the session, never from
   the tool's arguments.

@@ -96,8 +96,8 @@ With default settings:
 
 - **A chat without Tonarius tools:** nothing, unless another chat sends it a
   message. The message then arrives marked with who sent it.
-- **A chat with Tonarius tools:** about 3,500 tokens on This PC (your own
-  computer, not a Docker environment): the instructions and 23 tools. In an
+- **A chat with Tonarius tools:** about 3,800 tokens on This PC (your own
+  computer, not a Docker environment): the instructions and 24 tools. In an
   environment it is about 3,100, with 19 tools. When a session it started or
   wrote to has news, it also gets a notice: a short message from Tonarius,
   usually 40 to 105 tokens, plus the text of a question if there is one.

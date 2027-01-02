@@ -1,14 +1,26 @@
 //! The form of a page (page.rs) and of its pictures (picture.rs).
 
-use super::super::page::{self, Refusal, ARGUMENTS_MAX, ITEMS_MAX, OPTIONS_MAX, PICTURES_MAX, ROWS_MAX, SECTIONS_MAX, TEXTS_MAX};
+use super::super::page::{
+    self, Refusal, Refused, ARGUMENTS_MAX, ITEMS_MAX, OPTIONS_MAX, PICTURES_MAX, REFUSED_MAX, ROWS_MAX, SECTIONS_MAX, TEXTS_MAX,
+};
 use super::super::picture::{ALL_MAX, KEPT_MAX, ONE_MAX, PIXELS_MAX, SIDE_MAX};
 use super::*;
 
-fn refused(args: &Value) -> Refusal {
+fn refused_as(args: &Value) -> Refused {
     match page::read(args) {
         Ok(page) => panic!("it was taken: {:?}", page.page.title),
         Err(refused) => refused,
     }
+}
+
+fn all_refused(args: &Value) -> Vec<Refusal> {
+    refused_as(args).faults
+}
+
+fn refused(args: &Value) -> Refusal {
+    let refused = all_refused(args);
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    refused[0]
 }
 
 /// `args` is refused for `row`, and the reason has `why` in it.
@@ -140,7 +152,9 @@ fn a_row_where_it_does_not_belong_is_refused() {
     for row in [json!(["option", "a", "A"]), json!(["recommend", "a", "So."]), picture(&png(1, 1))] {
         refuses(&args(std::slice::from_ref(&row)), 1, "after an item");
         // Not that of the section before.
-        refuses(&item_and(&[json!(["section", "Tools"]), row]), 4, "after an item");
+        let refused = all_refused(&item_and(&[json!(["section", "Tools"]), row]));
+        assert_eq!(refused.iter().map(|it| it.row).collect::<Vec<_>>(), [Some(3), Some(4)], "{refused:?}");
+        assert!(refused[0].why.contains("no items") && refused[1].why.contains("after an item"), "{refused:?}");
     }
     refuses(&args(&[json!(["section", "Beds"])]), 1, "the section has no items");
     refuses(&item_and(&[json!(["section", "Tools"])]), 3, "the section has no items");
@@ -158,6 +172,69 @@ fn an_id_is_the_only_one_of_its_name_and_plain() {
         refuses(&item_and(&[json!(["option", id, "A"])]), 3, "an id has to be");
         refuses(&item_and(&[json!(["item", id, "A?"])]), 3, "an id has to be");
     }
+}
+
+/// A page of many rows is mended in one go: each row at fault is named, and none
+/// that is at fault only for the one before it.
+#[test]
+fn all_rows_at_fault_are_named_at_once() {
+    let rows = |rows: &[Value]| -> Vec<Option<usize>> { all_refused(&item_and(rows)).iter().map(|refused| refused.row).collect() };
+    let option = |id: &str| json!(["option", id, "South"]);
+    let item = |id: &str| json!(["item", id, "Which bed?"]);
+    assert_eq!(
+        rows(&[option("a b"), option("south"), option("south"), json!(["section", ""]), item("seeds")]),
+        [Some(3), Some(5), Some(6)]
+    );
+    // The options of an item that was refused are not the one's before it.
+    assert_eq!(rows(&[option("south"), item("bed"), option("south"), option("a b"), item("rake"), option("a b")]), [Some(4), Some(8)]);
+    assert_eq!(rows(&[option("south"), json!(["item", "rake"]), option("south"), json!("item"), option("south")]), [Some(4), Some(6)]);
+    // Each recommendation too.
+    let recommend = || json!(["recommend", "north", "Sun."]);
+    assert_eq!(rows(&[option("south"), recommend(), item("rake"), option("south"), recommend()]), [Some(4), Some(7)]);
+    // No more than an agent reads, and nothing after a bound of the whole page.
+    assert_eq!(rows(&vec![option("a b"); 50]).len(), REFUSED_MAX);
+    let sections: Vec<_> = (0..SECTIONS_MAX + 5).flat_map(|n| [json!(["section", "Beds"]), item(&format!("i{n}"))]).collect();
+    assert_eq!(rows(&sections), [Some(2 * SECTIONS_MAX + 1)]);
+}
+
+/// What is checked last is checked of what is sound whatever else is wrong, and
+/// a page of which not all was looked at is not said to have no other fault.
+#[test]
+fn a_refusal_says_all_it_can_and_whether_that_is_all() {
+    let option = |id: &str| json!(["option", id, "South"]);
+    let item = |id: &str| json!(["item", id, "Which bed?"]);
+    let recommend = || json!(["recommend", "north", "Sun."]);
+    let section = || json!(["section", "Tools"]);
+    let said = |rows: &[Value]| {
+        let refused = refused_as(&item_and(rows));
+        (refused.faults.iter().map(|it| it.row.unwrap()).collect::<Vec<_>>(), refused.more)
+    };
+    // Every empty section, beside a bad row, a recommendation and a picture.
+    let (faults, more) = said(&[option("a b"), section(), section(), item("rake"), option("south"), recommend(), section()]);
+    assert_eq!((faults, more), (vec![3, 4, 8, 9], false));
+    assert_eq!(said(&[section(), item("rake"), picture(&claiming(&png(4, 3), 4, 4)), option("a b")]), (vec![5, 6], false));
+    // The heads with the rows, and the heads first.
+    let mut args = item_and(&[option("a b")]);
+    args["title"] = "".into();
+    args["language"] = "".into();
+    let refused = refused_as(&args);
+    assert_eq!(refused.faults.iter().map(|it| it.row).collect::<Vec<_>>(), [None, None, Some(3)]);
+    assert!(!refused.more);
+    // The option that was refused may be the one that is recommended, and a
+    // section with an item that was refused is not empty.
+    assert_eq!(said(&[json!(["option", "north", ""]), recommend()]), (vec![3], true));
+    assert_eq!(said(&[json!(["Option", "north", "North"]), recommend()]), (vec![3], true));
+    assert_eq!(said(&[section(), item("a b"), section(), json!("item"), item("rake")]), (vec![4, 6], false));
+    // Rows that were not looked at, for the one before them or for a bound.
+    assert_eq!(said(&[item("a b"), option("south")]), (vec![3], true));
+    assert_eq!(said(&[json!(["section"]), json!("item"), item("rake")]), (vec![3, 4], false));
+    assert!(refused_as(&with("environment", "mine")).more);
+    let many: Vec<_> = (0..ITEMS_MAX).map(|n| item(&format!("i{n}"))).collect();
+    assert_eq!(said(&many), (vec![ITEMS_MAX + 2], false));
+    assert_eq!(said(&[many, vec![item("rake")]].concat()), (vec![ITEMS_MAX + 2], true));
+    // No item is held against a section that was refused before it.
+    let refused = refused_as(&super::args(&[json!("section"), item("rake"), option("south")]));
+    assert_eq!((refused.faults.len(), refused.faults[0].row, refused.more), (1, Some(1), true));
 }
 
 #[test]
@@ -262,7 +339,9 @@ fn there_are_as_many_of_each_as_its_bound_and_no_more() {
     refuses(&pictures(PICTURES_MAX + 1), PICTURES_MAX + 3, "more than 8 pictures");
 
     // No page has as many: at the edge its first row is at fault.
-    refuses(&with("rows", vec!["x"; ROWS_MAX]), 1, "a JSON array");
+    let refused = all_refused(&with("rows", vec!["x"; ROWS_MAX]));
+    assert_eq!((refused.len(), refused[0].row), (REFUSED_MAX, Some(1)));
+    assert!(refused[0].why.contains("a JSON array"), "{}", refused[0]);
     refuses(&with("rows", vec!["x"; ROWS_MAX + 1]), None, "more than 1500 rows");
 }
 

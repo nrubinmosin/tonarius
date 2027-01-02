@@ -13,7 +13,7 @@ use crate::agents;
 use serde_json::{json, Value};
 
 /// The tools only a person's chat may call (dispatch.rs `persons_chat_only`).
-pub(super) const PERSONS_ONLY: [&str; 5] = ["tonarius_notification_send", POWER_SET, SETTINGS_GET, SETTING_SET, FILE_COPY];
+pub(super) const PERSONS_ONLY: [&str; 6] = ["tonarius_notification_send", POWER_SET, SETTINGS_GET, SETTING_SET, FILE_COPY, QUESTION_PAGE];
 
 /// There in an environment alone: This PC's chats have its files already.
 pub(super) const FILE_COPY: &str = "tonarius_file_copy";
@@ -22,6 +22,8 @@ pub(super) const FILE_COPY: &str = "tonarius_file_copy";
 /// refused with the reason, by the tool itself (power/commands.rs
 /// `arm_for_agent`), not as a tool there is not (`NATIVE`).
 pub(super) const POWER_SET: &str = "tonarius_power_set";
+/// A helper's questions are its parent's, so it has none.
+pub(super) const QUESTION_PAGE: &str = "tonarius_question_page_create";
 const SETTINGS_GET: &str = "tonarius_settings_get";
 const SETTING_SET: &str = "tonarius_setting_set";
 
@@ -38,7 +40,8 @@ pub(super) fn tools_as(persons: bool) -> Value {
     for_target(persons, crate::core_volume::root().is_some())
 }
 
-pub(super) const NATIVE: [&str; 4] = ["tonarius_library_incoming_list", "tonarius_library_incoming_decide", SETTINGS_GET, SETTING_SET];
+pub(super) const NATIVE: [&str; 5] =
+    ["tonarius_library_incoming_list", "tonarius_library_incoming_decide", SETTINGS_GET, SETTING_SET, QUESTION_PAGE];
 pub(super) fn available(name: &str, guest: bool) -> bool {
     if guest {
         !NATIVE.contains(&name)
@@ -333,6 +336,22 @@ pub(super) fn for_target(persons: bool, guest: bool) -> Value {
                 s(json!({"name":string,"was":value,"value":value}),&["name","was","value"])}}),&["changes"]),
             "annotations":acts,"_meta":rare
         }));
+        // The grammar of a row is the guide's: as a schema it would be one of five
+        // forms, paid for by every chat, and Codex takes the descriptions out of a
+        // large one (docs/cli-compatibility.md).
+        all.push(json!({
+            "name":QUESTION_PAGE,
+            "description":"Hand the user a page of questions, with options, your recommendations and pictures, to answer in a browser when they like. For many questions, or ones that need room; ask one or two in the chat. Their answers come as a message: do not wait. First read its topic in tonarius_guide_get: the rows have a grammar.",
+            "inputSchema":s(json!({
+                "requestKey":{"type":"string","description":"the same key and content: the same page"},
+                "language":{"type":"string","description":"the chat's, as en or pt-BR: write every text in it"},
+                "title":string,
+                "saveLabel":{"type":"string","description":"caption: keep the answers"},
+                "sendLabel":{"type":"string","description":"caption: send them to you"},
+                "rows":{"type":"array","items":{"type":"string"},"description":"each a JSON array as a string, [\"item\",\"roof\",\"Which roof?\"]"}
+            }),&["requestKey","language","title","saveLabel","sendLabel","rows"]),
+            "annotations":acts,"_meta":rare
+        }));
     }
     if let Some(all) = list.as_array_mut() {
         all.retain(|t| t["name"].as_str().is_some_and(|name| offered(name, persons, guest)));
@@ -376,11 +395,12 @@ pub(super) fn tools_for(caller: &str) -> Value {
 mod tests {
     use super::*;
 
-    const RARE: [&str; 13] = [
+    const RARE: [&str; 14] = [
         NATIVE[0],
         NATIVE[1],
         NATIVE[2],
         NATIVE[3],
+        NATIVE[4],
         "tonarius_run_list",
         "tonarius_account_get",
         "tonarius_account_list",
@@ -417,9 +437,13 @@ mod tests {
                 assert_eq!(tool["_meta"], json!({ "anthropic/alwaysLoad": false }));
                 assert!(super::super::guide::guide_for_target(Some(name), persons, true).unwrap().starts_with("## The Library"));
             }
-            for name in
-                ["tonarius_library_incoming_list", "tonarius_library_incoming_decide", "tonarius_settings_get", "tonarius_setting_set"]
-            {
+            for name in [
+                "tonarius_library_incoming_list",
+                "tonarius_library_incoming_decide",
+                "tonarius_settings_get",
+                "tonarius_setting_set",
+                "tonarius_question_page_create",
+            ] {
                 assert!(!guest.to_string().contains(name));
                 assert!(!available(name, true));
                 assert!(available(name, false));
@@ -491,6 +515,44 @@ mod tests {
         });
     }
 
+    /// A page is a person's chat's to make. Its schema is the same small one for
+    /// every page, as both CLIs cut a large or a nested one.
+    #[test]
+    fn a_chat_is_offered_the_question_page_and_its_grammar() {
+        use super::super::args::arguments_fit;
+        use super::super::guide::guide_for_target;
+        for (persons, guest) in [(true, false), (false, false), (true, true), (false, true)] {
+            let has = persons && !guest;
+            let list = for_target(persons, guest);
+            assert_eq!(list.to_string().contains(QUESTION_PAGE), has, "persons {persons}, guest {guest}");
+            assert_eq!(guide_for_target(None, persons, guest).unwrap().contains(QUESTION_PAGE), has);
+            assert_eq!(guide_for_target(Some(QUESTION_PAGE), persons, guest).is_ok(), has);
+        }
+        let list = for_target(true, false);
+        let tool = list.as_array().unwrap().iter().find(|t| t["name"] == QUESTION_PAGE).unwrap();
+        let takes = tool["inputSchema"]["properties"].as_object().unwrap();
+        assert!(takes.values().all(|it| it["type"] == "string" || it["items"] == json!({ "type": "string" })), "{takes:?}");
+        assert_eq!(takes.len(), tool["inputSchema"]["required"].as_array().unwrap().len());
+        let text = guide_for_target(Some(QUESTION_PAGE), true, false).unwrap();
+        for kind in ["section", "item", "option", "recommend", "picture"] {
+            assert!(text.contains(&format!("`[\"{kind}\", ")), "{kind}: {text}");
+        }
+        // The example in the description is a row that a page takes, after its section.
+        let rows = json!(["[\"section\",\"Roof\"]", "[\"item\",\"roof\",\"Which roof?\"]"]);
+        let said = tool["inputSchema"]["properties"]["rows"]["description"].as_str().unwrap();
+        assert!(said.contains(rows[1].as_str().unwrap()), "{said}");
+        let page = json!({ "requestKey": "1", "language": "en", "title": "Roofs", "saveLabel": "Save", "sendLabel": "Send", "rows": rows });
+        assert!(crate::questions::checked(&page).is_ok());
+        assert!(arguments_fit(QUESTION_PAGE, &page, true).is_ok());
+        for (key, value) in
+            [("environment", json!("a")), ("conversation", json!("b")), ("rows", json!([["section", "Roof"]])), ("title", json!(null))]
+        {
+            let mut bad = page.clone();
+            bad[key] = value;
+            assert!(arguments_fit(QUESTION_PAGE, &bad, true).is_err(), "{key}");
+        }
+    }
+
     fn names_in(list: &Value) -> Vec<&str> {
         list.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect()
     }
@@ -502,7 +564,7 @@ mod tests {
     fn a_chat_gets_every_tool_and_only_the_rare_ones_deferred() {
         let list = tools_as(true);
         assert_eq!(list, tools());
-        assert_eq!(names_in(&list).len(), 23);
+        assert_eq!(names_in(&list).len(), 24);
         for t in list.as_array().unwrap() {
             let name = t["name"].as_str().unwrap();
             if RARE.contains(&name) {
@@ -731,6 +793,6 @@ mod tests {
         assert!(arguments_fit("tonarius_session_list", &json!({ "scope": "all" }), false).is_ok());
         assert!(arguments_fit("tonarius_guide_get", &json!({ "topic": "tonarius_power_set" }), false).is_ok());
         assert!(arguments_fit("tonarius_power_set", &json!({ "action": "cancel" }), false).is_ok());
-        assert!(!names_as(false).iter().any(|n| PERSONS_ONLY.contains(&n.as_str())) && names_as(true).len() == 23);
+        assert!(!names_as(false).iter().any(|n| PERSONS_ONLY.contains(&n.as_str())) && names_as(true).len() == 24);
     }
 }

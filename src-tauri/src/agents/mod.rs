@@ -104,8 +104,8 @@ pub use persist::{
 #[cfg(test)]
 pub(crate) use persist::{chats_frozen, stops_for_test};
 pub(crate) use persist::{damaged_files, unread_files};
-pub(crate) use question::report_questions;
 pub use question::{clear_question, question_of};
+pub(crate) use question::{conversation_of_call, report_questions, CallOf};
 pub(crate) use read::{observe_claude_switch, observe_transcript};
 pub use read::{read, report_get, Message};
 #[cfg(target_os = "linux")]

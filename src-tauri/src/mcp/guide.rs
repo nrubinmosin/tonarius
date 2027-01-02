@@ -14,7 +14,7 @@ pub(super) const GUIDE: &str = include_str!("../tonarius_guide.md");
 
 /// Each topic `tonarius_guide_get` takes, and the title of the section of the guide
 /// that answers it.
-pub(super) const TOPICS: [(&str, &str); 28] = [
+pub(super) const TOPICS: [(&str, &str); 29] = [
     ("tonarius_session_list", "Sessions"),
     ("tonarius_session_get", "Sessions"),
     ("tonarius_session_stop", "Sessions"),
@@ -40,6 +40,7 @@ pub(super) const TOPICS: [(&str, &str); 28] = [
     ("tonarius_library_incoming_list", "The Library"),
     ("tonarius_library_incoming_decide", "The Library"),
     ("tonarius_file_copy", "Files to and from the user's PC"),
+    ("tonarius_question_page_create", "Question pages"),
     ("tonarius_settings_get", "Settings"),
     ("tonarius_setting_set", "Settings"),
     ("moving", "Moving to another account"),

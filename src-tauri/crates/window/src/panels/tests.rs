@@ -2170,7 +2170,9 @@ mod title_bar {
         assert!(f.cx.debug_bounds("auto-tile").is_none());
         click(&mut f, "title-menu");
         let menu = f.cx.debug_bounds("title-menu-list").unwrap();
-        for id in ["title-accounts", "title-library", "title-shortcuts", "title-settings", "clear-board", "auto-tile"] {
+        for id in
+            ["title-accounts", "title-library", "title-question-pages", "title-shortcuts", "title-settings", "clear-board", "auto-tile"]
+        {
             assert!(menu.contains(&f.cx.debug_bounds(id).unwrap().center()), "{id}");
         }
     }

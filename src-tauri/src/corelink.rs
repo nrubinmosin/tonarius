@@ -1191,6 +1191,13 @@ pub(crate) fn request_within(
     answer_to(&conn, asked, within.map(|w| w.saturating_sub(started.elapsed())))
 }
 
+/// Hands the core a command and waits on nothing, its answer let go: for the
+/// link's own reader, which would wait here for what it alone can read.
+pub(crate) fn hand_on(cmd: &str, args: Value) -> Result<(), String> {
+    let conn = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("the core is not running")?;
+    submit_native(&conn, cmd.to_owned(), args).map(drop)
+}
+
 /// The connection in use. The panes ask for their sessions as soon as the
 /// page is up, which can be before the core is: while it is being found,
 /// started or replaced, they wait rather than fail, until `deadline`.
@@ -1865,6 +1872,13 @@ pub(crate) mod test_link {
         pub(crate) fn connect_coordinator(&self) {
             let conn = Conn::on_target(io::sink(), OUT_MAX, None, Default::default(), Some("a".repeat(32)), true);
             assert!(made_current(&conn, false));
+        }
+
+        /// How many requests wait for an answer now.
+        pub(crate) fn waiting(&self) -> usize {
+            let conn = CURRENT.lock().unwrap().clone().expect("a connection");
+            let pending = conn.pending.lock().unwrap();
+            pending.as_ref().map_or(0, HashMap::len)
         }
 
         pub(crate) fn answer_next(&self, answer: Result<Value, String>) {

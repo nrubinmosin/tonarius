@@ -124,7 +124,9 @@ the bar are what is Tonarius's.
   down, only the store is tried again, and the page says that. One thread settles a send, the person's word being
   noted for it, and that a send arrived is held above any other end the store does not have yet.
 - **A removed page is over**, and one whose answers another changed: a page that is open learns of it
-  within four seconds and not by its next save.
+  within four seconds and not by its next save. A browser that is still on its way to a removed page is not let in, also
+  where the chat made another page of the same name by then (test
+  `a_browser_on_its_way_to_a_removed_page_gets_no_later_one`).
 - **The message** (`submission.rs` `page_answers`) has the page's id, the items' and options' ids and the
   person's words, and none of the page's texts, so no text of an agent's comes back as the person's.
 - **A PC that slept** finds its page open: time is counted in turns of the process.

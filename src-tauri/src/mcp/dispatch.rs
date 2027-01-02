@@ -50,6 +50,7 @@ const RUNS_MAX: usize = 50;
 /// none of it: which argument, and what is wrong with it (`misfit`).
 pub(super) fn call(caller: &str, params: &Value, this: &Call) -> Value {
     let started = Instant::now();
+    let _ = this.threads.set(super::threads_of(params).map(str::to_owned).collect());
     let out = run(caller, params, this);
     let name = params["name"].as_str().unwrap_or("?");
     let a = &params["arguments"];
@@ -736,6 +737,14 @@ fn act(caller: &str, name: &str, a: &Value, this: &Call) -> Value {
                 this.checked(to.and_then(|to| crate::file_copy::wish(caller, to, said("path"), said("why"))))
             })
             .and_then(|wish| crate::file_copy::ask(wish, this)),
+        "tonarius_question_page_create" => this.checked(persons_chat_only(caller, name)).and_then(|()| {
+            use crate::questions::Unkept;
+            let threads: Vec<&str> = this.threads.get().into_iter().flatten().map(String::as_str).collect();
+            crate::questions::hand_over(caller, &threads, a, &|| this.canceled()).or_else(|why| match why {
+                Unkept::Mistake(why) => this.checked(Err(why)),
+                Unkept::Hindered(why) => Err(why),
+            })
+        }),
         "tonarius_setting_set" => {
             this.checked(persons_chat_only(caller, name)).and_then(|()| super::settings::set(caller, &a["changes"], this))
         }
@@ -787,8 +796,8 @@ fn persons_chat_only(caller: &str, tool: &str) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "{tool} is for a person's chats: a helper does not notify the person, turn the PC off, put a file on it, or read or change \
-         Tonarius's settings. Say what they should hear in your reply to the session that spawned you"
+        "{tool} is for a person's chats: a helper does not notify the person or ask them, turn the PC off, put a file on it, or read or \
+         change Tonarius's settings. Say what they should hear or decide in your reply to the session that spawned you"
     ))
 }
 
@@ -1483,6 +1492,38 @@ mod tests {
         assert!(call(chat, gone, "D:/").contains("use pc"));
         assert!(call(chat, gone, "pc").starts_with("path: file does not exist"), "{}", call(chat, gone, "pc"));
         assert!(call(chat, " ", "environment").starts_with("path: name one file of This PC"));
+        agents::forget(lead);
+        agents::forget(chat);
+    }
+
+    #[test]
+    fn a_question_page_is_a_chats_on_this_pc_and_goes_by_its_own_conversation() {
+        let (chat, lead) = ("page-chat", "page-lead");
+        let tokens = [(chat, None), (lead, Some(chat))]
+            .map(|(id, parent)| agents::register(id, crate::provider::Provider::Claude, "", "", parent, true, json!({})).unwrap());
+        let page =
+            json!({ "requestKey": "1", "language": "en", "title": "Roofs", "saveLabel": "Save", "sendLabel": "Send", "rows": ["x"] });
+        let call = |caller: &str, page: &Value| {
+            let _presenting = agents::presenting(caller, &tokens[usize::from(caller == lead)]);
+            let (params, this) = (json!({ "name": "tonarius_question_page_create", "arguments": page }), Call::new());
+            let said = |out: Value| out["content"][0]["text"].as_str().unwrap().to_owned();
+            let here = said(run(caller, &params, &this));
+            let there = crate::core_volume::as_guest(&std::env::temp_dir(), || said(run(caller, &params, &Call::new())));
+            assert!(there.starts_with("unknown tool tonarius_question_page_create; the tools: "), "{there}");
+            (here, this.refused.load(Ordering::SeqCst))
+        };
+        let (why, refused) = call(lead, &page);
+        assert!(refused && why.contains("is for a person's chats") && why.contains("session that spawned you"), "{why}");
+        // No CLI of this chat's has said where it is: that is no mistake of the
+        // agent's, and nothing it names itself is taken for it.
+        let (why, refused) = call(chat, &page);
+        assert!(!refused && why.starts_with("This call kept nothing: Tonarius cannot tell now which conversation"), "{why}");
+        for name in ["conversation", "chat", "environment", "id"] {
+            let mut claims = page.clone();
+            claims[name] = "another".into();
+            let (why, refused) = call(chat, &claims);
+            assert!(refused && why.contains(&format!("`{name}`")), "{why}");
+        }
         agents::forget(lead);
         agents::forget(chat);
     }

@@ -6,7 +6,7 @@
 //! | --- | --- |
 //! | `page.json` | the page and where it came from, written once and last, so that a page is there whole or not at all |
 //! | `picture-<n>.png` | its pictures, from 1, in its order |
-//! | `state.json` | when it was last opened, whether it is pinned, which answers were sent, which are being sent and as which submission; with a count of its writes |
+//! | `state.json` | when it was last opened and whether it ever was, whether it is pinned, which answers were sent, which are being sent and as which submission; with a count of its writes |
 //! | `answers-<revision>.json` | the answers, all of them in each; the newest two, the ones last sent and the ones being sent |
 //! | `removed` | the page is being taken away: what is left of it goes at the next look |
 //!
@@ -31,6 +31,7 @@
 //! One lock holds over each call. A call flushes files, which may take seconds
 //! on a slow drive: none is for the window's thread.
 
+use super::copy::{Copied, Sent};
 use super::page::{hex, Page, Submission, PICTURES_MAX};
 use super::picture::KEPT_MAX;
 use crate::held::{Dir, EntryKind};
@@ -41,6 +42,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use tonarius_window::question_pages::{Removed, Unsent};
 
 /// One of Tonarius's own names in the data folder (paths.rs).
 pub(crate) const PAGES_DIR: &str = "question-pages";
@@ -120,6 +122,20 @@ pub(crate) enum Problem {
     /// What the system said is in the log, and not in what this says: it may
     /// have a path or an access list in it.
     Storage(io::Error),
+    /// The same as a page was to be kept, where it may be there all the same:
+    /// kept by this call, or by an earlier one.
+    Untold(io::Error),
+}
+
+impl Problem {
+    /// Why a page stays.
+    pub(super) const ON_THEIR_WAY: Problem =
+        Problem::Unfit("its answers are on their way into the chat. Wait for them, or take them back on the page");
+
+    fn untold(e: io::Error) -> Problem {
+        crate::log::warn("questions", &format!("whether a question page was kept cannot be told: {e}"));
+        Problem::Untold(e)
+    }
 }
 
 impl std::fmt::Display for Problem {
@@ -131,7 +147,7 @@ impl std::fmt::Display for Problem {
             Problem::Broken => f.write_str("the question page does not read"),
             Problem::Stale(_) => f.write_str("the answers were changed elsewhere since"),
             Problem::Unfit(why) => f.write_str(why),
-            Problem::Storage(_) => f.write_str("question pages cannot be kept or read now (Tonarius's log says why)"),
+            Problem::Storage(_) | Problem::Untold(_) => f.write_str("question pages cannot be kept or read now (Tonarius's log says why)"),
         }
     }
 }
@@ -163,11 +179,24 @@ pub(crate) struct Row {
     pub pinned: bool,
     /// The highest there is, as in `Opened`.
     pub revision: u64,
+    /// The person opened it once.
+    pub seen: bool,
+    /// Some answers of it reached the chat.
+    pub sent: bool,
     /// There are answers, or changes to them, that did not reach the chat as
     /// far as is known (`unsent`).
     pub unsent: bool,
     /// Some are on their way, as far as is known.
     pub sending: bool,
+    /// There is something to copy (`Store::copied`).
+    pub copies: bool,
+}
+
+impl Row {
+    /// What goes with the page that did not reach the chat.
+    pub fn loses(&self) -> Option<Unsent> {
+        self.unsent.then_some(Unsent { revision: self.revision, sending: self.sending })
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -225,7 +254,10 @@ const VERSION: u32 = 1;
 struct State {
     /// One more at each write: of two files the newer is known by it.
     count: u64,
+    /// As the page was kept, until the person opens it.
     opened: u64,
+    /// The person opened it.
+    seen: bool,
     pinned: bool,
     /// The last revision of the answers that was sent, 0 for none.
     sent: u64,
@@ -490,7 +522,7 @@ fn page_of(dir: &Dir) -> io::Result<Found<Kept>> {
 /// A state that does not read is that of a pinned page with nothing sent: both
 /// keep it here.
 fn state_of(dir: &Dir) -> io::Result<State> {
-    let lost = State { count: 0, opened: 0, pinned: true, sent: 0, sending: 0, submission: None };
+    let lost = State { count: 0, opened: 0, seen: true, pinned: true, sent: 0, sending: 0, submission: None };
     Ok(read_sealed(dir, STATE, STATE_MAX)?.whole().unwrap_or(lost))
 }
 
@@ -665,7 +697,9 @@ impl Store {
             return Err(Problem::Unfit("the chat that asks has no proper name"));
         }
         let _one = self.lock();
-        let root = self.root(true)?.ok_or(Problem::Gone)?;
+        // Until it is known that the page is not there, an earlier call may have
+        // kept it.
+        let root = self.root(true).map_err(Problem::untold)?.ok_or(Problem::Gone)?;
         // By what makes it the same page, so that it is found without a look
         // at the others.
         let mut id = Sha256::new();
@@ -674,8 +708,8 @@ impl Store {
             id.update(part);
         }
         let id = hex(&id.finalize()[..16]);
-        if let Some(dir) = page_dir(&root, &id)? {
-            return match page_of(&dir)? {
+        if let Some(dir) = page_dir(&root, &id).map_err(Problem::untold)? {
+            return match page_of(&dir).map_err(Problem::untold)? {
                 Found::Whole(kept) if kept.content == page.content => Ok(Receipt { id, new: false }),
                 Found::Whole(_) => Err(Problem::Conflict),
                 _ => Err(Problem::Broken),
@@ -694,7 +728,7 @@ impl Store {
         if kept.len() as u64 > PAGE_MAX {
             return Err(Problem::Unfit("the page is too large"));
         }
-        let state = seal(&State { count: 1, opened: now, pinned: false, sent: 0, sending: 0, submission: None })?;
+        let state = seal(&State { count: 1, opened: now, seen: false, pinned: false, sent: 0, sending: 0, submission: None })?;
         let needs = (kept.len() + state.len() + page.pictures.iter().map(Vec::len).sum::<usize>()) as u64 + ANSWERS_ROOM;
         tidy_in(&root)?;
         let (mut all, mut environment) = (needs, needs);
@@ -721,7 +755,13 @@ impl Store {
             put(&dir, &picture_file(at + 1), picture, true)?;
         }
         put(&dir, STATE, &state, true)?;
-        put(&dir, PAGE, &kept, false)?;
+        if let Err(e) = put(&dir, PAGE, &kept, false) {
+            // It may have its name for all that, or be whole beside it, and the
+            // next look takes it up (`settle`).
+            let named = |name: &str| name == PAGE || target_of(name) == Some(PAGE);
+            let there = dir.entries().map_or(true, |entries| entries.iter().any(|(name, _)| named(name)));
+            return Err(if there { Problem::untold(e) } else { e.into() });
+        }
         Ok(Receipt { id, new: true })
     }
 
@@ -732,12 +772,11 @@ impl Store {
         let Some(root) = self.root(false)? else { return Ok(Vec::new()) };
         let mut rows = Vec::new();
         for id in ids(&root)? {
-            let unread = |id| Row { id, page: None, opened: 0, pinned: true, revision: 0, unsent: true, sending: false };
             let row = match page_dir(&root, &id) {
                 Ok(None) => continue,
-                Ok(Some(dir)) => row(&dir, &id).unwrap_or_else(|_| unread(id)),
+                Ok(Some(dir)) => row(&dir, &id).unwrap_or_else(|_| unread(&id)),
                 Err(_) if is_gone(&root, &id) => continue,
-                Err(_) => unread(id),
+                Err(_) => unread(&id),
             };
             if asker.is_none_or(|asker| row.page.as_ref().is_some_and(|page| page.asker.is_same_chat(asker))) {
                 rows.push(row);
@@ -801,9 +840,15 @@ impl Store {
     }
 
     /// The page was shown to the person: it is kept for 90 days from now.
-    pub fn mark_opened(&self, id: &str) -> Result<(), Problem> {
-        // A clock that went back takes nothing off.
-        self.change(id, |state| state.opened = state.opened.max(crate::throttle::now_ms()))
+    /// Whether that was for the first time.
+    pub fn mark_opened(&self, id: &str) -> Result<bool, Problem> {
+        let mut first = false;
+        self.change(id, |state| {
+            // A clock that went back takes nothing off.
+            state.opened = state.opened.max(crate::throttle::now_ms());
+            first = !std::mem::replace(&mut state.seen, true);
+        })?;
+        Ok(first)
     }
 
     /// A pinned page never goes by itself.
@@ -829,11 +874,14 @@ impl Store {
         Ok(name)
     }
 
-    /// These answers reached the chat. What was saved since is unsent.
+    /// These answers reached the chat. What was saved since is unsent. The ones
+    /// being sent read as they went, and have arrived whether they still do or not.
     pub fn mark_sent(&self, id: &str, revision: u64) -> Result<(), Problem> {
         let _one = self.lock();
         let (_, dir) = self.there(id)?;
-        sendable(&dir, revision)?;
+        if revision == 0 || state_of(&dir)?.sending != revision {
+            sendable(&dir, revision)?;
+        }
         change(&dir, |state| {
             state.sent = state.sent.max(revision);
             state.over(revision);
@@ -851,64 +899,53 @@ impl Store {
         change(&dir, change_it)
     }
 
-    /// Takes the page and its answers away for good, pinned, unsent or broken
-    /// as it may be: by the person's word alone.
-    pub fn remove(&self, id: &str) -> Result<(), Problem> {
+    /// Takes the page and its answers away for good, pinned or broken as it may
+    /// be: by the person's word alone, and no more with it than they `agreed`
+    /// to. They were asked by a list that may be older than what is here, so
+    /// what goes unsent is looked at under the same lock. Refused where a send is
+    /// under way, unless it `rests` on that word; of a page that does not read
+    /// nobody can ask after it.
+    pub fn remove(&self, id: &str, agreed: Option<Unsent>, rests: bool) -> Result<Removed, Problem> {
         let _one = self.lock();
         let (root, dir) = self.there(id)?;
+        let row = row(&dir, id).unwrap_or_else(|_| unread(id));
+        if row.sending && row.page.is_some() && !rests {
+            return Err(Problem::ON_THEIR_WAY);
+        }
+        if let Some(unsent) = row.loses().filter(|unsent| agreed != Some(*unsent)) {
+            return Ok(Removed::Asks { unsent });
+        }
         drop(dir);
         match clear(&root, id) {
             Err(e) if !is_gone(&root, id) => Err(e.into()),
-            _ => Ok(()),
+            _ => Ok(Removed::Removed),
         }
     }
 
-    /// The page with its pictures and the answers as they are now, in one JSON
-    /// file: nothing in it says which chat or environment it is of, or where it
-    /// was kept. Where the page does not read, the answers come without it, by
-    /// the ids of their items, and the file says so.
-    pub fn export(&self, id: &str) -> Result<Vec<u8>, Problem> {
-        use base64::{engine::general_purpose::STANDARD, Engine};
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Export<'a> {
-            format: &'static str,
-            version: u32,
-            created: Option<u64>,
-            page: Option<&'a Page>,
-            /// The page is lost: what the answers are to is not known but by
-            /// their ids.
-            without_page: bool,
-            /// As PNG in base64, in the order the page has them.
-            pictures: Vec<Option<String>>,
-            revision: u64,
-            /// Older answers, as the newest do not read.
-            recovered: bool,
-            sent_revision: Option<u64>,
-            answers: &'a [Answer],
-        }
+    /// The page with its pictures and the answers as they are now, for a copy of
+    /// it (`Copied::html`). Where the page does not read, the answers come
+    /// without it.
+    pub fn copied(&self, id: &str) -> Result<Copied, Problem> {
         let _one = self.lock();
         let (_, dir) = self.there(id)?;
-        let kept = page_of(&dir)?.whole();
+        let page = page_of(&dir)?.whole().map(|kept| kept.page);
         let state = state_of(&dir)?;
         let Current { last, highest } = answers_of(&dir, &state)?;
-        if kept.is_none() && last.revision == 0 {
+        if page.is_none() && last.revision == 0 {
             return Err(Problem::Broken);
         }
-        let pictures = kept.as_ref().map_or(Ok(Vec::new()), |kept| pictures_of(&dir, &kept.page))?;
-        let copy = Export {
-            format: "tonarius-question-page",
-            version: VERSION,
-            created: kept.as_ref().map(|kept| kept.created),
-            page: kept.as_ref().map(|kept| &kept.page),
-            without_page: kept.is_none(),
-            pictures: pictures.iter().map(|png| png.as_ref().map(|png| STANDARD.encode(png))).collect(),
-            revision: highest,
+        Ok(Copied {
+            pictures: page.as_ref().map_or(Ok(Vec::new()), |page| pictures_of(&dir, page))?,
+            page,
             recovered: highest > last.revision,
-            sent_revision: (state.sent > 0).then_some(state.sent),
-            answers: &last.answers,
-        };
-        Ok(serde_json::to_vec_pretty(&copy).map_err(io::Error::from)?)
+            sent: match state {
+                State { sending: 1.., .. } => Sent::Untold,
+                State { sent: 0, .. } => Sent::Never,
+                State { sent, .. } if sent == last.revision => Sent::These,
+                _ => Sent::Others,
+            },
+            answers: last.answers,
+        })
     }
 
     /// Takes away the pages whose time is over, and what runs that ended left;
@@ -993,6 +1030,22 @@ fn drop_older(dir: &Dir, last: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// The row of a page that cannot be looked at now: it may have anything in it.
+fn unread(id: &str) -> Row {
+    Row {
+        id: id.to_owned(),
+        page: None,
+        opened: 0,
+        pinned: true,
+        revision: 0,
+        seen: true,
+        sent: false,
+        unsent: true,
+        sending: false,
+        copies: false,
+    }
+}
+
 fn row(dir: &Dir, id: &str) -> io::Result<Row> {
     let state = state_of(dir)?;
     let answers = answers_of(dir, &state)?;
@@ -1005,10 +1058,13 @@ fn row(dir: &Dir, id: &str) -> io::Result<Row> {
     });
     Ok(Row {
         id: id.to_owned(),
+        copies: page.is_some() || answers.last.revision > 0,
         page,
         opened: state.opened,
         pinned: state.pinned,
         revision: answers.highest,
+        seen: state.seen,
+        sent: state.sent != 0,
         unsent: unsent(&state, &answers),
         sending: state.sending != 0,
     })
