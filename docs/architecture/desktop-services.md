@@ -706,7 +706,7 @@ their own:
 | --- | --- | --- |
 | `core` | the exe's copies the core ran from | always goes, by a silent run and an update too |
 | `remade` | the CLIs, `environment-cores`, `updates`, `hooks`, `mcp`, `session-skills`, `role-layers`, the model cache, locks, run files, temporary files | always goes |
-| `asked` | logs, the agents' and helpers' records, drafts, job receipts, the window's place | goes where the box is ticked |
+| `asked` | logs, the agents' and helpers' records, `question-pages` with the person's answers, drafts, job receipts, the window's place | goes where the box is ticked |
 | `says` | `settings.json`, `window` | the same, last, and only where no folder is held |
 | `library`, `environments`, `nvidia` | the Library with its ledger, backups, conflicts and hooks; the environments' record; the G-SYNC record | stays |
 | none | anything else | stays, and is listed |

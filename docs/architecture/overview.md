@@ -175,6 +175,7 @@ and the helper goes on as its parent's.
 | Conversations, titles, models, context | the CLI | transcripts, rollouts, registries |
 | Chat list, boards, folders, chat defaults | window | `<data>/window/chats.json` |
 | Window size and position | window | `<data>/window-state.json` |
+| Question pages and the person's answers, of environments' chats too | window | `<data>/question-pages/<id>/` ([native window](native-window.md#question-pages)) |
 | Tonarius settings (accounts root, defaults, library reaches) | core and window | `<data>/settings.json`, written under `settings.json.lock` |
 | Helpers, their queues and ties | core | `<data>/helpers.json` |
 | What agents are owed by the person's chats, held sends, spawns under way, untold lines | core | `<data>/chat-ties.json` |
@@ -183,7 +184,8 @@ and the helper goes on as its parent's.
 | Log | both | `<data>/tonarius.log` |
 
 The settings, the helpers, the chats' ties, the window's preferences and
-place, the editors' drafts and the library ledger are written through
+place, the editors' drafts, the library ledger and the question pages (these
+through the handle of their folder) are written through
 `secret::write_private_synced`: on disk before they are in place, so a power
 cut leaves the old file or the new one. So are an account's settings that Tonarius
 syncs, here and in an environment, the core's copy of the exe and the spawn
@@ -298,6 +300,7 @@ Smaller modules:
 | --- | --- |
 | `paths.rs` | `data_dir()`: next to the exe when writable (always for the test build; never for a macOS release, where an update replaces the app bundle whole), else the OS's local data folder (`%LOCALAPPDATA%\tonarius-data` on Windows), with the system's temp as a last resort (a private per-user folder there on Unix); settings, log and CLIs; `protect_data_dir` ([ADR-0011](../adr/0011-private-data-dir-beside-the-exe.md)) |
 | `uninstall.rs` | `tonarius --uninstall-places <file>`, for the Windows uninstaller: what in Tonarius's folder is its own (`uninstall/own.rs`), where accounts, Library and environments are, and which of Tonarius's folders hold something of the person's ([desktop-services.md](desktop-services.md#what-an-uninstall-takes)) |
+| `questions/` | question pages: the checked form of one, its pictures, and the store of pages and answers ([native window](native-window.md#question-pages), [ADR-0055](../adr/0055-question-pages.md)). Nothing calls it yet |
 | `settings.rs` | `<data>/settings.json`, written under its lock re-reading the file; the cache checked against mtime, as more than one process writes it. `settings/unread.rs`: [settings never read](#settings-never-read) |
 | `emit.rs` | the one door for events; `pty::manager()` is likewise the process's only `PtyManager` |
 | `secret.rs`, `admit.rs` | minted secrets and constant-time checks; files and folders private from their creation (`create_private`, `own_dir`: every folder Tonarius makes for itself in the data folder goes through it, or `private_dir` where it holds secrets); what the loopback listeners let in before authentication |

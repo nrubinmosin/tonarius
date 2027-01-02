@@ -1131,6 +1131,98 @@ helpers"), which then call `Workspace::add_chat` and `remove_chat`. Unset,
 they log and do nothing. The tray's awake dot (`tray_awake`) needs the
 power state, not the chats: it is the status bar's.
 
+## Question pages
+
+`questions/` holds what question pages stand on
+([ADR-0055](../adr/0055-question-pages.md)). Nothing calls it yet: no tool takes a
+page, no window shows one and nothing is sent.
+
+**The form** (`questions/page.rs`). `read` takes the arguments as a tool gets
+them, `requestKey`, `language`, `title`, `saveLabel`, `sendLabel` and `rows`, and
+nothing else. Each row is a JSON array of strings in the order the page shows
+them:
+
+| Row | Belongs to |
+| --- | --- |
+| `["section", title]` | the page |
+| `["item", id, question]` | the section before it |
+| `["option", id, label]` | the item before it; an item with none is answered in words |
+| `["recommend", option's id, why]` | the same, once; `""` where the item has no options |
+| `["picture", caption, PNG in base64]` | the same |
+
+| Bound | |
+| --- | --- |
+| the arguments' strings together | 3 MiB |
+| all texts together | 128 KiB |
+| a question, a recommendation's why | 4 KiB |
+| a title, a button, an option, a caption | 256 bytes, one line (U+2028 and U+2029 break one too) |
+| `requestKey`; an id | 128 characters; 32 letters, digits, `-` and `_` |
+| rows, sections, items, options of an item | 1500, 20, 100, 12 |
+| pictures | 8; each 512 KiB and 2048 pixels a side; 2 MiB and 8 million pixels together |
+| a picture as it is kept | 1 MiB |
+
+A text with nothing in it that shows, only blanks and characters drawn as nothing,
+is an empty one. A page is taken whole or refused whole, with the number of the row
+and one of the reasons in the code. `questions/picture.rs` goes through a PNG's chunks before
+anything is decoded, unpacks the rows once to see that they are as many as its size
+says, hands the decoder only the chunks that make up the picture, and
+writes the pixels into a new PNG.
+
+**The store** (`questions/store.rs`) is the window process's, in
+`<data>/question-pages/`, a folder for each page. Its id is a digest of the
+environment, the chat and the `requestKey`, so a page sent again is found
+without a search:
+
+| File | |
+| --- | --- |
+| `page.json` | the page, the chat that asked and when; written last, so a folder without it and without answers is a page that was never kept, and goes |
+| `picture-<n>.png` | its pictures; the page has a digest of each |
+| `state.json` | when it was last opened, whether it is pinned, the revision last sent and the one being sent, and a count of its writes |
+| `answers-<revision>.json` | all the answers as they were at that edit: the newest two, the ones last sent and the ones being sent |
+| `removed` | the page is being taken away; the next look goes on with it |
+
+- The JSON files begin with a SHA-256 of the rest. One that does not hold, or is a
+  link, has a second name or is open to others, is broken, and none is ever
+  taken for empty. Answers give way to the revision before, and `Opened::recovered`
+  says so. Without its state a page counts as pinned, with nothing sent, and its
+  newest eight revisions stay. A page
+  whose `page.json` is broken is in the list by its id, keeps its answers and can be
+  removed. `export` gives its answers by the ids of their items and says
+  `withoutPage`.
+- Each file is written beside its name, flushed and renamed. What a run that
+  ended left is seen to at the next look (`settle`): whole and its name free, or a
+  `state.json` with a higher count than the one there, and no larger than a file of
+  that name may be, it is flushed and takes the name, else it goes.
+- `save` takes the revision the edit was made from, which `open` gave. Where that is
+  not the highest there is, it
+  answers `Stale` with the highest and writes nothing, but for the very edit that
+  was saved from there, sent again. So who was given older answers for a broken
+  revision can go on from them, and who never saw that revision learns of it.
+  The highest counts whatever has a revision's name, a damaged file, a link or a
+  folder too, and the revision that was sent or is being sent even where its file is gone, so
+  no edit takes the number of one that went to the chat.
+- A send is `mark_sending` before it, and `mark_sent` or `give_up_sending` after. The
+  revision stays as it is in between, whatever is saved meanwhile, and until one of
+  them comes, in another run too, it counts as unsent. Only a revision that reads is marked. A page
+  that was emptied and never sent has nothing unsent.
+- All pages have 256 MiB, those of one environment's chats 64 MiB, counted as the
+  page's own files and at least 512 KiB for its answers, which is what four
+  revisions take at most. They are counted when a page is kept, and a new page over them
+  is `Full`. A save is never refused for room, so it may pass the room held for its
+  page: by a revision or two, and by more where the state does not read and the
+  newest eight stay, or while a program holds older ones open. Chats on This PC have only the limit for all.
+- `tidy`, for the window's start and once a day, takes away pages not opened for 90 days
+  that are not pinned and have no unsent answers; `keep` does too, before it counts.
+  A clock that went back makes no page older.
+- Every call holds one lock, and flushes: none is for the window's thread. An error
+  of the drive is an error of the call, never an empty list. What the system said goes
+  to the log, and not into the error's text.
+- The caller says which chat asks, from the hub's record of it. There is one `Store`
+  for a data folder, in the window's process alone.
+
+Tests: `questions/tests/`, which ends a run after each step of each call, and the
+fuzz target `question_page` ([testing](../testing.md#fuzzing)).
+
 ## What waits for the person
 
 How far outward a state is told depends on what it costs while nobody sees it,

@@ -692,9 +692,12 @@ public static string Texts(IntPtr window) {
 }
 public static bool Ticked(IntPtr box) { IntPtr state; SendMessageTimeoutW(box, 0xF0, IntPtr.Zero, null, 2, 5000, out state); return state != IntPtr.Zero; }
 public static void Click(IntPtr box) { IntPtr unused; SendMessageTimeoutW(box, 0xF5, IntPtr.Zero, null, 2, 5000, out unused); }
-public static bool Press(IntPtr window, int id) {
+public static bool CanPress(IntPtr window, int id) {
     IntPtr button = GetDlgItem(window, id);
-    return button != IntPtr.Zero && IsWindowEnabled(button) && PostMessageW(window, 0x111, (IntPtr)id, button);
+    return button != IntPtr.Zero && IsWindowEnabled(button);
+}
+public static bool Press(IntPtr window, int id) {
+    return CanPress(window, id) && PostMessageW(window, 0x111, (IntPtr)id, GetDlgItem(window, id));
 }
 public static int[] Size(IntPtr window) { Box box; GetWindowRect(window, out box); return new[] { box.Right - box.Left, box.Bottom - box.Top }; }
 public static bool Print(IntPtr window, IntPtr dc) { return PrintWindow(window, dc, 2); }
@@ -756,6 +759,11 @@ function Invoke-Window([string]$Folder, [string]$Arguments, [switch]$Tick, [stri
             if (-not $run.Said -or $run.Said -ne $before) { continue }
             $run.Head = [TonariusCases.Pages]::Texts($window)
             if ($Picture) { Save-Picture $window "$Picture-stays" }
+        } elseif (-not [TonariusCases.Pages]::CanPress($window, 1)) {
+            # At work. The last page is not seen until it is filled, and its button
+            # can be pressed before: the wait below begins anew when the work is done.
+            $idle = Get-Date
+            continue
         } elseif (((Get-Date) - $idle).TotalSeconds -lt 5) {
             continue
         }
@@ -793,7 +801,8 @@ $remade = 'claude-cli\1.2.3\claude.exe', 'codex-cli\1.2.3\codex.exe', 'environme
     'settings.json.0123456789abcdef.tmp', "account-settings-draft-$digest.json.0123456789abcdef.tmp", 'hooks.untrusted-0123456789abcdef\one.json'
 $says = 'settings.json', 'window\chats.json'
 $asked = 'agents.jsonl', 'agents\one.json', 'tonarius.log', 'tonarius.log.1', 'helpers.json', 'kept-jobs\one', "kept-job-$('0f' * 16)",
-    "account-settings-draft-$digest.json", 'window-state.unreadable-1783990000-a1b2c3.json', 'agents.jsonl.untrusted-0123456789abcdef'
+    "account-settings-draft-$digest.json", 'window-state.unreadable-1783990000-a1b2c3.json', 'agents.jsonl.untrusted-0123456789abcdef',
+    "question-pages\$('0f' * 16)\page.json", "question-pages\$('0f' * 16)\answers-0000000001.json"
 $kept = 'library\roles\tester.md', 'library-backups\one\tester.md', 'library-conflicts\one.md', "library-hooks\$digest\guard.ps1",
     'library-state.json', "library-draft-$digest.json", 'docker-environments\registry.json'
 # Names that only look like Tonarius's.
@@ -818,6 +827,10 @@ function Test-Whole([string]$What, [string]$Folder, [string[]]$Names) {
     Test-That "$What$($missing ? ", but: $missing" : '')" (-not $missing)
 }
 
+# What the last page heads the settings with, and what it adds for answers.
+$saysSettings = 'Tonarius''s settings, list of chats and logs'
+$saysAnswers = 'your answers to agents'' questions'
+
 foreach ($tick in $false, $true) {
     Invoke-Case "uninstalled with the box $($tick ? 'ticked' : 'left as it is')" {
         $mine = "$installs\mine"
@@ -834,6 +847,7 @@ foreach ($tick in $false, $true) {
         $unnamed = @($unknown + $kept | ForEach-Object { ($_ -split '\\')[0] } | Where-Object { -not $run.Said.Contains($_) })
         Test-That "the last page names them$($unnamed ? ", but: $unnamed" : '')" (-not $unnamed -and $run.Said.Contains("${mine}:"))
         Test-That 'and settings only where they stay' ($run.Said.Contains('agents.jsonl,') -ne $tick)
+        Test-That 'and the answers to agents'' questions too' ($run.Said.Contains($saysAnswers) -ne $tick)
         Test-That 'it says of nothing that it could not go' (-not $run.Said.Contains('Left in place'))
         Test-NoOffer $run.Said
         $rest = $kept + $unknown + ($tick ? @() : $says + $asked)
@@ -841,6 +855,15 @@ foreach ($tick in $false, $true) {
         Test-That "Tonarius installs there again (exit code $code)" ($code -eq 0 -and (Test-Path "$mine\tonarius.exe"))
         Test-Whole 'over what stayed' $mine $rest
     }
+}
+
+Invoke-Case 'the box left as it is, and no question page was ever there' {
+    $mine = "$installs\mine"
+    Install-To $mine
+    $says + $asked | Where-Object { $_ -notlike 'question-pages\*' } | ForEach-Object { Add-File "$mine\$_" }
+    $run = Invoke-Window $mine
+    Test-That 'the last page names the settings, the list of chats and the logs' ($run.Said.Contains($saysSettings) -and $run.Said.Contains('agents.jsonl'))
+    Test-That 'and no answers' (-not $run.Said.Contains($saysAnswers))
 }
 
 Invoke-Case 'nothing stays where only Tonarius''s own is there' {
@@ -882,13 +905,14 @@ Invoke-Case 'accounts inside one of Tonarius''s own folders' {
     $run = Invoke-Window $mine -Tick
     Test-That 'they stay, with the folders they are in' ((Test-Path "$mine\updates\accounts\anthropic\quill\settings.json") -and (Test-Path "$mine\core\project\main.c"))
     Test-Whole 'so does what says where they are' $mine $says
+    Test-That 'which is named, and the answers that went are not' ($run.Said.Contains($saysSettings) -and -not $run.Said.Contains($saysAnswers))
     Test-Gone 'the rest goes' $mine (($remade | Where-Object { $_ -notlike 'updates\*' }) + $asked)
     Test-That 'both are named, once' (([regex]::Matches($run.Said, 'something of yours')).Count -eq 2 -and $run.Said.Contains("$mine\updates (something of yours") -and $run.Said.Contains("$mine\core (something of yours"))
 }
 
 # A name of Tonarius's on a folder proves nothing of what is in it.
 $strays = 'updates\stray family.zip', 'hooks\stray project\src\main.rs', 'claude-cli\stray.txt', 'core\stray.txt'
-$straysAsked = 'agents\stray letter.md', 'window\stray.txt'
+$straysAsked = 'agents\stray letter.md', 'window\stray.txt', 'question-pages\stray answers.txt'
 
 Invoke-Case 'the person''s own files in Tonarius''s folders' {
     $mine = "$installs\mine"

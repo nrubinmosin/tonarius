@@ -58,7 +58,7 @@ jobs:
     if: ${{ github.event_name != 'push' || needs.lockfile.outputs.changed == 'true' }}
     # Here and not on the workflow: a group keeps one run waiting, and a push
     # that does not change the lockfile would take the place of one that does.
-    # Each target has its own, or the two would take it from each other.
+    # Each target has its own, or they would take it from each other.
     concurrency:
       group: fuzz-${{ github.ref }}-${{ matrix.target }}
       cancel-in-progress: false
@@ -67,7 +67,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [claude_transcript, codex_rollout]
+        target: [claude_transcript, codex_rollout, question_page]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

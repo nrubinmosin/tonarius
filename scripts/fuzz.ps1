@@ -9,7 +9,7 @@
 #   ./scripts/fuzz.ps1 -Minimize                    shrink each corpus to the inputs that add coverage
 #
 # Everything a run keeps is under test-build/fuzz/<target>/: corpus/, what it
-# has found that adds coverage, seeded from fixtures/transcripts/; artifacts/,
+# has found that adds coverage, seeded from src-tauri/fixtures/; artifacts/,
 # an input that crashed (crash-*), ran out of time (timeout-*) or memory
 # (oom-*); and run.log. A run that finds one fails, naming the file.
 #
@@ -22,8 +22,8 @@
 # holds neither and runs that copy, which it deletes when it ends.
 [CmdletBinding()]
 param(
-    [ValidateSet('claude_transcript', 'codex_rollout')]
-    [string[]]$Target = @('claude_transcript', 'codex_rollout'),
+    [ValidateSet('claude_transcript', 'codex_rollout', 'question_page')]
+    [string[]]$Target = @('claude_transcript', 'codex_rollout', 'question_page'),
     [ValidateRange(1, 86400)]
     [int]$Seconds = 60,
     [string]$Reproduce,
@@ -31,8 +31,8 @@ param(
 )
 . "$PSScriptRoot/lib.ps1"
 
-# Each target's seeds, the fixtures of the provider it reads.
-$Seeds = @{ claude_transcript = 'claude'; codex_rollout = 'codex' }
+# Each target's seeds, the fixtures of what it reads.
+$Seeds = @{ claude_transcript = 'transcripts/claude'; codex_rollout = 'transcripts/codex'; question_page = 'question-pages' }
 
 if ($Reproduce -and $Target.Count -ne 1) { throw '-Reproduce takes one -Target, the one that found it' }
 if ($Reproduce -and $Minimize) { throw 'say -Reproduce or -Minimize, not both' }
@@ -73,7 +73,7 @@ New-Item -ItemType Directory -Force $runBin | Out-Null
 try {
     Use-BuildLock {
         $images.fuzz = Build-Image tonarius-fuzz fuzz.Dockerfile
-        # Both targets, whichever is run: cargo fuzz builds one or all. Copied, so
+        # All targets, whichever is run: cargo fuzz builds one or all. Copied, so
         # the build writes nothing into the checkout (the fuzz crate's
         # Cargo.lock); the copy's files are all new, so cargo rebuilds the crate
         # from them whatever another checkout built last.
@@ -86,7 +86,7 @@ tar -C /app --exclude=src-tauri/target --exclude=src-tauri/fuzz/target -cf - src
 cd /work/src-tauri/fuzz
 cp ../Cargo.lock Cargo.lock
 cargo fuzz build --sanitizer none --debug-assertions --target-dir /target
-cp $bin/claude_transcript $bin/codex_rollout /run-bin/
+cp $bin/claude_transcript $bin/codex_rollout $bin/question_page /run-bin/
 "@
         $cpus = @(Get-BuildCpuArgs)
         Invoke-Checked 'cargo fuzz build' {
@@ -99,7 +99,7 @@ cp $bin/claude_transcript $bin/codex_rollout /run-bin/
     $limits = '-timeout=10 -rss_limit_mb=2048 -max_len=262144'
     $failed = @()
     foreach ($t in $Target) {
-        $seeds = "/app/src-tauri/fixtures/transcripts/$($Seeds[$t])"
+        $seeds = "/app/src-tauri/fixtures/$($Seeds[$t])"
         $dict = "/app/src-tauri/fuzz/$t.dict"
         $mounts = @('-v', "${RepoRoot}:/app:ro", '-v', "$(Join-Path $out $t):/out", '-v', "${runBin}:/run-bin:ro")
         # Run from the container's own disk: a bind mount from a Windows host

@@ -1,0 +1,30 @@
+//! Question pages (docs/adr/0055-question-pages.md): an agent hands over
+//! sections, items, options, recommendations and pictures, and the person
+//! answers them at their own time. Here is the ground under them: the checked
+//! form of a page (`page.rs`, its pictures in `picture.rs`) and where pages and
+//! answers are kept (`store.rs`). Nothing calls it yet: the tool, the page's
+//! window and the sending of answers come on top.
+//!
+//! The window's process owns the store, pages of an environment's chats
+//! included: there is one window per data folder (desktop/single.rs), it keeps
+//! the person's other private files, it is what shows a page, and the links to
+//! environments end in it. A core may be replaced at any time, and an
+//! environment's has no access to this PC's files.
+
+mod page;
+mod picture;
+mod store;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use store::{is_file, is_page, PAGES_DIR};
+
+/// What `page::read` makes of a tool's arguments, for the fuzz target: the
+/// page with its pictures as they would be kept, or the row refused and why.
+pub fn checked(args: &serde_json::Value) -> Result<(serde_json::Value, Vec<Vec<u8>>), (Option<usize>, &'static str)> {
+    let read = page::read(args).map_err(|refused| (refused.row, refused.why))?;
+    Ok((serde_json::to_value(&read.page).expect("a page is plain data"), read.pictures))
+}
+
+#[cfg(test)]
+pub(crate) use tests::fill_for_test;

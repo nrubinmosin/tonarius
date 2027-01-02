@@ -92,6 +92,7 @@ enum FileAccess {
     Read,
     View,
     Move,
+    Settle,
 }
 
 /// A link, a junction or another reparse point, where a plain folder or file
@@ -155,8 +156,7 @@ impl Dir {
     }
 
     /// The handle, for the access lists of what is in the folder
-    /// (secret.rs `acl::Tree`).
-    #[cfg(windows)]
+    /// (secret.rs `acl::Tree`) and whose it is (`secret::private_folder`).
     pub(crate) fn handle(&self) -> &File {
         &self.file
     }
@@ -589,6 +589,12 @@ impl Dir {
         self.rename(target, &file, from, to, false)
     }
 
+    /// The file `name`, as `open_file` has it, open to be flushed and then
+    /// renamed: Windows flushes only through a handle that may write.
+    pub(crate) fn open_to_settle(&self, name: &str) -> io::Result<Option<File>> {
+        self.open_file_with(name, FileAccess::Settle)
+    }
+
     /// A new file `name` in this folder, made there and nowhere else (one
     /// already at the name, a link included, is an error), open for writing:
     /// this user's alone from the moment it exists where `private`, else of
@@ -621,7 +627,8 @@ impl Dir {
         }
     }
 
-    #[cfg(any(test, target_os = "linux"))]
+    /// Takes away the folder `name` in this one, known by its `id`, where
+    /// nothing is in it.
     pub(crate) fn remove_empty_child(&self, name: &str, id: &str) -> io::Result<()> {
         one_name(name)?;
         let opened = sys::child_dir(&self.file, name, Make::No, true)?;
@@ -1028,10 +1035,15 @@ mod sys {
     }
 
     pub fn open_file(parent: &File, name: &str, access: super::FileAccess) -> io::Result<File> {
+        let more = match access {
+            super::FileAccess::Read | super::FileAccess::View => 0,
+            super::FileAccess::Move => DELETE.0,
+            super::FileAccess::Settle => DELETE.0 | FILE_GENERIC_WRITE.0,
+        };
         create(
             parent,
             &wide(name),
-            FILE_GENERIC_READ.0 | if access == super::FileAccess::Move { DELETE.0 } else { 0 },
+            FILE_GENERIC_READ.0 | more,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             FILE_OPEN,
             FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
@@ -1226,7 +1238,6 @@ mod sys {
         delete(&dir)
     }
 
-    #[cfg(test)]
     pub fn remove_empty_dir(_parent: &File, dir: &File, _name: &str) -> io::Result<()> {
         delete(dir)
     }
@@ -1828,7 +1839,6 @@ mod sys {
         last(unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) }, ())
     }
 
-    #[cfg(any(test, target_os = "linux"))]
     pub fn remove_empty_dir(parent: &File, dir: &File, name: &str) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         check_mount(parent, dir, name)?;
@@ -1902,6 +1912,9 @@ mod sys {
         none()
     }
     pub fn remove_file(_: &File, _: &File, _: &str) {}
+    pub fn remove_empty_dir(_: &File, _: &File, _: &str) -> io::Result<()> {
+        none()
+    }
     pub fn remove_tree(_: &File, _: File, _: &str, _: u64) -> io::Result<()> {
         none()
     }

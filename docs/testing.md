@@ -412,10 +412,10 @@ pinned for it alone. It links the whole app library, the native window and GPUI
 with it, so its profile gives proc macros the debug assertions the targets are
 built with (`build-override` in `fuzz/Cargo.toml`): GPUI does not compile where
 the two differ. It has one target per provider, `claude_transcript` and
-`codex_rollout`: each corpus is seeded from its provider's fixtures, and each
-has a dictionary of the keys and values its readers match on
-(`src-tauri/fuzz/*.dict`). Beyond not panicking, with overflow checks on, a
-target checks that:
+`codex_rollout`, and `question_page`: each corpus is seeded from the fixtures of
+what it reads, and each has a dictionary of the keys and values its readers match
+on (`src-tauri/fuzz/*.dict`). Beyond not panicking, with overflow checks on, a
+transcript's target checks that:
 
 - the reading stops where the complete lines do, and a reader that goes on
   from its cursor, after the file grew, gets the conversation a read from the
@@ -430,6 +430,13 @@ target checks that:
 - a line's length and depth cost no more than its bytes: the input is also read
   as one line, and as that line nested 4096 arrays deep (serde_json stops at
   128), each read in the time and memory a unit gets.
+
+`question_page` feeds the reader of a question page (`questions/page.rs`), which
+an agent's tool call fills: with the arguments as JSON, or else with rows alone,
+a line each, or a PNG, so that a find there need not get through the JSON around
+it. It checks that a refusal names a row there is, and that a page taken is
+within its bounds, has no text that is not in the input, and has pictures of the
+size it says, which drawn anew are the same bytes.
 
 libFuzzer gives each input 10 s and 2 GB (`-timeout`, `-rss_limit_mb`) and up
 to 256 KiB. A cost quadratic in the number of lines (a list of open calls

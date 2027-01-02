@@ -28,6 +28,8 @@ component can race that open (B5). These calls are outside the core and MCP comm
 | I, E, T, D | Terminal text becomes a file path at the native window's host boundary | mitigated (`native/files.rs`, `crates/window/src/term/links.rs`). Hover parses terminal cells and touches no filesystem. A folder goes to the file manager only by a click, after the reader's walk and a check of its names. [B2-S14, with a residual (R16)](#b2-s14-file-links-in-the-terminal) |
 | S | A CLI's or an environment's text in the strip over a pane, which tells of a failed session (`lastOutput`), reads as Tonarius's own words | mitigated (`crates/window/src/term/mod.rs` `failure_strip`, `spelled`). The strip is Tonarius's red bar, so the line opens with Tonarius's own `Last run failed` and the exit code, and the CLI's text follows the colon on that one line, cut at its end, with Tonarius's buttons outside it. [B2-S15, with a residual](#b2-s15-the-strip-over-a-failed-session) |
 | I, E, T | The native window launches an operator-configured editor on an agent-chosen path | mitigated (`native/files.rs` `open_text_file_editor`, `native/files/editor.rs`). Only an explicit click calls this window-owned command: Open in editor, whose only input is the viewed absolute path, or the core banner's Open the file, whose path is Tonarius's own `settings.json` as the core names it (`settings/unread.rs` `settings_unread`). [B2-S16, with a residual (R16)](#b2-s16-open-in-editor) |
+| T, E, D | A question page, which an agent fills, brings markup or a file of another kind to the person, makes the window decode something huge, or fills the drive | mitigated, and not reachable yet: no tool calls it (`questions/page.rs`, `questions/picture.rs`). The form is closed and of plain text, every bound is checked before anything is kept, and a picture is drawn anew. [B2-S20](#b2-s20-question-pages) |
+| T, I, R, D | A question page or the person's answers are lost, changed, mixed up between chats or read by another user | mitigated, with residuals (`questions/store.rs`): an owner-only folder reached by handle, a digest in each file, a revision for each edit, room refused to the new page and never taken from an old one. [B2-S20](#b2-s20-question-pages) |
 
 The account settings editor uses `native/panels.rs` to adapt Read, Check,
 Format and Save to the core's Call lane and standard endpoint admission.
@@ -281,3 +283,67 @@ Tests: `file_viewer_bounds_reads_and_preserves_non_utf8_bytes`,
 `editor_setting_never_loads_from_or_preserves_a_shared_file`,
 `editor_button_defaults_on_windows_and_dispatches_only_on_click`, and
 `editor_opens_binary_from_both_actions_and_reports_host_refusal`.
+
+### B2-S20. Question pages
+
+Nothing calls this yet ([ADR-0055](../../adr/0055-question-pages.md)). What is
+here is what the later calls stand on: who may hand over a page (B3), what an
+environment's chat may say of itself (B10) and what shows a page come with them.
+
+**What an agent hands over.** `questions/page.rs` `read` takes five strings and a
+list of rows, each a JSON array of strings, and refuses any other field, kind, number
+of strings or order. Counts and lengths are bounded, and all of it is checked
+before the store is asked. Texts are plain text with no control characters but a
+line feed and a tab in the long ones; a title, label or caption has no line break of
+Unicode's either, and a text with nothing in it that shows is refused as empty. A refusal has the row's number and a fixed
+reason, so neither a log nor the chat's answer repeats what was sent.
+
+A picture is strict base64 of a PNG of at most 512 KiB. Its header's size is held to
+2048 pixels a side and the page's to 8 million together before the decoder is
+made, and the decoder gets the chunks `IHDR`, `PLTE`, `tRNS`, `IDAT` and `IEND` alone:
+no text or profile to unpack, no animation. A palette is held to 1 to 256 whole
+colors first, as the decoder (`png` 0.18.1) panics on any other. The pixels may take no more than four
+bytes for each pixel counted, and rows that are more than the size says are refused,
+not cut off. What is kept is a new PNG of them, at most 1 MiB.
+
+**What is kept.** The folder is opened itself, no link, and has to be of a trusted
+owner and open to nobody else (`secret::private_folder`), or no call works. What is in it is
+reached through the folder's handle. A file that is a link, has a second name or is
+open to others is not read. A page's folder is named by a digest of the
+environment, the chat and the `requestKey`, each with its length: no part of it can
+be given so as to name another chat's page. Only 32 hex digits are taken as an id.
+Nothing of Tonarius's form is no reason to delete: other files stay, and the page's
+folder with them.
+
+The store logs how many pages went, and no id, title or answer. What the system says
+of a failure, which may have a path or an access list in it, goes to the log and not
+into the error's text. The copy that
+`export` makes names neither the chat nor the environment.
+
+Residuals:
+
+- **The caller says which chat asks.** The store cannot check it. The tool has to
+  take it from the hub's record of the session.
+- **A second `Store` on one folder** is not kept out. The lock is one process's: there is one
+  window for a data folder, and nothing else may make a `Store`. With two, no edit would
+  be written over, but a pin or the word of a send could be lost.
+- **Another program of the same user** can change or delete all of it (R3). The
+  digests find damage, not a forger, who can write them anew.
+- **A page's text may mislead.** Right-to-left marks, look-alike letters and words
+  that pose as Tonarius's are kept as they are; what shows a page has to spell them
+  out and frame them.
+- **A chat on This PC can take all the room**, 256 MiB, and then no chat can hand
+  over a page until the person removes some or their time is over.
+- **A clock set 90 days ahead** lets pages go that are neither pinned nor unsent.
+  One that was opened under such a clock stays until that time is past.
+- **On Windows a power cut may undo the last rename**: an edit, a pin or the word of a
+  send is then taken up from the file beside its name, but a page that was just
+  removed may be there again.
+- **A state damaged while a send is open** loses, after eight more edits, the copy of the
+  answers that were being sent; the page then counts as unsent, and no newer answers are lost.
+- **A page's folder with a file of somebody else's in it** stays when the page goes, with that
+  file alone. An uninstall leaves the folder with all that is in it, and names it
+  ([installer](installer.md)).
+
+Tests: `questions/tests/form.rs` and `questions/tests/keeping.rs`, and the fuzz
+target `question_page`.

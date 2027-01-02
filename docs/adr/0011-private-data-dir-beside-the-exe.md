@@ -42,8 +42,8 @@ in `test-build/` ([ADR-0006](0006-isolated-test-flavor.md)).
   (`src-tauri/windows/uninstall.nsh`, one entry for each of `OWN_NAMES`). Once
   the core has stopped, what can be downloaded or made again always goes: the
   CLIs, the cores, updates, hook, MCP, skill and role files, locks, temporary
-  files. Settings, the chat list, logs and the agents' records go only where the
-  person ticks a box. The Library with its ledger, backups and hooks, the record of
+  files. Settings, the chat list, logs, the agents' records and the question pages with
+  the person's answers go only where the person ticks a box. The Library with its ledger, backups and hooks, the record of
   Docker environments and any name that is not Tonarius's stay, and with them the
   folder. So does a folder of Tonarius's own in which accounts, the Library, a project or a
   worktree were put, and in any other, what Tonarius did not make itself

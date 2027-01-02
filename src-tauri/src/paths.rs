@@ -137,6 +137,7 @@ const OWN_NAMES: &[&str] = &[
     "nvidia-setting.json",
     // What the sessions were told of their roles (library/role.rs).
     "notes-served.json",
+    crate::questions::PAGES_DIR,
     // Role layers too long for a Codex command line (library/role.rs `Spill`).
     "role-layers",
     // A Claude Code session's folder skills, as a plugin of its own

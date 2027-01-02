@@ -128,6 +128,11 @@ risk more than an attacker's: a file of theirs must not go with Tonarius's.
   silent run, which exits with 2, say that Tonarius is not uninstalled yet.
 - The last page names what stayed and never offers it for deletion: something of
   the person's may be in it.
+- The person's answers to question pages (`question-pages`) are of the kind that
+  is asked for, and the first page names them. Of that folder only a page's own
+  goes: a folder named by 32 hex digits with nothing in it but the files
+  `questions/store.rs` writes, by their names. A page's folder with any other file in it
+  stays whole, the answers in it too, and the last page names it.
 - The box starts unticked, only the click on **Uninstall** reads it, and a silent or passive run has
   none. A silent run deletes no data but `core`.
 - No account file is written. Tonarius's own status hooks are passed to each CLI as

@@ -47,6 +47,9 @@ pub(super) const FOLDERS: &[(&str, Form)] = &[
         File => of_session(name) && reads(path).is_some_and(|config| names_tonarius_alone(&config)),
         Writing => of_session(name),
     }),
+    (crate::questions::PAGES_DIR, |path, name, kind| {
+        kind == Folder && crate::questions::is_page(name) && all_in(path, |_, name, kind| kind != Folder && crate::questions::is_file(name))
+    }),
     (crate::library::SPILL_DIR, |_, name, kind| kind != Folder && around(name, "", 16, ".md")),
     (crate::library::PLUGINS_DIR, |path, name, kind| {
         kind == Folder && is_id_file_name(name) && all_in(path, |path, _, kind| kind == Folder && crate::library::is_plugin(path))
@@ -268,6 +271,16 @@ mod tests {
             ("hooks", &[&format!("{ID}/CLAUDE.md"), &format!("{ID}.json.{word}.tmp")]),
             ("kept-jobs", &[&half]),
             ("mcp", &[&format!("{ID}.json.{word}.tmp")]),
+            (
+                "question-pages",
+                &[
+                    &format!("{half}/page.json"),
+                    &format!("{half}/state.json.{word}.tmp"),
+                    &format!("{half}/picture-8.png"),
+                    &format!("{half}/answers-0000000012.json"),
+                    &format!("{half}/removed"),
+                ],
+            ),
             ("role-layers", &[&format!("{word}.md")]),
             ("session-skills", &[&format!("{ID}/garden/.claude-plugin/plugin.json")]),
             ("tied-jobs", &[&format!("4711-1783990000000-{ID}.json"), &format!("4711-1783990000000-{ID}.tmp")]),
@@ -324,6 +337,11 @@ mod tests {
         file(&mcp, &format!("{ID}.json"), &json!({ "mcpServers": { "tonarius": { "type": "http" } } }).to_string());
         file(&mcp, "theirs.json", &json!({ "mcpServers": { "tonarius": {}, "other": {} } }).to_string());
         file(&data.path().join("updates"), "tonarius_1.2.3_x64-setup.exe", "no record of staging it");
+        let pages = data.path().join("question-pages");
+        for (page, name) in [("ab", "notes.txt"), ("cd", "picture-9.png"), ("ef", "answers-12.json"), ("01", "state.json/mine.txt")] {
+            file(&pages, &format!("{}/page.json", page.repeat(16)), "{}");
+            file(&pages, &format!("{}/{name}", page.repeat(16)), "mine");
+        }
         let mut found: Vec<_> = own(data.path()).unwrap().into_iter().map(|(_, line)| line.into_string().unwrap()).collect();
         found.sort();
         assert_eq!(
@@ -368,6 +386,7 @@ mod tests {
         crate::records::fill_for_test(data);
         crate::desktop::updater::stage_for_test(data);
         crate::native::state_file::fill_for_test(data);
+        crate::questions::fill_for_test(data);
 
         let own: Vec<_> = own(data).unwrap().into_iter().map(|(_, line)| line.into_string().unwrap()).collect();
         let mut filled = Vec::new();
@@ -379,9 +398,19 @@ mod tests {
             }
         }
         let times = |of: &str| filled.iter().filter(|top| **top == of).count();
-        let of =
-            ["claude-cli", "codex-cli", "core", "environment-cores", "role-layers", "tied-jobs", "unread-records", "updates", "window"];
-        assert_eq!(of.map(times), [5, 5, 1, 2, 1, usize::from(cfg!(unix)), 4, 2, 4]);
+        let of = [
+            "claude-cli",
+            "codex-cli",
+            "core",
+            "environment-cores",
+            "question-pages",
+            "role-layers",
+            "tied-jobs",
+            "unread-records",
+            "updates",
+            "window",
+        ];
+        assert_eq!(of.map(times), [5, 5, 1, 2, 1, 1, usize::from(cfg!(unix)), 4, 2, 4]);
     }
 
     /// The names the writers give what they write, by the writers themselves.
@@ -445,6 +474,7 @@ mod tests {
     #[test]
     fn every_place_that_reaches_these_folders_is_known() {
         const REACHED: &[(&str, &str, usize)] = &[
+            ("(PAGES_DIR", "questions/store.rs", 2),
             ("ASIDE)", "records.rs", 3),
             ("ASK_CWD", "claude/models.rs", 2),
             ("CLAUDE_CONFIG_LOCKS)", "account_settings/mod.rs", 1),
@@ -517,6 +547,7 @@ mod tests {
             ("procs/win/keep.rs", 1),
             ("pty/probe.rs", 11),
             ("pty/start.rs", 4),
+            ("questions/store.rs", 1),
             ("records.rs", 6),
             ("relay.rs", 1),
         ];
@@ -575,6 +606,7 @@ mod tests {
     #[cfg(not(windows))]
     const NEEDLES: &[&str] = &[
         "KEPT_JOBS_DIR",
+        "(PAGES_DIR",
         "PLUGINS_DIR",
         "SPILL_DIR",
         "ASIDE)",

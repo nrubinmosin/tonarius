@@ -63,6 +63,9 @@ mod power;
 mod procs;
 mod provider;
 mod pty;
+// The tool, the page's window and the sending of answers come on top.
+#[allow(dead_code)]
+mod questions;
 mod records;
 mod relay;
 mod release_signature;
@@ -87,6 +90,12 @@ pub mod transcripts {
     pub use crate::agents::{Ask, AskQuestion, Message};
     pub use crate::claude::session::{messages_in, read_transcript, TranscriptRead};
     pub use crate::codex::session::{read_rollout, RolloutRead, Tail};
+}
+
+/// The reader of question pages, for the fuzz targets alone.
+#[doc(hidden)]
+pub mod question_pages {
+    pub use crate::questions::checked;
 }
 
 /// The test build kept out of the way of the person at the screen while an

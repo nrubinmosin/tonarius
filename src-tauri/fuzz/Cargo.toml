@@ -1,5 +1,6 @@
-# The fuzz targets: the transcript readers (tonarius_lib::transcripts) fed
-# whatever bytes libFuzzer makes up. A workspace of its own, so the app's
+# The fuzz targets: the transcript readers (tonarius_lib::transcripts) and the
+# reader of question pages (tonarius_lib::question_pages) fed whatever bytes
+# libFuzzer makes up. A workspace of its own, so the app's
 # builds never see it; built on the nightly in rust-toolchain.toml here, in
 # docker/fuzz.Dockerfile, by scripts/fuzz.ps1, which starts its Cargo.lock from
 # the app's own (src-tauri/Cargo.lock): the targets read with the crates the
@@ -20,6 +21,7 @@ members = ["."]
 [dependencies]
 tonarius = { path = ".." }
 serde_json = "1"
+base64 = "0.23"
 # Pinned exactly: the app's lockfile, a copy of which the fuzz build starts from,
 # holds neither, so nothing else holds them.
 libfuzzer-sys = "=0.4.13"
@@ -39,8 +41,15 @@ test = false
 doc = false
 bench = false
 
-# Overflow checks on, as in a debug build: an arithmetic overflow on what a
-# transcript says is a finding, not a wrap. Line tables for the stack a crash
+[[bin]]
+name = "question_page"
+path = "fuzz_targets/question_page.rs"
+test = false
+doc = false
+bench = false
+
+# Overflow checks on, as in a debug build: an arithmetic overflow on what an
+# input says is a finding, not a wrap. Line tables for the stack a crash
 # prints.
 [profile.release]
 debug = 1

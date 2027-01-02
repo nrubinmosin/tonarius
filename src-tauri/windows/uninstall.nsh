@@ -79,6 +79,7 @@ Var TonariusStaysSaid
   !insertmacro TonariusName asked "helpers.since.json"
   !insertmacro TonariusName asked "kept-jobs"
   !insertmacro TonariusName asked "notes-served.json"
+  !insertmacro TonariusName asked "question-pages"
   !insertmacro TonariusName asked "settings.unread"
   !insertmacro TonariusName asked "tied-jobs"
   !insertmacro TonariusName asked "tonarius.log"
@@ -892,9 +893,17 @@ Function un.TonariusTellStays
   ${EndIf}
   !insertmacro TonariusTellPlaces "P" "none" "${TONARIUS_STAYS_CALLS}"
   ; What was to go and did not is among what could not be removed.
-  StrCpy $TonariusStaysHead "${TONARIUS_STAYS_ASKED}"
+  ; The answers are named only where their folder is there and was not to go:
+  ; most people never had a question page.
+  StrCpy $0 "${TONARIUS_STAYS_ASKED}"
   ${If} $TonariusTook < 3
-    !insertmacro TonariusTellKind asked "${TONARIUS_STAYS_ASKED}"
+  ${AndIf} $TonariusDataDir != ""
+  ${AndIf} ${FileExists} "$TonariusDataDir\question-pages\*.*"
+    StrCpy $0 "${TONARIUS_STAYS_ASKED_ANSWERS}"
+  ${EndIf}
+  StrCpy $TonariusStaysHead $0
+  ${If} $TonariusTook < 3
+    !insertmacro TonariusTellKind asked "$0"
   ${EndIf}
   ${If} $TonariusTook < 4
     StrCpy $0 $TonariusStaysHead

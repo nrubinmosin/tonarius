@@ -169,8 +169,8 @@ What goes and what stays:
   copies of Claude Code and Codex, the cores for Docker environments, downloaded
   updates, and the files it keeps for running sessions.
 - **Removed if you tick the box** on the first page: Tonarius's settings, its list of
-  chats, its logs, and what it keeps of its agents and their messages. The box
-  is never ticked for you, and there is no way back. The chats themselves are
+  chats, its logs, and what it keeps of its agents, their messages and
+  questions, and your answers to them. The box is never ticked for you, and there is no way back. The chats themselves are
   in your accounts.
 - **Never removed:** your accounts, your Library with its backups and conflicts,
   your projects and worktrees, Docker environments with their volumes, and files

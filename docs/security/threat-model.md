@@ -74,6 +74,7 @@ flowchart LR
 | Source code and git state of the user's projects | project folders, worktrees | integrity, confidentiality |
 | The approved hooks: their versions and the index of approvals and ticks | `<data>/library-hooks/`, owner-only (`library/hooks/store.rs`) | a command that every session of the ticked accounts runs without asking |
 | Prompts, transcripts, agent history | CLI transcript dirs; `agents.jsonl` (`agentlog.rs`) | may hold pasted secrets |
+| Question pages and the person's answers, also to chats of environments | `<data>/question-pages/`, owner-only (`questions/store.rs`) | the person's decisions and words; lost work |
 | Integrity of the Tonarius binary | install dir, updater | code execution as the user |
 | Availability of the PC and sessions | `power/`, `agents/` kill/delete | lost work, forced shutdown |
 | Docker environment identity and data | private host `docker-environments/registry.json` and the selected engine's named volume | starting foreign workloads or losing access to guest code, settings and accounts |

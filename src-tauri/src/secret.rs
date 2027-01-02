@@ -936,6 +936,21 @@ pub mod acl {
         }
     }
 
+    /// Whether what `file` is open on (`READ_CONTROL`) has an owner `owner_ok`
+    /// names and lets nobody else in, by what it inherits too; why not, where
+    /// it does.
+    pub fn private_by_handle(file: &std::fs::File) -> io::Result<Result<(), String>> {
+        let user = user_sid()?;
+        let (owner, sddl) = owner_and_dacl(file)?;
+        Ok(if !owner_ok(&owner, &user) {
+            Err(format!("owned by {owner}"))
+        } else if !super::sddl_allows_only(&sddl, &trustee(&user)?) {
+            Err(format!("open to others ({sddl})"))
+        } else {
+            Ok(())
+        })
+    }
+
     /// `found`'s verdict on a plain file of one name owned by `owner`, with
     /// the DACL `sddl`, for this user `user`, whose process gives what it
     /// makes to `maker` (`maker_sid`). Administrators, SYSTEM and
@@ -1490,6 +1505,35 @@ pub fn private_file(file: &std::fs::File) -> io::Result<Result<(), String>> {
         Found::Private => Ok(()),
         Found::Loose(why) | Found::Foreign(why) => Err(why),
     })
+}
+
+/// Whether the folder held open is this user's alone: of a trusted owner, and
+/// open to nobody else. Why not, where it is not. Read through its handle, so
+/// of this folder and no other put in its place. On a drive that keeps no such
+/// thing (FAT) none is.
+pub(crate) fn private_folder(dir: &crate::held::Dir) -> io::Result<Result<(), String>> {
+    #[cfg(windows)]
+    {
+        acl::private_by_handle(dir.handle())
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = dir.handle().metadata()?;
+        // SAFETY: geteuid has no preconditions.
+        Ok(if meta.uid() != unsafe { libc::geteuid() } {
+            Err(format!("owned by uid {}", meta.uid()))
+        } else if meta.mode() & 0o077 != 0 || has_unix_acl(dir.handle())? {
+            Err(format!("open to others, mode {:o}", meta.mode() & 0o777))
+        } else {
+            Ok(())
+        })
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = dir;
+        Ok(Ok(()))
+    }
 }
 
 /// Makes the file open on `file` this user's alone, through its handle:
