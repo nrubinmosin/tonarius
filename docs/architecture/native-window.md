@@ -437,7 +437,7 @@ on from it. Views observe the models they show:
 | `status/bar.rs` `StatusBar` | chat and helper counts, account pills, the update, CLI and power chips, and their popovers | `Vitals`, `Shell` |
 | `status/orphan.rs` `OrphanLine` | the orphan line and its rows | `Vitals` (its count and asking, the rows while listed), `Shell` |
 | `term/` `TermPane` | one session's terminal (below) | `CoreLink`, `Shell`; its parser |
-| `panels/` `PanelLayer` | the library, settings or accounts window up, over a scrim | `Shell`; each panel what it shows |
+| `panels/` `PanelLayer` | the library, shortcuts, settings or accounts window up, over a scrim | `Shell`; each panel what it shows |
 
 Ctrl+Tab checks `WindowState::folders_of_board` in every catalog to find
 the next board with chats, and Ctrl+Shift+Tab to find the one before
@@ -1123,6 +1123,58 @@ as Ctrl+Shift+3. One
 that means nothing goes on to the bindings and the terminal. No gpui patch. The bindings stay for macOS, Linux
 and the tests. Seen in the code of gpui_platform_windows 0.3.0 and Win32's
 documentation, not yet on a machine with an AZERTY layout.
+
+### The Shortcuts page
+
+`shortcuts/` shows every key and what becomes of it in a chat. Nothing on the
+page changes a key.
+
+- **Tonarius's rows** are one table, `mine.rs` `mine()`. The bindings stay where
+  they act, and tests hold the two against each other: every binding of the
+  keymap in a context of Tonarius's or of a text field has its row and every row its
+  binding. A listener that takes keys without one is asked by the test it puts to a key
+  itself (`HANDLED`), over every key there is. The few whose test cannot be asked have
+  their keys in a list (`LISTENED`), and all listeners are counted by file. So a key
+  added without its row fails a test, and so does a row that nothing takes.
+- **A CLI's defaults** are data in the form of the CLI's own file
+  (`shortcuts/data/`), with the version in the name; `cli.rs` lays the person's
+  bindings over them by each CLI's rules. Claude Code's file gives one key of a
+  context another action or none. Codex's gives an action all its keys, and `global` stands
+  in for the prompt's `submit`, `queue` and `toggle_shortcuts`. Which of its defaults
+  then give way to a key of the person's is settled action by action in its source; `cli/codex.rs`
+  has the same in tables (`YIELDS`, `REFUSED`, `ALLOWED`, `FIRST`), and notes what makes
+  Codex refuse the file. A side pane's shortcut counts only in a session with side panes,
+  which the page cannot know, so its note says so. `leader` stands for each of its keys, and
+  Codex refuses a file that makes more than 1,024 chords of it: the page counts them before it
+  makes one (`MOST_LED`), shows those of such a file as written, and gives the leader's defaults
+  what room is left, in Codex's order (`LED_ORDER`). Keys are looked up, not held each
+  against each, so the largest file the reader passes on costs a bounded time. [Where the defaults come
+  from](../cli-compatibility.md#key-bindings).
+- **Who is asked first** decides what a key does (`cli.rs` `asked`): Codex's prompt asks
+  `global`, `chat` and `composer` before the text, so Enter sends and is no key for a new
+  line. Claude Code asks the nearest context first.
+- **What becomes of a key** (`reach.rs`) is worked out, not written down: `mine()`
+  says what the window takes, and the terminal's own encoder what it sends. Where
+  two keys send the same bytes, the CLI gets the one it names first. It is asked for
+  the system the CLI runs on, an environment's being Linux.
+- **The person's bindings** come from the core (`cli_keybindings`, `cli_keys.rs`),
+  which reads the account's file through the held account folder: no link is
+  followed, a file with a second hard link is refused, 1 MiB of `keybindings.json` and 4 MiB of `config.toml` at most, 500 bindings of
+  16 keys, 120 characters each, what does not show spelled out. `config.toml` can hold
+  tokens, so only the bindings leave the core, and an error gives a line, never
+  the text there. The same command goes to an environment's core over its link,
+  whose answer is checked against the same bounds (`own.rs` `OwnKeys::read`,
+  `guest_wire.rs`). What comes instead of an answer is dropped: the page has
+  words of its own for it, and the log gets its kind (`view.rs` `told`).
+- **Press a key…** (`listen.rs`) is an interceptor, ahead of every binding and
+  listener. gpui runs every interceptor whatever one before has taken, so the
+  digit row's asks `shortcuts::listening` first. It keeps the key until it is up
+  again: the repeats of a Ctrl+N held would otherwise open New chat after the
+  page had caught it. It ends as the keyboard leaves it, by a click or by a dialog that
+  comes up, and as the window is no longer the active one; it goes with the page,
+  but a key still down then, as the mouse closes the page, is kept until it is up (`Kept`). Alt+F4 and Alt+Space it
+  leaves to Windows. A key that begins a chord of any source waits for the second,
+  what begins so already shown.
 
 **Seams** (`workspace::Seams`) are the calls the board makes outward: `new_chat`
 (the New chat button, Ctrl+N), `quick_chat` (Ctrl+Shift+N) and
@@ -2475,7 +2527,7 @@ Go back to Tonarius's version..., the library's
 folder changed or set back to Tonarius's own (its first item is picked then),
 restoring a draft, and Esc. Another view of the panel leaves the text. The editor takes no
 input until its file is read. The title bar's Menu opens Accounts, Library,
-Environments (where the host offers them) and Settings through `panels::open`. The demo scenes and the test driver use
+Environments (where the host offers them), Shortcuts and Settings through `panels::open`. The demo scenes and the test driver use
 the same entry point. The layer starts below the title bar, keeping the
 Menu and the window controls reachable while a panel is open.
 
@@ -2487,6 +2539,7 @@ checks its commands (`panels::cmd`) alongside `cmd::ALL`.
 | `library/` | a list and a page for each skill, instructions file, hook of an account and text of Tonarius's, with gpui-component's Markdown editor; **Check a session**; Review ([Library](library.md#the-window)) | `library_*`, `set_library_draft` (sent), `account_hooks`, `account_hook_effects`, `change_account_hook` |
 | `settings/` | a list of six pages with a line on how each stands, and the page chosen (`view.rs`): Window, New chats, Helpers, Trusted folders and This PC (`parts.rs`), Updates with Tonarius, its core and each CLI (`updates.rs`) | `window_prefs`, `set_window_prefs` (sent), the helpers', `codex_trusted_roots`, `copy_on_select`, `set_copy_on_select`, the accounts' folder and the library's, `cli_status`, `cli_versions`, `cli_update_now`, `cli_install`, `cli_roll_back`, the updater's |
 | `accounts/` | the accounts of every place in a list, and the page of the one chosen: how it stands, its limits, who may use it, its settings, hooks and trusted folders; what the accounts of a CLI share; names kept from helpers without an account | `list_accounts`, `create_account`, `account_selectors`, `rename_account`, `move_account_selectors`, `account_identity`, `delete_account_checked`, `account_limits`, `codex_limits`, the settings sync and accounts folder commands, `agent_blocked_accounts`, `set_agent_account`, `account_hooks`, `claude_trusted_folders`, `claude_untrust_folder`, `codex_trusted_roots`, `ensure_*_session`, `kill_session`, the ADR-0038 editor commands |
+| `shortcuts/` | every key of Tonarius, Claude Code and Codex ([The Shortcuts page](#the-shortcuts-page)) | `cli_keybindings`, `open_text_file_editor` (window host) |
 | `panels/properties.rs` | a session's Identity, Launch, State, MCP, and Library | `session_properties` (core), `open_session_folder` (window host) |
 
 Session Properties opens for the exact ID picked in the pane or chat row

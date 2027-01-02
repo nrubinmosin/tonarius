@@ -205,6 +205,7 @@ fn reply_shape(name: &str, value: &Value) -> Option<bool> {
         "read_account_config" => typed::<accounts::editor::File>(value),
         "check_account_config" => typed::<Option<accounts::editor::Problem>>(value),
         "save_account_config" | "change_account_hook" => typed::<accounts::editor::Written>(value),
+        crate::shortcuts::own::COMMAND => crate::shortcuts::own::OwnKeys::read(value.clone()).is_ok(),
         "account_hooks" => crate::account_hooks::valid_listing(value),
         "account_hook_effects" => crate::account_hooks::valid_outlook(value),
         "format_account_config" => value.is_string(),

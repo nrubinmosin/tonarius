@@ -168,6 +168,7 @@ The commands the window passes to a core (`corecmd.rs` `COMMANDS`).
 | `account_settings_paste` | Copies settings from another account | Accounts → **Copy from another account**; the offer to copy settings around a **Sign in** in an environment | none: the file holds hooks and permission rules (ADR-0050) | both |
 | `check_account_config` | Checks a settings file's syntax | Edit settings → **Check** | none: the file holds hooks and permission rules (ADR-0050) | both |
 | `format_account_config` | Formats a settings file | Edit settings → **Format** | none: the file holds hooks and permission rules (ADR-0050) | both |
+| `cli_keybindings` | Reads the key bindings an account's own file gives its CLI | **Menu** → **Shortcuts** | none: the keys are a person's, and no agent presses them (`cli_keys.rs`) | both |
 | `account_hooks` | Lists an account's hooks | Library → **Hooks**; Accounts → **Hooks** | none: a hook's command can hold a secret (ADR-0050) | both |
 | `account_hook_effects` | Says what a change to a hook would do to the others | none: automatic before a hook change (window crate `library/hooks.rs`) | none: a preview of the window's own change (window crate `library/hooks.rs`) | both |
 | `change_account_hook` | Adds, edits or removes a hook | Library → **New** → **Hook…**; a hook's page → **Edit…**, **Remove…**, **Add to another account…** | none: only the person approves a hook (ADR-0049, ADR-0050) | both |

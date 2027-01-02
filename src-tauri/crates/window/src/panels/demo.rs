@@ -238,6 +238,7 @@ pub fn troubled_clis(host: &FakeHost) {
 /// Every command of the panels' answered as a person's Tonarius might.
 pub fn answer_all(host: &FakeHost) {
     host.answer(cmd::ENVIRONMENT_WORK, json!([]));
+    crate::shortcuts::demo::answer(host);
     host.respond(crate::cmd::SESSION_PROPERTIES, |args| match args["id"].as_str() {
         Some("c-parser") => json!({
             "title": "Parser error messages", "provider": "claude", "account": "work",

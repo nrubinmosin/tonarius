@@ -124,6 +124,28 @@ buffer a lone ESC for 20 ms on that path. If the suffix arrives before
 Escape is emitted, the decoder still sees Alt+Z. Tonarius sends both bytes in
 one PTY write, as in the Linux probe.
 
+## Key bindings
+
+What the [Shortcuts page](architecture/native-window.md#the-shortcuts-page) shows as
+each CLI's defaults, and where a person's own are read. The tables are in
+`src-tauri/crates/window/src/shortcuts/data/`, named by version; a new
+version's are compared with them line by line, and `cli.rs`'s `CLAUDE_VERSION`
+and `CODEX_VERSION` move with them.
+
+| CLI | Defaults | The person's own |
+| --- | --- | --- |
+| Claude Code 2.1.358 | `claude-2.1.358.json`: the default bindings in the binary, in the form its `/keybindings` command writes them to the file. `claude-more.json`: the keys that leaves out and its [keybindings](https://code.claude.com/docs/en/keybindings) and [interactive mode](https://code.claude.com/docs/en/interactive-mode) pages name | `keybindings.json` in the account folder: `bindings`, a list of `{ context, bindings: { key: action or null } }`. A key given there takes its default's place in that context; `null` clears it. Ctrl+C, Ctrl+D, Ctrl+M, Ctrl+I, Ctrl+[ and Ctrl+H cannot be given another action. `command:<name>` runs a command of its own |
+| Codex 0.180.0 | `codex-0.180.0.json`: `built_in_defaults` of the [tagged keymap](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/keymap.rs). `codex-fixed.json`: the keys its TUI takes with no setting for them. Undo and redo differ by system: Ctrl+Z and Ctrl+Shift+Z on Windows, Alt+Z and Alt+Shift+Z elsewhere, F7 and Shift+F7 on all | `[tui.keymap.<context>]` in `config.toml`: an action with a key, a list of keys, or an empty list for none. It takes the place of all the action's defaults. `global`'s `submit`, `queue` and `toggle_shortcuts` stand where `composer` sets none. A default on a key the file gives another action gives way, or Codex refuses the file, or it asks one first; which, its source settles for each action (`keymap.rs`, `keymap/`). Ctrl+5 counts as Ctrl+], and Ctrl+7 as Ctrl+/ in a chord and for the side conversation. The leader's defaults go where its key or their chord is in use. `leader` makes a chord with each of its keys: over 1,024 written so and Codex refuses the file, and its own defaults fill what is left of that number. The agents' Ctrl+G gives way to a chord that begins with it and opens the agents, the prompt or the pane beside, with side panes alone |
+
+Codex asks the prompt's keys before the text's: Enter, which its
+`insert_newline` lists too, sends the message, and so does Ctrl+M, which a terminal sends as Enter. Ctrl+J, Shift+Enter and Alt+Enter start a
+new line in both CLIs. Alt+Left and Alt+Right change the agent, and
+Ctrl+D leaves Codex, only on an empty prompt: with text they are the text's. Esc in an approval cancels (`list.cancel`) before it could decline.
+
+Read in the binaries, the tagged source and the documentation; the keys were not
+pressed one by one. Codex can also take keys from a project's config, a profile, managed
+settings and launch options, which the page does not read and says so.
+
 ## Ctrl+Shift+L
 
 Read in the binaries of Claude Code 2.1.358 and Codex 0.180.0, not pressed in

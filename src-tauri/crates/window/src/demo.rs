@@ -613,6 +613,7 @@ impl Scene {
                 crate::panels::cmd::HELPER_SETTINGS,
                 json!({ "maxHelpers": 12, "min": 1, "max": 64, "delegateAutoCompactTokens": 400_000, "agentSettings": true }),
             ),
+            "shortcuts-unread" | "shortcuts-cut" | "shortcuts-refused" => crate::shortcuts::demo::file_of(&host, self.name),
             "settings-pc" => {
                 host.answer(crate::panels::cmd::GET_ACCOUNTS_ROOT, json!({ "path": "D:\\accounts", "isDefault": false }));
             }
@@ -736,6 +737,7 @@ impl Scene {
                     | "settings-trust-browser"
                     | "settings-updates-environments"
                     | "settings-back-stopped"
+                    | "shortcuts-guest"
             )
         {
             let guest = FakeHost::new();
@@ -881,6 +883,9 @@ impl Scene {
             }
             if library_demo {
                 crate::library::demo::answer(&host, &guest, self.name);
+            }
+            if self.name == "shortcuts-guest" {
+                crate::shortcuts::demo::answer_guest(&guest);
             }
             let mut observed = looks();
             observed[0]["meta"]["cwd"] = json!("/home/agent/projects/parser");
@@ -1596,12 +1601,16 @@ pub fn scenes() -> Vec<Scene> {
             }
             out.push(scene);
         }
-        for (name, drive) in
-            crate::panels::demo::scenes().into_iter().chain(crate::library::demo::scenes()).chain(crate::dialogs::demo::scenes())
+        for (name, drive) in crate::panels::demo::scenes()
+            .into_iter()
+            .chain(crate::shortcuts::demo::scenes())
+            .chain(crate::library::demo::scenes())
+            .chain(crate::dialogs::demo::scenes())
         {
             let mut scene = Scene { drive, ..one(name, up.clone(), vec![]) };
             match name {
                 n if n.starts_with("properties-") => scene.kept = kept(&chats_state(2, true)),
+                n if n.starts_with("shortcuts-") => crate::shortcuts::demo::scene(&mut scene),
                 "accounts-rules" => {
                     scene.answers.push((crate::panels::cmd::AGENT_BLOCKED_ACCOUNTS, json!(["claude/work"])));
                     scene.answers.push((

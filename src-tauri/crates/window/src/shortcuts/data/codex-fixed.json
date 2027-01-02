@@ -1,0 +1,24 @@
+{
+  "global": {
+    "fixed.interrupt_or_quit": ["ctrl-c"],
+    "fixed.quit": ["ctrl-d"],
+    "fixed.open_warnings": ["f2"],
+    "fixed.select_transcript": ["ctrl-space"],
+    "fixed.previous_agent": ["alt-left"],
+    "fixed.next_agent": ["alt-right"]
+  },
+  "composer": {
+    "fixed.paste_image": ["ctrl-v", "ctrl-alt-v"],
+    "fixed.cycle_collaboration_mode": ["shift-tab"],
+    "fixed.backtrack": ["esc"],
+    "fixed.slash_command": ["/"],
+    "fixed.shell_command": ["!"],
+    "fixed.file_paths": ["@"],
+    "fixed.connector_mentions": ["$"]
+  },
+  "backtrack": {
+    "fixed.transcript_edit_previous": ["esc", "left"],
+    "fixed.transcript_edit_next": ["right"],
+    "fixed.transcript_confirm_edit": ["enter"]
+  }
+}

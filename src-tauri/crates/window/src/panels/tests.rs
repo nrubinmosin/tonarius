@@ -14,6 +14,8 @@ mod library_runs_on;
 mod library_shared;
 #[cfg(debug_assertions)]
 mod settings;
+#[cfg(debug_assertions)]
+mod shortcuts;
 mod waits;
 
 use super::{Open, Panel, cmd, demo};
@@ -2084,11 +2086,16 @@ mod title_bar {
     }
 
     #[gpui::test]
-    fn its_menu_opens_all_three_panels(cx: &mut TestAppContext) {
+    fn its_menu_opens_every_panel(cx: &mut TestAppContext) {
         let mut f = open(cx);
         assert_eq!(shown(&mut f), None);
         assert!(f.cx.debug_bounds("title-library").is_none(), "the list is closed");
-        for (id, panel) in [("title-accounts", Panel::Accounts), ("title-library", Panel::Library), ("title-settings", Panel::Settings)] {
+        for (id, panel) in [
+            ("title-accounts", Panel::Accounts),
+            ("title-library", Panel::Library),
+            ("title-shortcuts", Panel::Shortcuts),
+            ("title-settings", Panel::Settings),
+        ] {
             // The layer starts below the bar: the Menu is one click away
             // with a panel up, and the window's own buttons stay reachable.
             click(&mut f, "title-menu");
@@ -2161,7 +2168,7 @@ mod title_bar {
         assert!(f.cx.debug_bounds("auto-tile").is_none());
         click(&mut f, "title-menu");
         let menu = f.cx.debug_bounds("title-menu-list").unwrap();
-        for id in ["title-accounts", "title-library", "title-settings", "clear-board", "auto-tile"] {
+        for id in ["title-accounts", "title-library", "title-shortcuts", "title-settings", "clear-board", "auto-tile"] {
             assert!(menu.contains(&f.cx.debug_bounds(id).unwrap().center()), "{id}");
         }
     }

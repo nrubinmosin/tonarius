@@ -31,6 +31,11 @@ pub(crate) mod helpers;
 pub(crate) mod keys;
 mod new_chat;
 pub(crate) mod questions;
+/// For shortcuts/mine.rs, which holds its table against what New chat hears.
+#[cfg(test)]
+pub(crate) fn new_chat_hears(key: &gpui::Keystroke) -> bool {
+    new_chat::keys::moves(key).is_some()
+}
 mod requests;
 pub(crate) mod restart;
 pub mod rows;
@@ -141,6 +146,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", gpui::NoAction, Some(ROUND_CONTEXT)),
         KeyBinding::new("shift-tab", gpui::NoAction, Some(ROUND_CONTEXT)),
     ]);
+}
+
+/// What the questions' sheet takes itself: Tab, which its fields would write.
+pub(crate) fn questions_hears(key: &gpui::Keystroke) -> bool {
+    let m = &key.modifiers;
+    key.key == "tab" && !(m.control || m.alt || m.platform || m.function)
 }
 
 /// The dialog up, its view.
@@ -937,9 +948,8 @@ impl Render for DialogLayer {
             Dialog::Questions(v) => {
                 let (view, home) = (v.clone(), self.focus.clone());
                 layer.tab_group().capture_key_down(move |e, window, cx| {
-                    let m = &e.keystroke.modifiers;
-                    if e.keystroke.key == "tab" && !(m.control || m.alt || m.platform || m.function) {
-                        new_chat::step(&home, !m.shift, window, cx);
+                    if questions_hears(&e.keystroke) {
+                        new_chat::step(&home, !e.keystroke.modifiers.shift, window, cx);
                         view.read(cx).reveal(window, cx);
                         cx.stop_propagation();
                         window.refresh();

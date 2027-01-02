@@ -344,7 +344,7 @@ impl Render for TitleBar {
 }
 
 impl TitleBar {
-    /// The Menu opens Accounts, Library and Settings. On a narrow window (`auto_tile` is then the
+    /// The Menu opens Accounts, Library, Shortcuts and Settings. On a narrow window (`auto_tile` is then the
     /// setting's state) Clear board and Auto-tile are its rows too.
     fn panels_menu(&self, p: &Palette, auto_tile: Option<bool>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         // Each line closes the menu, then does its part.
@@ -371,6 +371,7 @@ impl TitleBar {
         if pc.is_some_and(|pc| pc.host.offers_environments()) {
             lines.push(line("title-environments", "Environments", Rc::new(|window, cx| panels::open(Panel::Environments, window, cx))));
         }
+        lines.push(line("title-shortcuts", "Shortcuts", Rc::new(|window, cx| panels::open(Panel::Shortcuts, window, cx))));
         lines.push(line("title-settings", "Settings", Rc::new(|window, cx| panels::open(Panel::Settings, window, cx))));
         if let Some(on) = auto_tile {
             lines.push(Line::Rule);

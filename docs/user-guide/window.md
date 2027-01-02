@@ -153,7 +153,7 @@ no free pane grows the board by one pane, up to four, and taking a chat off
 the board shrinks it), and the theme. In a window narrower than 1050 px the
 captions "Board" and "Panes" go and Auto-tile and the theme button say less
 (Auto-tile is pressed in while on), so every button stays in reach at the
-smallest size. **Menu** opens Accounts, Library, and Settings. In a window narrower than 800 px, Clear board
+smallest size. **Menu** opens Accounts, Library, [Shortcuts](#every-key-there-is), and Settings. In a window narrower than 800 px, Clear board
 and Auto-tile move into Menu too. A board's or a layout's button names itself (and the layout's
 key) when the pointer rests on it. You can click any board's button, including
 one whose sidebar is empty.
@@ -274,7 +274,7 @@ the CLI, the first key included. Enter is the exception: the first one only give
 terminal the keyboard, so that pressing it twice in the list does not answer a
 request you have not read.
 
-**Keys.**
+**Keys.** The main ones; **Menu** → **Shortcuts** has [all of them](#every-key-there-is), the CLIs' too.
 
 | Keys | Action |
 | --- | --- |
@@ -303,10 +303,10 @@ Claude Code's undo is Ctrl+_ (Ctrl+Shift+-), which goes to it; Ctrl+- is
 the window's, as it is Windows Terminal's. In Codex Ctrl+Shift+- is the same
 key as Ctrl+/, which opens and closes its side conversation.
 
-With Library, Settings, Accounts or a chat's properties open, Ctrl+Tab and
+With Library, Shortcuts, Settings, Accounts or a chat's properties open, Ctrl+Tab and
 Ctrl+Shift+Tab change the board behind, and what you type stays in front.
 
-When Library, Settings, Accounts, a chat's properties or a dialog closes, by
+When Library, Shortcuts, Settings, Accounts, a chat's properties or a dialog closes, by
 Esc, its ✕ or a button, the keyboard goes back to the active pane. A dialog
 closed over one of those windows gives it back to that window.
 
@@ -315,6 +315,58 @@ Ctrl+Shift+W skips them. Chats on other targets keep working.
 
 A chat that starts waiting sends a desktop notification if enabled in Settings.
 With multiple targets the notification names the target. Click it to open that chat.
+
+### Every key there is
+
+**Menu** → **Shortcuts** lists every key of Tonarius, of Claude Code and of
+Codex: the key, what it does, where it holds, and a note. It only shows keys:
+Tonarius's are fixed, and a CLI's are changed in the CLI or its file.
+
+- **Tonarius** has the keys of the window, a chat's terminal, the panels and the
+  text fields.
+- **Claude Code** and **Codex** have each CLI's defaults with your own bindings
+  over them. Yours come first, marked **Your binding**, or **Unbound** for a key
+  or an action your file leaves without one. A binding Tonarius cannot
+  make out is shown as it is written, marked **Not known**. **Your bindings** and **Clashes** narrow the
+  list.
+
+Two marks say that a key does not do in a chat what the CLI has it for:
+
+| Mark | What happens |
+| --- | --- |
+| **Taken by Tonarius** | Tonarius acts on the key and the CLI never gets it: Ctrl+N starts a new chat |
+| **Unavailable here** | a terminal has no code of its own for the key. It arrives as another (Ctrl+Shift+B as Ctrl+B), or not at all |
+
+The note says which, and the keys that do the same and come through. Beside
+**Send the message** it names the keys that start a new line instead.
+
+Your own Codex bindings can share a key with one of Codex's. Where Codex's gives way, the
+page leaves it out. Where it does not, the note says whether Codex refuses the file
+for it or asks one of the two first. It also says so where the keys of your `leader` and the
+shortcuts written with it make more than the 1,024 chords Codex takes.
+
+**Find a key.** Type in the search: a part of a key's name, of what it does or
+of where it holds. Or choose **Press a key…** and press it: the page shows what
+Tonarius, Claude Code and Codex each do with it. What you press does nothing
+else then, so Ctrl+N starts no chat. For a shortcut of two keys press both, one after the
+other. Esc ends this, and Tab goes to **Cancel**: to look those two
+up, type `Esc` or `Tab` in the search. Any key can be typed so, as `Ctrl+Shift+W`
+or `ctrl-shift-w`. Alt+F4 and Alt+Space stay Windows' own.
+
+**By the keyboard.** Tab goes round the page's controls and to the page itself: with
+the ring round it, Up, Down, PageUp, PageDown, Home and End scroll it.
+
+**Whose bindings.** The page reads `keybindings.json` of a Claude Code account
+or `config.toml` of a Codex account, and never writes either. It starts with the account of the chat
+you opened it over; choose another at the top right, one in a Docker environment
+too. **Open file** opens the file in your editor, and the page reads it again when you come back to the window.
+If a file cannot be used (it does not parse, is too large, is a link or has a second hard link), the page
+says why and shows the defaults. It also shows the defaults for an environment
+that is not connected. For Codex it reads only the account's file: a project's own
+config, a profile or a launch option can change keys too.
+
+**Which version.** The line at the top names the CLI version the defaults are of, and
+the version the chat runs. When they differ, some defaults may too.
 
 ### Chats that ask you something
 

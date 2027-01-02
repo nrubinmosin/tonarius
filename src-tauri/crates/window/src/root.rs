@@ -541,7 +541,8 @@ impl Render for TonariusWindow {
             // After a listener of the bubble phase: a key an interceptor took
             // (carry.rs, Esc) gpui still gives to the first listener there is.
             .capture_key_down(cx.listener(Self::escape_down))
-            .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, _| {
+            .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
+                crate::shortcuts::let_go(event, cx);
                 if event.keystroke.key == "escape" {
                     this.esc_went_to = None;
                 }

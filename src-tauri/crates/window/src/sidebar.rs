@@ -22,7 +22,7 @@ use crate::workspace::{Live, Workspace};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, HoverListenerMode, InteractiveElement, IntoElement,
-    KeyDownEvent, Modifiers, MouseButton, ParentElement, PathBuilder, Pixels, Point, Render, ScrollHandle, SharedString,
+    KeyDownEvent, Keystroke, Modifiers, MouseButton, ParentElement, PathBuilder, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, point, px, rgb,
 };
 use groups::{Group, OFFLINE, connected, key};
@@ -348,9 +348,7 @@ impl Sidebar {
     fn navigate(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
-        let tabs = key == "tab" && (mods == Modifiers::none() || mods == Modifiers { shift: true, ..Modifiers::none() });
-        let arrows = (key == "up" || key == "down") && mods == Modifiers::none();
-        let sideways = (key == "left" || key == "right") && mods == Modifiers::none();
+        let (tabs, arrows, sideways) = menu_key(&ev.keystroke);
         if let Some((place, menu)) = self.menu.as_ref().and_then(|menu| menu.keyboard.as_ref().map(|keys| (&menu.chat, keys)))
             && (tabs || arrows || sideways)
         {
@@ -636,21 +634,13 @@ impl Sidebar {
                     if !focus.is_focused(window) {
                         return;
                     }
-                    let mods = ev.keystroke.modifiers;
-                    let key = ev.keystroke.key.as_str();
-                    if (key == "menu" && mods == Modifiers::none())
-                        || (key == "f10" && mods == (Modifiers { shift: true, ..Modifiers::none() }))
-                    {
+                    let Some(action) = row_key(&ev.keystroke) else { return };
+                    let Some(action) = action else {
                         let row = bounds.get();
                         this.open_from_keyboard(&id, point(row.center().x, row.bottom()), focus.clone(), window, cx);
                         window.prevent_default();
                         cx.stop_propagation();
                         return;
-                    }
-                    let action = match key {
-                        "f2" if mods == Modifiers::none() => RowAction::Rename,
-                        "delete" if mods == Modifiers::none() => RowAction::Delete,
-                        _ => return,
                     };
                     window.prevent_default();
                     cx.stop_propagation();
@@ -1099,6 +1089,38 @@ pub(crate) fn count_presses(sidebar: &Entity<Sidebar>) -> impl IntoElement + use
     )
     .absolute()
     .size_0()
+}
+
+/// What a key does to the row the keyboard is on: Some(None) opens its menu.
+fn row_key(ks: &Keystroke) -> Option<Option<RowAction>> {
+    let plain = ks.modifiers == Modifiers::none();
+    match ks.key.as_str() {
+        "menu" if plain => Some(None),
+        "f10" if ks.modifiers == Modifiers::shift() => Some(None),
+        "f2" if plain => Some(Some(RowAction::Rename)),
+        "delete" if plain => Some(Some(RowAction::Delete)),
+        _ => None,
+    }
+}
+
+/// Whether a key goes through the menu by Tab, along its lines or its panes.
+fn menu_key(ks: &Keystroke) -> (bool, bool, bool) {
+    let (key, mods) = (ks.key.as_str(), ks.modifiers);
+    let plain = mods == Modifiers::none();
+    let tabs = key == "tab" && (plain || mods == Modifiers::shift());
+    (tabs, plain && matches!(key, "up" | "down"), plain && matches!(key, "left" | "right"))
+}
+
+/// The same two for shortcuts/mine.rs, which holds its table against them.
+#[cfg(test)]
+pub(crate) fn hears_on_row(ks: &Keystroke) -> bool {
+    row_key(ks).is_some()
+}
+
+#[cfg(test)]
+pub(crate) fn hears_in_menu(ks: &Keystroke) -> bool {
+    let (tabs, arrows, sideways) = menu_key(ks);
+    tabs || arrows || sideways
 }
 
 fn icon(glyph: Glyph) -> Div {

@@ -16,6 +16,7 @@ mod chat_models;
 mod checkout;
 mod claude;
 mod cli;
+mod cli_keys;
 mod codex;
 #[cfg(test)]
 mod context_page;

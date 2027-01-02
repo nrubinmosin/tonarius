@@ -1,0 +1,50 @@
+{
+  "bindings": [
+    {
+      "context": "Global",
+      "bindings": {
+        "ctrl+c": "fixed:interrupt",
+        "ctrl+d": "fixed:exit",
+        "ctrl+m": "fixed:reserved",
+        "ctrl+i": "fixed:reserved",
+        "ctrl+[": "fixed:reserved",
+        "ctrl+h": "fixed:reserved"
+      }
+    },
+    {
+      "context": "Chat",
+      "bindings": {
+        "shift+up": "chat:increaseEffort",
+        "ctrl+x =": "chat:increaseEffort",
+        "ctrl+x ctrl+=": "chat:increaseEffort",
+        "shift+down": "chat:decreaseEffort",
+        "ctrl+x -": "chat:decreaseEffort",
+        "ctrl+x ctrl+-": "chat:decreaseEffort",
+        "ctrl+x ctrl+_": "chat:decreaseEffort",
+        "shift+enter": "fixed:newline",
+        "alt+enter": "fixed:newline",
+        "\\ enter": "fixed:newline",
+        "escape escape": "fixed:rewind",
+        "ctrl+a": "fixed:lineStart",
+        "ctrl+e": "fixed:lineEnd",
+        "ctrl+k": "fixed:cutToEnd",
+        "ctrl+u": "fixed:cutToStart",
+        "ctrl+w": "fixed:cutWord",
+        "ctrl+y": "fixed:paste",
+        "alt+y": "fixed:pasteOlder",
+        "alt+b": "fixed:wordLeft",
+        "alt+f": "fixed:wordRight",
+        "alt+d": "fixed:deleteWord",
+        "/": "fixed:commands",
+        "!": "fixed:shell",
+        "@": "fixed:files"
+      }
+    },
+    {
+      "context": "HistorySearch",
+      "bindings": {
+        "ctrl+c": "historySearch:cancel"
+      }
+    }
+  ]
+}

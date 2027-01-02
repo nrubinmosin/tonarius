@@ -67,7 +67,7 @@ Rules for anyone (person or agent) changing Tonarius.
   tests (Docker Desktop on Windows) and the live suite (signed-in accounts
   never go to GitHub). The other scripts still work locally, for a person.
 - **The gate a change passes is `ci.yml` on GitHub**, on each branch push. A CI
-  run is long and billed: while a slice is being worked on, check it with
+  run is long: while a slice is being worked on, check it with
   `quick.ps1 ... -Push`, which pushes to a `quick/*` branch that starts no CI,
   and push the slice branch when the slice is done. Do not write `[skip ci]`: it
   skips the check for private names too. An agent commits with a proper message,

@@ -10,7 +10,7 @@
 //! Here is what the dialog knows and does; view.rs draws it, say.rs says it
 //! in words, keys.rs is its keyboard and targets.rs its places.
 
-mod keys;
+pub(super) mod keys;
 mod say;
 mod targets;
 mod view;

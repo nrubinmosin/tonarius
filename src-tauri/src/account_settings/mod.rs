@@ -36,7 +36,7 @@ mod testkit;
 pub(crate) use editor::hook_files;
 pub(crate) use editor::paste;
 pub(crate) use editor::{
-    account_hook_effects, account_hooks, change_account_hook, check_account_config, edit_account_identity, format_account_config,
+    account_hook_effects, account_hooks, change_account_hook, check_account_config, crowded, edit_account_identity, format_account_config,
     read_account_config, write_account_config_checked,
 };
 use files::*;

@@ -47,6 +47,7 @@ mod selector;
 mod settings;
 pub mod settings_paste;
 pub mod shared_hooks;
+pub mod shortcuts;
 pub use settings::{DELEGATE_COMPACT_MAX, DELEGATE_COMPACT_MIN, DELEGATE_COMPACT_STEP, starts};
 #[cfg(feature = "shots")]
 mod shots;

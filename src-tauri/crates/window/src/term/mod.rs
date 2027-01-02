@@ -41,7 +41,7 @@ mod io;
 pub(crate) use io::HELD_GAP;
 mod attachment;
 mod copied;
-mod keys;
+pub(crate) mod keys;
 pub(crate) mod links;
 mod mouse;
 mod osc_copy;
@@ -167,7 +167,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("cmd-c", Copy, Some(CONTEXT))]);
 }
 
-fn is_paste_key(key: &gpui::Keystroke) -> bool {
+pub(crate) fn is_paste_key(key: &gpui::Keystroke) -> bool {
     let m = key.modifiers;
     if m.alt || m.function {
         return false;

@@ -353,7 +353,7 @@ fn access(_: &std::fs::File) -> std::io::Result<Access> {
 
 /// Whether a settings file has too much structural punctuation to be parsed:
 /// one that is all brackets parses into many times its text.
-fn crowded(provider: Provider, text: &str) -> bool {
+pub(crate) fn crowded(provider: Provider, text: &str) -> bool {
     const PARTS: usize = 100_000;
     let parts: &[u8] = match provider {
         Provider::Claude => b"{[,",

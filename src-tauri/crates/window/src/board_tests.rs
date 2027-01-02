@@ -4247,6 +4247,7 @@ mod clicks {
                 (Panel::Library, "library-close"),
                 (Panel::Settings, "settings-close"),
                 (Panel::Accounts, "accounts-close"),
+                (Panel::Shortcuts, "shortcuts-close"),
                 (Panel::Properties, "session-properties-close"),
             ] {
                 if panel == Panel::Properties && !panes {

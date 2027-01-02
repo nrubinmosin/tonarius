@@ -6,8 +6,8 @@
 
 use super::NewChat;
 use gpui::{
-    App, Bounds, Context, Div, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, ScrollHandle, Stateful,
-    Styled, Window, canvas,
+    App, Bounds, Context, Div, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, ParentElement, Pixels, ScrollHandle,
+    Stateful, Styled, Window, canvas,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -75,6 +75,20 @@ impl Keys {
     }
 }
 
+/// Whether a key moves by Tab or along a list, and whether forward.
+pub(in crate::dialogs) fn moves(ks: &Keystroke) -> Option<(bool, bool)> {
+    let m = &ks.modifiers;
+    if m.control || m.alt || m.platform || m.function {
+        return None;
+    }
+    match ks.key.as_str() {
+        "tab" => Some((true, !m.shift)),
+        "down" => Some((false, true)),
+        "up" => Some((false, false)),
+        _ => None,
+    }
+}
+
 /// Goes on to the next control inside `scope`, round past its last one.
 pub(in crate::dialogs) fn step(scope: &FocusHandle, forward: bool, window: &mut Window, cx: &mut App) {
     for _ in 0..MANY {
@@ -127,16 +141,7 @@ impl NewChat {
     /// A key before any control has it. `home` is the dialog's own focus,
     /// which holds the keyboard while no control does.
     pub(in crate::dialogs) fn key_down(&mut self, home: &FocusHandle, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let m = &e.keystroke.modifiers;
-        if m.control || m.alt || m.platform || m.function {
-            return;
-        }
-        let (tab, forward) = match e.keystroke.key.as_str() {
-            "tab" => (true, !m.shift),
-            "down" => (false, true),
-            "up" => (false, false),
-            _ => return,
-        };
+        let Some((tab, forward)) = moves(&e.keystroke) else { return };
         let done = if self.menu.is_some() {
             let menu = self.keys.menu.clone();
             if menu.contains_focused(window, cx) {

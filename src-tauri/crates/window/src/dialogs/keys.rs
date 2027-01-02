@@ -300,7 +300,7 @@ pub(crate) fn mouse_over(keys: &Entity<Keys>) -> impl IntoElement + use<> {
 
 /// Whether the dialog has a use for `key`: Tab and Shift+Tab, and Enter, Space
 /// and the scroll keys with no modifier.
-fn ours(key: &Keystroke) -> bool {
+pub(crate) fn ours(key: &Keystroke) -> bool {
     let (m, name) = (&key.modifiers, key.key.as_str());
     match name {
         "tab" => !(m.control || m.alt || m.platform || m.function),

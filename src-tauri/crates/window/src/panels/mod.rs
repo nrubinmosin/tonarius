@@ -23,6 +23,7 @@ use crate::models::Models;
 use crate::scale::u;
 use crate::selector::Selector;
 use crate::settings::SettingsPanel;
+use crate::shortcuts::ShortcutsPanel;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyView, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, Styled,
@@ -148,6 +149,7 @@ pub mod cmd {
     pub const FORMAT_ACCOUNT_CONFIG: &str = "format_account_config";
     pub const WRITE_ACCOUNT_CONFIG_CHECKED: &str = "write_account_config_checked";
     pub const ACCOUNT_HOOKS: &str = "account_hooks";
+    pub const CLI_KEYBINDINGS: &str = crate::shortcuts::own::COMMAND;
     /// `{ accountPath }`: the folders a Claude Code account trusts
     /// (dto.rs `ClaudeTrustedFolder`).
     pub const CLAUDE_TRUSTED_FOLDERS: &str = "claude_trusted_folders";
@@ -285,6 +287,7 @@ pub mod cmd {
         FORMAT_ACCOUNT_CONFIG,
         WRITE_ACCOUNT_CONFIG_CHECKED,
         ACCOUNT_HOOKS,
+        CLI_KEYBINDINGS,
         CLAUDE_TRUSTED_FOLDERS,
         CLAUDE_UNTRUST_FOLDER,
         ACCOUNT_HOOK_EFFECTS,
@@ -669,6 +672,7 @@ pub enum Panel {
     Accounts,
     Environments,
     Properties,
+    Shortcuts,
 }
 
 impl Panel {
@@ -679,11 +683,14 @@ impl Panel {
             Panel::Accounts => "accounts",
             Panel::Environments => "environments",
             Panel::Properties => "properties",
+            Panel::Shortcuts => "shortcuts",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Panel> {
-        [Panel::Library, Panel::Settings, Panel::Accounts, Panel::Environments, Panel::Properties].into_iter().find(|p| p.name() == name)
+        [Panel::Library, Panel::Settings, Panel::Accounts, Panel::Environments, Panel::Properties, Panel::Shortcuts]
+            .into_iter()
+            .find(|p| p.name() == name)
     }
 }
 
@@ -695,6 +702,7 @@ pub(crate) enum Open {
     Accounts(Entity<AccountsPanel>),
     Environments(Entity<EnvironmentsPanel>),
     Properties(Entity<properties::PropertiesPanel>),
+    Shortcuts(Entity<ShortcutsPanel>),
 }
 
 impl Open {
@@ -705,6 +713,7 @@ impl Open {
             Open::Accounts(v) => v.clone().into(),
             Open::Environments(v) => v.clone().into(),
             Open::Properties(v) => v.clone().into(),
+            Open::Shortcuts(v) => v.clone().into(),
         }
     }
 
@@ -715,6 +724,7 @@ impl Open {
             Open::Accounts(_) => Panel::Accounts,
             Open::Environments(_) => Panel::Environments,
             Open::Properties(_) => Panel::Properties,
+            Open::Shortcuts(_) => Panel::Shortcuts,
         }
     }
 }
@@ -770,7 +780,7 @@ impl PanelLayer {
         let models = if panel == Panel::Accounts {
             let Some(models) = crate::focused_models(cx) else { return };
             models
-        } else if matches!(panel, Panel::Settings | Panel::Library | Panel::Environments) {
+        } else if matches!(panel, Panel::Settings | Panel::Library | Panel::Environments | Panel::Shortcuts) {
             let Some(native) = crate::target_models(&crate::identity::Target::ThisPc, cx) else { return };
             if panel == Panel::Environments && !native.host.offers_environments() {
                 return;
@@ -784,6 +794,7 @@ impl PanelLayer {
             Panel::Library => Open::Library(cx.new(|cx| LibraryPanel::new(models, layer, window, cx))),
             Panel::Settings => Open::Settings(cx.new(|cx| SettingsPanel::new(models, layer, window, cx))),
             Panel::Accounts => Open::Accounts(cx.new(|cx| AccountsPanel::new(models, layer, window, cx))),
+            Panel::Shortcuts => Open::Shortcuts(cx.new(|cx| ShortcutsPanel::new(models, layer, window, cx))),
             Panel::Environments => Open::Environments(cx.new(|cx| EnvironmentsPanel::new(models, layer, window, cx))),
             Panel::Properties => {
                 if let Some(id) = models
@@ -802,6 +813,7 @@ impl PanelLayer {
         let focus = match &self.open {
             Some(Open::Settings(v)) => v.read(cx).focus.clone(),
             Some(Open::Environments(v)) => v.read(cx).focus.clone(),
+            Some(Open::Shortcuts(v)) => v.read(cx).focus.clone(),
             _ => self.focus.clone(),
         };
         focus.focus(window, cx);
@@ -862,7 +874,7 @@ impl PanelLayer {
             Some(Open::Settings(v)) => v.read(cx).unfinished(cx),
             Some(Open::Accounts(v)) => v.read(cx).unfinished(cx),
             Some(Open::Environments(v)) => v.read(cx).unfinished(cx),
-            Some(Open::Properties(_)) | None => false,
+            Some(Open::Properties(_) | Open::Shortcuts(_)) | None => false,
         }
     }
 
@@ -888,6 +900,7 @@ impl PanelLayer {
             Some(Open::Settings(v)) => v.update(cx, |v, cx| v.may_close(cx)),
             Some(Open::Accounts(v)) => v.update(cx, |v, cx| v.may_close(window, cx)),
             Some(Open::Environments(v)) => v.update(cx, |v, cx| v.may_close(cx)),
+            Some(Open::Shortcuts(v)) => v.update(cx, |v, cx| v.may_close(cx)),
             Some(Open::Properties(_)) | None => true,
         }
     }
@@ -1182,19 +1195,8 @@ impl Render for PanelLayer {
             .selector(|| "panels".into())
             .key_context(CONTEXT)
             .track_focus(&self.focus)
-            .when(matches!(open, Open::Library(_) | Open::Environments(_) | Open::Settings(_)), |d| {
-                d.tab_group().on_key_down(|e: &gpui::KeyDownEvent, window, cx| {
-                    let key = &e.keystroke;
-                    let m = &key.modifiers;
-                    if key.key == "tab" && !(m.control || m.alt || m.platform || m.function) {
-                        if m.shift {
-                            window.focus_prev(cx);
-                        } else {
-                            window.focus_next(cx);
-                        }
-                        cx.stop_propagation();
-                    }
-                })
+            .when(matches!(open, Open::Library(_) | Open::Environments(_) | Open::Settings(_) | Open::Shortcuts(_)), |d| {
+                d.tab_group().on_key_down(crate::kit::tab_controls)
             })
             .absolute()
             .top(crate::title_bar::height())
@@ -1276,6 +1278,7 @@ pub(crate) fn drive(verb: &str, rest: &str, window: &mut Window, cx: &mut App) -
     let open = layer.read(cx).open.clone();
     match (verb, &open) {
         ("environment", Some(Open::Environments(v))) => v.update(cx, |v, cx| v.drive(rest, window, cx)),
+        (verb, Some(Open::Shortcuts(v))) => v.update(cx, |v, cx| v.drive(verb, rest, window, cx)),
         ("trust-folder", Some(Open::Settings(v))) => v.update(cx, |v, cx| v.drive_trust_folder(rest, window, cx)),
         ("property-section", Some(Open::Properties(v))) => v.update(cx, |v, cx| v.jump(rest, cx)),
         ("property-expand-command", Some(Open::Properties(v))) => {

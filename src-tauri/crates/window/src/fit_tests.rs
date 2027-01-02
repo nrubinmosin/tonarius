@@ -315,6 +315,19 @@ const OPENS: &[Opens] = &[
     popup("library-missing-file", "lib-save", "library"),
     popup("library-empty", "lib-empty-ins", "library"),
     popup("library-from-accounts", "lib-hook-more", "library"),
+    popup("shortcuts-tonarius", "shortcuts-press", "shortcuts"),
+    popup("shortcuts-claude", "shortcuts-account", "shortcuts"),
+    popup("shortcuts-clashes", "shortcuts-show-clashes", "shortcuts"),
+    popup("shortcuts-codex", "shortcuts-account", "shortcuts"),
+    popup("shortcuts-unread", "shortcuts-again", "shortcuts"),
+    popup("shortcuts-cut", "shortcuts-own", "shortcuts"),
+    popup("shortcuts-refused", "shortcuts-own", "shortcuts"),
+    popup("shortcuts-accounts", "shortcuts-account-0", "shortcuts-account-list"),
+    popup("shortcuts-guest", "shortcuts-own", "shortcuts"),
+    popup("shortcuts-listening", "shortcuts-cancel", "shortcuts"),
+    popup("shortcuts-key", "shortcuts-clear", "shortcuts"),
+    popup("shortcuts-key-arrives", "shortcuts-clear", "shortcuts"),
+    popup("shortcuts-empty", "shortcuts-clear", "shortcuts"),
     popup("settings", "settings-close", "settings"),
     popup("environments", "environment-folder-remove-0", "environments"),
     popup("environments-no-folders", "environment-folder-add", "environments"),
@@ -558,6 +571,7 @@ const SCROLL_AWAY: &[(&str, &str, &str)] = &[
     ("dialog-new-chat-perms", "newchat-perm", "newchat-perm-plan"),
     ("dialog-new-chat-models", "newchat-model", "newchat-model-0"),
     ("accounts-parent", "accounts-parent-claude", "accounts-parent-claude-0"),
+    ("shortcuts-accounts", "shortcuts-account", "shortcuts-account-0"),
 ];
 
 /// How a control is out of reach.
@@ -1463,7 +1477,7 @@ fn behind_panel_popup(frame: Option<&str>, selector: &str) -> bool {
         Some("settings-ask") => selector.starts_with("settings-") && !selector.starts_with("settings-ask"),
         // The panel covers the sidebar, whose chats may need scrolling under a
         // banner: the scenes without it check them.
-        Some("environments") => selector.starts_with("env-"),
+        Some("environments" | "shortcuts") => selector.starts_with("env-"),
         // An environment's request covers the sidebar, which has its chats.
         Some("file-copy" | "helper-approval") => selector.starts_with("env-"),
         // The questions about an environment, and its page's own menu.
@@ -1503,6 +1517,8 @@ fn behind_panel_popup(frame: Option<&str>, selector: &str) -> bool {
         Some("accounts-more-list") => {
             selector.starts_with("accounts") && !matches!(selector, "accounts-more-list" | "accounts-rename" | "accounts-delete")
         }
+        // The account list lies over the page, and a turn of the wheel closes it.
+        Some("shortcuts-account-list") => selector.starts_with("shortcuts-") && !selector.starts_with("shortcuts-account-"),
         Some("accounts-root-list") => selector.starts_with("accounts") && !selector.starts_with("accounts-root-"),
         Some("selectors" | "login" | "account-paste" | "account-editor" | "config-question" | "config-kept") => {
             selector == "accounts"

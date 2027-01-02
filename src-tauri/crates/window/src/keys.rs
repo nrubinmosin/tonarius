@@ -92,7 +92,6 @@ fn layout_keys(n: usize) -> String {
     format!("{}-{n}", LAYOUT_MODIFIER.0)
 }
 
-#[cfg(test)]
 pub(crate) fn layout_chord(n: usize) -> String {
     primary_chord(&layout_keys(n))
 }
@@ -286,7 +285,7 @@ pub(crate) fn digit_row(
 ) -> Subscription {
     cx.intercept_keystrokes(move |event, window, cx| {
         let home = &models.home;
-        if !(home.is_focused(window) || home.contains_focused(window, cx)) {
+        if crate::shortcuts::listening(cx) || !(home.is_focused(window) || home.contains_focused(window, cx)) {
             return;
         }
         match digit_key(&event.keystroke, &down, &names) {
