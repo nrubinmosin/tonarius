@@ -191,7 +191,7 @@ impl Stands {
 #[serde(tag = "what", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub enum Changed {
     /// A page came.
-    New { environment: Option<String>, chat: String, title: String },
+    New { id: String, environment: Option<String>, chat: String, title: String },
     /// Which pages there are, or which of them are new.
     List,
     /// How far one is, its pin, or a send of its answers: nothing that shows
@@ -202,6 +202,8 @@ pub enum Changed {
 /// How a page comes from the core its chat runs in to the window, whose process
 /// keeps it: `EVENT` has it, and `COMMAND` says what became of it.
 pub mod wire {
+    pub mod guest;
+
     use super::{Deserialize, Serialize};
     use serde_json::Value;
 

@@ -160,14 +160,42 @@ fn note(rows: &[Row], cx: &mut App) {
     }
 }
 
+/// Which of a workspace's queued notices still have an unopened page.
+/// None while the shelf's answer is outstanding or needs to be read again.
+pub(crate) fn new_pages(ids: &mut HashSet<String>, target: &Target, cx: &mut App) -> Option<Vec<About>> {
+    let shelf = cx.try_global::<Shared>()?.0.clone();
+    let showing = shelf.read(cx);
+    if showing.asking || showing.again {
+        return None;
+    }
+    if showing.failed.is_some() {
+        shelf.update(cx, Shelf::read);
+        return None;
+    }
+    let mut still_new = HashSet::new();
+    let mut pages = Vec::new();
+    for row in showing.rows.as_ref()? {
+        if ids.contains(&row.id)
+            && let Some(page) = row.page.as_ref()
+            && page.new
+            && place_of(page).is_some_and(|place| &place.target() == target)
+        {
+            still_new.insert(row.id.clone());
+            pages.push(page.clone());
+        }
+    }
+    *ids = still_new;
+    Some(pages)
+}
+
 /// `event::QUESTION_PAGES`.
 pub(crate) fn changed(payload: Value, cx: &mut App) {
     let what = match serde_json::from_value::<Changed>(payload) {
         Ok(what) => what,
         Err(e) => return log::warn!("{}: {e}", crate::host::event::QUESTION_PAGES),
     };
-    if let Changed::New { environment, chat, title } = &what {
-        tell(environment.as_deref(), chat, title, cx);
+    if let Changed::New { id, environment, chat, title } = &what {
+        tell(id, environment.as_deref(), chat, title, cx);
     }
     // How far a page is shows in the list alone, which reads it as it comes up.
     if (what != Changed::Page || showing(cx))
@@ -178,14 +206,14 @@ pub(crate) fn changed(payload: Value, cx: &mut App) {
 }
 
 /// The notification of a new page, as the one of a question in a report.
-fn tell(environment: Option<&str>, chat: &str, title: &str, cx: &mut App) {
+fn tell(id: &str, environment: Option<&str>, chat: &str, title: &str, cx: &mut App) {
     let target = match environment.map(|id| id.to_owned().try_into()) {
         None => Target::ThisPc,
         Some(Ok(id)) => Target::Docker(id),
         Some(Err(_)) => return,
     };
     if let Some(models) = crate::target_models(&target, cx) {
-        models.workspace.update(cx, |w, cx| w.tell_page(chat, title, cx));
+        models.workspace.update(cx, |w, cx| w.tell_page(id, chat, title, cx));
     }
 }
 

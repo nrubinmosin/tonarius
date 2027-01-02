@@ -61,6 +61,7 @@ use std::time::{Duration, Instant};
 
 /// How often every chat's session is looked at.
 pub const EVERY: Duration = Duration::from_secs(4);
+const GUEST_NOTICE_GAP: Duration = Duration::from_secs(30);
 /// How long the window is hidden to the tray before the looks slow to
 /// `HIDDEN_EVERY`.
 pub const HIDDEN_AFTER: Duration = Duration::from_secs(5 * 60);
@@ -448,6 +449,9 @@ pub struct Workspace {
     /// Chats whose wait was told as a notification, until they stop waiting.
     announced: HashSet<String>,
     last_guest_notice: Option<Instant>,
+    /// Pages that arrived while this environment's notification was used.
+    pending_page_notices: HashSet<String>,
+    _page_notice: Option<Task<()>>,
     last_guest_approval: Option<Instant>,
     /// What the core's lifecycle record says each session does, by chat id
     /// (`set_lives`, from the power state): where it has one it is the status
@@ -648,6 +652,8 @@ impl Workspace {
             exits: HashMap::new(),
             announced: HashSet::new(),
             last_guest_notice: None,
+            pending_page_notices: HashSet::new(),
+            _page_notice: None,
             last_guest_approval: None,
             lives: HashMap::new(),
             notices: FileNotices::default(),
@@ -2830,7 +2836,82 @@ impl Workspace {
     }
 
     /// Chat `id` has made a question page: told once, as its host tells it once.
-    pub(crate) fn tell_page(&mut self, id: &str, title: &str, cx: &App) {
+    pub(crate) fn tell_page(&mut self, page: &str, chat: &str, title: &str, cx: &mut Context<Self>) {
+        if self.host.binding().target == crate::identity::Target::ThisPc {
+            let (title, body, chat) = self.page_notice(chat, title);
+            self.on_notice(title, body, chat, cx);
+        } else {
+            self.pending_page_notices.insert(page.to_owned());
+            self.schedule_page_notice(cx);
+        }
+    }
+
+    fn tell_pending_pages(&mut self, cx: &mut Context<Self>) {
+        if !self.pending_page_notices.is_empty()
+            && let Some(pages) = crate::dialogs::pages::new_pages(&mut self.pending_page_notices, &self.host.binding().target, cx)
+        {
+            let shown = match pages.as_slice() {
+                [] => false,
+                [page] => {
+                    let (title, body, chat) = self.page_notice(&page.chat, &page.title);
+                    self.on_kept_page_notice(title, body, chat, cx)
+                }
+                many => self.on_kept_page_notice(
+                    format!("{} question pages are ready", many.len()),
+                    "Open Question pages in Tonarius.".into(),
+                    None,
+                    cx,
+                ),
+            };
+            if shown {
+                self.pending_page_notices.clear();
+            }
+        }
+        self.schedule_page_notice(cx);
+    }
+
+    /// Once the core stops, its saved pages still belong to This PC's shelf.
+    fn on_kept_page_notice(&mut self, title: String, body: String, chat: Option<String>, cx: &App) -> bool {
+        if self.core_up(cx) {
+            return self.on_notice(title, body, chat, cx);
+        }
+        let Some((_, native)) = cx.global::<crate::Targets>().0.first() else { return false };
+        if !self.host.attachment_current() || !self.take_guest_notice(cx) {
+            return false;
+        }
+        let title = crate::target_text(&self.host.binding().target, title, cx);
+        self.send_notice(native.host.binding(), title, body, None, cx);
+        true
+    }
+
+    /// Page notices also need a tick when there are no chats to poll.
+    fn schedule_page_notice(&mut self, cx: &mut Context<Self>) {
+        if self.pending_page_notices.is_empty() {
+            self._page_notice = None;
+            return;
+        }
+        if self._page_notice.is_some() {
+            return;
+        }
+        let past = self.last_guest_notice.map_or(GUEST_NOTICE_GAP, |at| cx.background_executor().now().duration_since(at));
+        let wait = GUEST_NOTICE_GAP.saturating_sub(past).max(EVERY);
+        self._page_notice = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                this._page_notice = None;
+                if this.polling {
+                    return;
+                }
+                if this.lookable(cx) && this.settling.is_empty() {
+                    this.poll(cx);
+                } else {
+                    this.tell_pending_pages(cx);
+                }
+            });
+        }));
+    }
+
+    fn page_notice(&self, id: &str, title: &str) -> (String, String, Option<String>) {
         let title: String = crate::kit::text::title(title).chars().take(80).collect();
         let (cli, body, chat) = match self.state.find(id) {
             Some(chat) => {
@@ -2839,7 +2920,7 @@ impl Workspace {
             }
             None => ("A chat", title, None),
         };
-        self.on_notice(format!("{cli} has a question page"), body, chat, cx);
+        (format!("{cli} has a question page"), body, chat)
     }
 
     /// The core's lifecycle record of each session, as a status by chat id
@@ -2945,16 +3026,21 @@ impl Workspace {
         if !self.host.attachment_current() {
             return false;
         }
-        if origin.target != crate::identity::Target::ThisPc {
-            // Alternating polls may report a new wait every few seconds.
-            // Keep the budget with this catalog across reader replacements.
-            let now = cx.background_executor().now();
-            if self.last_guest_notice.is_some_and(|at| now.duration_since(at) < Duration::from_secs(30)) {
-                return false;
-            }
-            self.last_guest_notice = Some(now);
+        if origin.target != crate::identity::Target::ThisPc && !self.take_guest_notice(cx) {
+            return false;
         }
         self.show_notice(title, body, chat_id, cx);
+        true
+    }
+
+    fn take_guest_notice(&mut self, cx: &App) -> bool {
+        // Alternating polls may report a new wait every few seconds.
+        // Keep the budget with this catalog across reader replacements.
+        let now = cx.background_executor().now();
+        if self.last_guest_notice.is_some_and(|at| now.duration_since(at) < GUEST_NOTICE_GAP) {
+            return false;
+        }
+        self.last_guest_notice = Some(now);
         true
     }
 
@@ -2998,17 +3084,18 @@ impl Workspace {
     /// once that has stopped or its link is gone, which is how a copy fails. One
     /// for each yes of theirs, so it needs no budget.
     pub(crate) fn file_notice(&self, environment: &str, title: &str, body: String, cx: &App) {
-        self.send_notice(format!("{environment} · {title}"), body, None, cx);
+        self.send_notice(self.host.binding(), format!("{environment} · {title}"), body, None, cx);
     }
 
     fn show_notice(&self, title: String, body: String, chat_id: Option<String>, cx: &App) {
         let title = self.host.session_paths().display_message(&title).into_owned();
-        self.send_notice(crate::target_text(&self.host.binding().target, title, cx), body, chat_id, cx);
+        let origin = self.host.binding();
+        let title = crate::target_text(&origin.target, title, cx);
+        self.send_notice(origin, title, body, chat_id, cx);
     }
 
     /// `title` says already whose it is.
-    fn send_notice(&self, title: String, body: String, chat_id: Option<String>, cx: &App) {
-        let origin = self.host.binding();
+    fn send_notice(&self, origin: crate::identity::Binding, title: String, body: String, chat_id: Option<String>, cx: &App) {
         let Some((_, native)) = cx.global::<crate::Targets>().0.first() else { return };
         if native.host.binding().target != crate::identity::Target::ThisPc {
             return;
@@ -3170,6 +3257,7 @@ impl Workspace {
                             Vec::new()
                         }
                     };
+                    this.tell_pending_pages(cx);
                     if titles.is_empty() {
                         this.check_settled(cx);
                     } else {

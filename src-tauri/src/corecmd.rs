@@ -75,6 +75,7 @@ pub const COMMANDS: &[(&str, Lane)] = &[
     ("background_at_stake", Lane::Call),
     ("helper_approval_answer", Lane::Call),
     (tonarius_window::file_copy::wire::COMMAND, Lane::Call),
+    (tonarius_window::question_pages::wire::guest::COMMAND, Lane::Call),
     ("helper_approval_reading", Lane::Call),
     ("background_transcript", Lane::Call),
     ("chat_names", Lane::Call),
@@ -736,6 +737,13 @@ pub fn dispatch_as(
         tonarius_window::file_copy::wire::COMMAND => {
             crate::file_copy::word(args, &guest_ui.ok_or("Files are only given to an environment window connection")?)
         }
+        tonarius_window::question_pages::wire::guest::COMMAND => {
+            let ask = parse(args)?;
+            let from = guest_ui
+                .filter(|_| crate::core_volume::root().is_some())
+                .ok_or("Question pages require an environment window connection")?;
+            crate::questions::guest_word(ask, &from)
+        }
         "project_folder_create" if guest_ui.is_some() => folders::create(args),
         "project_folder_create" => Err("Creating project folders requires an environment window connection".into()),
         "read_guest_text_file" if guest_ui.is_some() => guest_file::read(args),
@@ -1256,7 +1264,7 @@ mod tests {
         let open = &AtomicBool::new(true);
         assert!(dispatch(cmd, said.clone()).unwrap_err().contains("window connection"));
         assert_eq!(dispatch_as(cmd, said.clone(), window, 0, None, open), Ok(Value::Null), "of a page nobody waits for");
-        // An environment's core waits for none.
+        // An environment has its own command for its pages.
         crate::core_volume::as_guest(std::path::Path::new("/environment"), || {
             assert!(dispatch_as(cmd, said.clone(), window, 0, None, open).unwrap_err().contains("window connection"));
             assert!(dispatch_as(cmd, said.clone(), None, 0, Some(crate::pty::GuestUi::default()), open).is_err());
@@ -1265,6 +1273,22 @@ mod tests {
         {
             assert!(dispatch_as(cmd, bad.clone(), window, 0, None, open).unwrap_err().contains("bad arguments"), "{bad}");
         }
+    }
+
+    #[test]
+    fn question_guest_command_requires_an_environment_window() {
+        let cmd = tonarius_window::question_pages::wire::guest::COMMAND;
+        let request = json!({ "op": "chunk", "id": "a".repeat(32), "index": 0 });
+        let open = &AtomicBool::new(true);
+        assert_eq!(lane(cmd), Some(Lane::Call));
+        assert!(dispatch_as(cmd, request.clone(), None, 0, Some(crate::pty::GuestUi::default()), open)
+            .unwrap_err()
+            .contains("environment window connection"));
+        crate::core_volume::as_guest(std::path::Path::new("/environment"), || {
+            assert!(dispatch(cmd, request.clone()).unwrap_err().contains("environment window connection"));
+            let missing = dispatch_as(cmd, request, None, 0, Some(crate::pty::GuestUi::default()), open).unwrap_err();
+            assert!(missing.contains("no longer waiting"), "{missing}");
+        });
     }
 
     #[test]

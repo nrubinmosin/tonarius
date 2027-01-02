@@ -27,6 +27,10 @@ use std::time::{Duration, Instant};
 use tonarius_window::question_pages::wire::{self, Said, Word};
 use tonarius_window::question_pages::Changed;
 
+mod guest;
+pub(crate) use guest::guest_word;
+pub(crate) mod pace;
+
 /// How many pages are on their way at once, of all chats.
 const AT_ONCE: usize = 4;
 /// How many pages the window has under way at once, those of environments'
@@ -96,8 +100,12 @@ const NEXT: &str = "The user has it in this chat's Pages and opens it when they 
     names this page's id. Do not wait or look for them: go on with what does not need them, or end your turn.";
 
 /// Why a page was given to no window.
-fn not_given(why: &str) -> String {
+pub(crate) fn not_given(why: &str) -> String {
     format!("This call kept nothing: {why}. {AGAIN} {NEVER_ASKED}")
+}
+
+fn not_given_yet(why: &str, seconds: u64) -> String {
+    format!("This call kept nothing: {why}. Call again in {seconds} s with the same requestKey and the same content. {NEVER_ASKED}")
 }
 
 /// Nobody knows whether it is on the drive.
@@ -113,12 +121,16 @@ pub(crate) struct UnderWay {
 }
 
 /// The one count of the window, for This PC's pages and environments' alike.
-pub(crate) static UNDER_WAY: UnderWay = UnderWay { most: KEEPING, now: AtomicUsize::new(0) };
+pub(crate) static UNDER_WAY: UnderWay = UnderWay::new(KEEPING);
 
 /// A page's place among them, given back as this goes.
 pub(crate) struct Kept<'a>(&'a UnderWay);
 
 impl UnderWay {
+    pub(crate) const fn new(most: usize) -> Self {
+        Self { most, now: AtomicUsize::new(0) }
+    }
+
     /// A place for one more, or the word its chat gets instead.
     pub(crate) fn begin(&self) -> Result<Kept<'_>, Word> {
         let one_more = |now: usize| (now < self.most).then_some(now + 1);
@@ -142,11 +154,15 @@ impl Drop for Kept<'_> {
 
 /// Hands the page in `args` over for the chat `chat`, and returns once it is on
 /// this PC's drive: what the chat is told. `threads`: those its CLI says the call
-/// is of (`agents::conversation_of_call`). `canceled`: nobody waits for it.
-pub(crate) fn hand_over(chat: &str, threads: &[&str], args: &Value, canceled: &dyn Fn() -> bool) -> Result<Value, Unkept> {
-    let conversation = conversation(|| crate::agents::conversation_of_call(chat, threads), canceled)?;
+/// is of (`agents::conversation_of_call`).
+pub(crate) fn hand_over(chat: &str, threads: &[&str], args: &Value, call: &crate::mcp::Call) -> Result<Value, Unkept> {
+    let canceled = || call.canceled();
+    let conversation = conversation(|| crate::agents::conversation_of_call(chat, threads), &canceled)?;
+    if crate::core_volume::root().is_some() {
+        return guest::hand_over(chat, conversation, args, call.fate());
+    }
     let page = wire::Page { id: crate::secret::random_hex(16), chat: chat.to_owned(), conversation, page: args.clone() };
-    DESK.hand_over(&page, &Native, canceled).map(told)
+    DESK.hand_over(&page, &Native, &canceled).map(told)
 }
 
 /// Where the answers are to go: into the conversation that made the call. None is
@@ -244,15 +260,20 @@ impl Pages {
     /// Checks the page in `args` and keeps it as `asker`'s: on the drive before
     /// this returns. The caller vouches for `asker`.
     pub fn take_in(&self, asker: &Asker, args: &Value) -> Word {
-        let page = match page::read(args) {
+        let page = match check(args) {
             Ok(page) => page,
-            Err(refused) => return Word::Refused { why: refusal(&refused) },
+            Err(word) => return word,
         };
+        self.keep_page(asker, page)
+    }
+
+    pub(crate) fn keep_page(&self, asker: &Asker, page: page::Submission) -> Word {
         let items = page.page.items().count();
         match self.store.keep(asker, &page) {
             Ok(receipt) => {
                 if receipt.new {
                     self.world.changed(Changed::New {
+                        id: receipt.id.clone(),
                         environment: asker.environment.clone(),
                         chat: asker.chat.clone(),
                         title: page.page.title,
@@ -279,6 +300,10 @@ impl Pages {
             Err(why) => Word::Failed { why: format!("Nothing was kept: {why}. {ASK_IN_CHAT}") },
         }
     }
+}
+
+pub(crate) fn check(args: &Value) -> Result<page::Submission, Word> {
+    page::read(args).map_err(|refused| Word::Refused { why: refusal(&refused) })
 }
 
 /// All that is known to be wrong, so that the page can be mended in one go, and

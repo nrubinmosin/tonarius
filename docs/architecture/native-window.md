@@ -1191,12 +1191,12 @@ power state, not the chats: it is the status bar's.
 `questions/` holds question pages: their form and store
 ([ADR-0055](../adr/0055-question-pages.md)) and the browser window one is answered in
 ([ADR-0057](../adr/0057-question-page-window.md)), how a chat hands one over, and the list a
-person finds it in. An environment's chats cannot make one yet.
+person finds it in, including pages from Docker environments.
 
-**From the chat to the store** (`questions/handover.rs`). `tonarius_question_page_create` runs in
-This PC's core, and the store is the window's process's:
+**From the chat to the store** (`questions/handover.rs`). `tonarius_question_page_create` runs
+in the chat's core, and the window's process owns the store:
 
-1. The dispatch lets a person's chat on This PC pass (`PERSONS_ONLY`, `NATIVE`). Who asks is the hub's caller,
+1. The dispatch lets a person's chat pass (`PERSONS_ONLY`). Who asks is the hub's caller,
    and the conversation is the one the hub knows that chat to be in (`agents/question.rs` `conversation_of_call`). None is made
    up: without it nothing is kept. Codex names the thread of a call, and the conversation has to hold that one, or the
    one a subagent works for: a call from before a `/new` is refused, and so is one that names none, as every version that
@@ -1204,12 +1204,12 @@ This PC's core, and the store is the window's process's:
    which is how one of Claude Code's ends before its chat goes to another conversation. What is left is
    Claude Code's alone: a cancellation that reaches the core before the call itself does nothing, and where a `/clear`
    follows before that call is looked at, its page is the new conversation's.
-2. The core gives the arguments as they came to one window, by the event `question-page://keep`, and waits up to
+2. The core on This PC gives the arguments as they came to one window, by the event `question-page://keep`, and waits up to
    45 s. Four pages at most are on their way.
 3. The window's process checks and keeps the page on a thread of its own (`Pages::take_in`), and says with the
-   command `question_page_kept` what became of it. The core takes that from a window's connection alone. Eight such
-   threads run at most (`handover.rs` `UNDER_WAY`), each counted to its end, also where the core waits for it no longer. One
-   page more is answered at once, without a thread.
+   command `question_page_kept` what became of it. The core takes that from a window's connection alone. The window
+   admits at most eight workers across This PC and all environments (`handover.rs` `UNDER_WAY`), each counted to its end,
+   even after the core stops waiting. A page beyond the worker limit gets a busy reply without starting a thread.
 4. The tool answers once the page is on the drive.
 
 What the chat is told of a page that was not kept says no more than is known:
@@ -1221,12 +1221,25 @@ What the chat is told of a page that was not kept says no more than is known:
 | It failed later, or nobody could look whether an earlier call had kept it (`Problem::Untold`); no word came; the call was canceled meanwhile | It cannot be told. The same call again is the same page; after a second answer of this kind the chat tells the person instead |
 | The call gave the page to no window: none is open or takes it, too many are under way, the conversation is not known or another | This call kept nothing, an earlier one with this key may have: the same call again, and the chat only if there was none |
 
+An environment's core sends `question-page://offer` to one guest UI connection.
+It lets one offer run at a time and gives a waiting call up to 20 s to start.
+The host bounds the offer before looking up the chat, then uses `guest_question_page` to
+pull its bytes on that attachment. It checks the offered length and SHA-256, applies the
+same page and picture checks as for a local chat, and asks whether the call still stands
+before saving. This PC supplies the environment from the attachment and assigns the page's
+ID. The same command returns the outcome. A replaced link never takes over a transfer.
+The guest's offer expires in 60 s and each host call has at most 5 s. A save already
+begun can finish after the link goes away. The chat can retry with the same `requestKey`
+if the outcome is uncertain. See [B2-S21](../security/threat-model/b2-question-page-offers.md).
+
 **The list.** `Pages::list` has each page's title, place, state and time, and no text of an item. Whatever changes it
-is told to the window by `question-pages://changed`: `new` with the chat and the title, `list`, or `page` for what only
+is told to the window by `question-pages://changed`: `new` with the page ID, chat and title, `list`, or `page` for what only
 the list shows. In the window crate `dialogs/pages.rs` keeps the rows (`Shelf`), read as the window starts and after
 each `new` and `list`, one read at a time. From them each chat has its `Mark`, how many pages it has and how many were
 not opened yet (`State::seen`). `Workspace::shown_status` makes a chat at rest with such a page a waiting one. The
-notification is the one of any chat (`Workspace::tell_page`), sent for the `new` and so once.
+notification comes from `Workspace::tell_page`. Deferred notices keep the IDs of pages and check the shelf again before
+announcing those still unopened. Chat waits get the first chance at the toast. Page notices also retry when chat polling stops.
+With the guest core down, This PC announces the kept page under its environment's name.
 
 | Command | |
 | --- | --- |

@@ -64,6 +64,7 @@ pub fn valid_event(name: &str, value: &Value, max_output: usize) -> bool {
         event::PTY_REMOVING => typed::<Vec<workspace::Removing>>(value),
         event::HELPER_APPROVAL => crate::dialogs::approval::valid_wire(value),
         event::FILE_COPY => crate::file_copy::wire::valid_event(value),
+        crate::question_pages::wire::guest::EVENT => crate::question_pages::wire::guest::valid_event(value),
         event::MODEL_REFRESH => crate::dialogs::ModelRefresh::deserialize(value)
             .is_ok_and(|v| v.account_path.is_none_or(|path| !path.is_empty() && path.len() <= 4096)),
         panels::event::CLI_STATUS => settings::CliStatus::deserialize(value).is_ok_and(|v| v.provider.is_some() && cli_status(&v)),
@@ -160,7 +161,7 @@ fn reply_shape(name: &str, value: &Value) -> Option<bool> {
     use dialogs::{choice, helpers, rows};
     Some(match name {
         crate::guest_attachment::COMMAND => crate::guest_attachment::valid_reply(value),
-        crate::file_copy::wire::COMMAND => crate::file_copy::wire::valid_reply(value),
+        crate::file_copy::wire::COMMAND | crate::question_pages::wire::guest::COMMAND => crate::file_copy::wire::valid_reply(value),
         "ensure_claude_session" | "ensure_codex_session" => crate::term::valid_guest_attachment(value),
         "sessions_meta" => typed::<Vec<workspace::Look>>(value),
         crate::cmd::REPORT_QUESTIONS => match dto::ReportQuestions::deserialize(value) {

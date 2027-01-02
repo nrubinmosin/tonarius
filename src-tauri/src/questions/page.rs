@@ -442,7 +442,7 @@ pub(crate) fn read(args: &Value) -> Result<Submission, Refused> {
     Ok(Submission { key: key.into(), content: hex(&content.finalize()), page, pictures })
 }
 
-pub(super) fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

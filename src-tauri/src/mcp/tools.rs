@@ -40,8 +40,7 @@ pub(super) fn tools_as(persons: bool) -> Value {
     for_target(persons, crate::core_volume::root().is_some())
 }
 
-pub(super) const NATIVE: [&str; 5] =
-    ["tonarius_library_incoming_list", "tonarius_library_incoming_decide", SETTINGS_GET, SETTING_SET, QUESTION_PAGE];
+pub(super) const NATIVE: [&str; 4] = ["tonarius_library_incoming_list", "tonarius_library_incoming_decide", SETTINGS_GET, SETTING_SET];
 pub(super) fn available(name: &str, guest: bool) -> bool {
     if guest {
         !NATIVE.contains(&name)
@@ -336,9 +335,11 @@ pub(super) fn for_target(persons: bool, guest: bool) -> Value {
                 s(json!({"name":string,"was":value,"value":value}),&["name","was","value"])}}),&["changes"]),
             "annotations":acts,"_meta":rare
         }));
-        // The grammar of a row is the guide's: as a schema it would be one of five
-        // forms, paid for by every chat, and Codex takes the descriptions out of a
-        // large one (docs/cli-compatibility.md).
+    }
+    // The grammar of a row is the guide's: as a schema it would be one of five
+    // forms, paid for by every chat, and Codex takes the descriptions out of a
+    // large one (docs/cli-compatibility.md).
+    if let Some(all) = list.as_array_mut() {
         all.push(json!({
             "name":QUESTION_PAGE,
             "description":"Hand the user a page of questions, with options, your recommendations and pictures, to answer in a browser when they like. For many questions, or ones that need room; ask one or two in the chat. Their answers come as a message: do not wait. First read its topic in tonarius_guide_get: the rows have a grammar.",
@@ -352,8 +353,6 @@ pub(super) fn for_target(persons: bool, guest: bool) -> Value {
             }),&["requestKey","language","title","saveLabel","sendLabel","rows"]),
             "annotations":acts,"_meta":rare
         }));
-    }
-    if let Some(all) = list.as_array_mut() {
         all.retain(|t| t["name"].as_str().is_some_and(|name| offered(name, persons, guest)));
         for t in all.iter_mut().filter(|_| !persons) {
             if let Some(props) = t["inputSchema"]["properties"].as_object_mut() {
@@ -400,7 +399,7 @@ mod tests {
         NATIVE[1],
         NATIVE[2],
         NATIVE[3],
-        NATIVE[4],
+        QUESTION_PAGE,
         "tonarius_run_list",
         "tonarius_account_get",
         "tonarius_account_list",
@@ -431,19 +430,15 @@ mod tests {
     fn guest_never_sees_or_calls_incoming_tools() {
         for persons in [true, false] {
             let guest = for_target(persons, true);
-            assert_eq!(names_in(&guest).len(), if persons { 19 } else { 17 });
+            assert_eq!(names_in(&guest).len(), if persons { 20 } else { 17 });
             for name in ["tonarius_library_list", "tonarius_library_get", "tonarius_library_propose"] {
                 let tool = guest.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap();
                 assert_eq!(tool["_meta"], json!({ "anthropic/alwaysLoad": false }));
                 assert!(super::super::guide::guide_for_target(Some(name), persons, true).unwrap().starts_with("## The Library"));
             }
-            for name in [
-                "tonarius_library_incoming_list",
-                "tonarius_library_incoming_decide",
-                "tonarius_settings_get",
-                "tonarius_setting_set",
-                "tonarius_question_page_create",
-            ] {
+            for name in
+                ["tonarius_library_incoming_list", "tonarius_library_incoming_decide", "tonarius_settings_get", "tonarius_setting_set"]
+            {
                 assert!(!guest.to_string().contains(name));
                 assert!(!available(name, true));
                 assert!(available(name, false));
@@ -522,9 +517,9 @@ mod tests {
         use super::super::args::arguments_fit;
         use super::super::guide::guide_for_target;
         for (persons, guest) in [(true, false), (false, false), (true, true), (false, true)] {
-            let has = persons && !guest;
+            let has = persons;
             let list = for_target(persons, guest);
-            assert_eq!(list.to_string().contains(QUESTION_PAGE), has, "persons {persons}, guest {guest}");
+            assert_eq!(names_in(&list).contains(&QUESTION_PAGE), has, "persons {persons}, guest {guest}");
             assert_eq!(guide_for_target(None, persons, guest).unwrap().contains(QUESTION_PAGE), has);
             assert_eq!(guide_for_target(Some(QUESTION_PAGE), persons, guest).is_ok(), has);
         }

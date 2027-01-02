@@ -441,12 +441,14 @@ any message. Enter writes a new line; Tab goes to the next field.
 #### Question pages
 
 A question page is a longer list of questions that an agent lays out, with
-options, recommendations and pictures. A chat on This PC that has Tonarius's tools can make one,
-where it has more to ask than fits a message well. You can also ask for one.
+options, recommendations and pictures. A chat with Tonarius tools can make one on This PC
+or in a Docker environment, where it has more to ask than fits a message well. You can also
+ask for one. Tonarius keeps and opens the page on This PC.
 
 A new page is marked as a question is: a yellow **1 page** at the chat in the list, **1 new page** in its
 header, and one notification. A chat at rest counts as waiting until you have opened the page. Nothing
 opens by itself and nothing takes the keyboard from you.
+Several unopened pages from the same environment may share a notification.
 
 - **Pages** in a chat's header, there once it has made a page, lists that chat's, and so does
   **Question pages…** in its menu. **Question pages** in the title bar's **Menu** lists those of all chats.

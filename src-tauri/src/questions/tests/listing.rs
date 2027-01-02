@@ -260,7 +260,7 @@ fn a_page_from_a_chat_is_on_the_drive_before_its_chat_hears_so() {
     assert_eq!((items, new), (3, true));
     assert_eq!(Store::new(garden.data.path()).open(&page).unwrap().asker, asker);
     let heard = || std::mem::take(&mut *garden.chat.changed.lock().unwrap());
-    assert_eq!(heard(), [Changed::New { environment: None, chat: "chat-2".into(), title: "The garden".into() }]);
+    assert_eq!(heard(), [Changed::New { id: page.clone(), environment: None, chat: "chat-2".into(), title: "The garden".into() }]);
     // Again, in the next run too, it is the same page, and nobody is told of it twice.
     let again = super::super::Pages::new(garden.data.path(), garden.chat.world());
     for pages in [&garden.pages, &again] {

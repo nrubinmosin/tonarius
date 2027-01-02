@@ -28,7 +28,9 @@ mod store;
 mod tests;
 
 pub(crate) use browser::{is_profile, PROFILES_DIR};
-pub(crate) use handover::{hand_over, said, UnderWay, Unkept, UNDER_WAY};
+pub(crate) use handover::pace;
+pub(crate) use handover::{check as check_page, guest_word, hand_over, not_given, said, Kept, UnderWay, Unkept, UNDER_WAY};
+pub(crate) use page::hex as page_hex;
 pub(crate) use pages::{shown, Listed, Opening, Pages, Place, Way, World};
 pub(crate) use store::{is_file, is_page, Asker, Problem, PAGES_DIR};
 
@@ -40,4 +42,4 @@ pub fn checked(args: &serde_json::Value) -> Result<(serde_json::Value, Vec<Vec<u
 }
 
 #[cfg(test)]
-pub(crate) use tests::fill_for_test;
+pub(crate) use tests::{fill_for_test, full_picture_page_for_test, with_environment_room};

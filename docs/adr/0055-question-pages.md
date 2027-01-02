@@ -72,9 +72,12 @@ removes it.
 - A chat hands a page over with one tool, `tonarius_question_page_create`, from its core to the window's
   process, and is answered once the page is on disk. It does not wait for the person: the answers come as a
   message. No tool reads or changes a page.
-- Whoever calls it says which chat asks. The store takes that name as it is, so
-  the caller has to have it from the hub's own record of the session, never from
-  the tool's arguments.
+- The calling core takes the chat and conversation from the hub's own record
+  of the session. For an environment the window takes its identity from the
+  attachment, checks that the chat is listed there, and pulls the offered bytes
+  on that connection. It takes only the promised length and digest and checks
+  the call still stands before saving. See
+  [B2-S21](../security/threat-model/b2-question-page-offers.md).
 - A call flushes its files, which takes as long as the drive does: none may be
   made on the window's thread.
 - The store needs a folder that is the person's alone, and refuses one that

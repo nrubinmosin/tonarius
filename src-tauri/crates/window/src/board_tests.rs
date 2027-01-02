@@ -2572,6 +2572,146 @@ fn an_environments_question_is_shown_and_told_within_its_budget(cx: &mut TestApp
     assert_eq!(told(&w).as_deref(), Some("2"));
 }
 
+fn guest_page(id: &str, title: &str, new: bool) -> Value {
+    let mut row = crate::dialogs::demo::pages()[2].clone();
+    row["id"] = json!(id);
+    row["page"]["environment"] = json!("b".repeat(32));
+    row["page"]["chat"] = json!("c-parser");
+    row["page"]["title"] = json!(title);
+    row["page"]["new"] = json!(new);
+    row
+}
+
+fn queue_guest_pages(w: &mut W<'_>, pages: Vec<Value>) {
+    w.host.answer(crate::question_pages::LIST, json!(pages));
+    for row in pages {
+        w.event(
+            event::QUESTION_PAGES,
+            json!({
+                "what": "new", "id": row["id"], "environment": row["page"]["environment"],
+                "chat": row["page"]["chat"], "title": row["page"]["title"],
+            }),
+        );
+    }
+}
+
+#[gpui::test]
+fn question_guest_notices_wait_for_the_shared_toast_budget(cx: &mut TestAppContext) {
+    let mut w = chats(cx, 1);
+    let (guest, host) = attach_catalog(&mut w, &demo::chats_state(1, true), up());
+    w.host.answer(cmd::SESSIONS_META, json!([]));
+    host.answer(cmd::SESSIONS_META, json!([]));
+    w.tick();
+    w.host.desktop.notices.lock().unwrap().clear();
+    guest.workspace.update(w.cx, |ws, cx| {
+        assert!(ws.on_notice("A chat is waiting".into(), String::new(), Some("c-parser".into()), cx));
+    });
+    queue_guest_pages(&mut w, vec![guest_page("p-roof", "Which roof?", true), guest_page("p-windows", "Which windows?", true)]);
+    assert_eq!(w.host.desktop.notices.lock().unwrap().len(), 1);
+    w.cx.executor().advance_clock(Duration::from_secs(31));
+    w.cx.run_until_parked();
+    w.tick();
+    w.tick();
+    let titles: Vec<_> = w.host.desktop.notices.lock().unwrap().iter().map(|n| n.title.clone()).collect();
+    assert_eq!(titles, ["guest · A chat is waiting", "guest · 2 question pages are ready"]);
+    w.cx.executor().advance_clock(Duration::from_secs(31));
+    w.cx.run_until_parked();
+    w.tick();
+    assert_eq!(w.host.desktop.notices.lock().unwrap().len(), 2);
+}
+
+#[gpui::test]
+fn question_guest_notice_can_retry_with_no_chat_poll(cx: &mut TestAppContext) {
+    let mut w = chats(cx, 1);
+    let (guest, _) = attach_catalog(&mut w, &WindowState::default(), up());
+    w.host.desktop.notices.lock().unwrap().clear();
+    guest.workspace.update(w.cx, |ws, cx| {
+        assert!(!ws.look_armed());
+        assert!(ws.on_notice("A chat is waiting".into(), String::new(), None, cx));
+    });
+    queue_guest_pages(&mut w, vec![guest_page("p-roof", "Which roof?", true)]);
+    w.cx.executor().advance_clock(Duration::from_secs(31));
+    w.cx.run_until_parked();
+    assert_eq!(w.host.desktop.notices.lock().unwrap().len(), 2);
+}
+
+#[gpui::test]
+fn question_guest_notice_of_a_kept_page_survives_the_core_stopping(cx: &mut TestAppContext) {
+    let mut w = chats(cx, 1);
+    let (guest, _) = attach_catalog(&mut w, &demo::chats_state(1, true), down(1));
+    w.host.desktop.notices.lock().unwrap().clear();
+    assert!(!guest.workspace.read_with(w.cx, |ws, _| ws.look_armed()));
+    queue_guest_pages(&mut w, vec![guest_page("p-roof", "Which roof?", true)]);
+    w.tick();
+    let notices = w.host.desktop.notices.lock().unwrap();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].title.starts_with("guest · "));
+    assert_eq!(notices[0].origin.target, crate::identity::Target::ThisPc);
+    assert!(notices[0].chat_id.is_none());
+}
+
+#[gpui::test]
+fn question_guest_notice_forgets_opened_and_removed_pages(cx: &mut TestAppContext) {
+    let mut w = chats(cx, 1);
+    let (guest, _) = attach_catalog(&mut w, &demo::chats_state(1, true), up());
+    w.host.desktop.notices.lock().unwrap().clear();
+    guest.workspace.update(w.cx, |ws, cx| {
+        assert!(ws.on_notice("A chat is waiting".into(), String::new(), None, cx));
+    });
+    let kept = guest_page("p-roof", "Which roof?", true);
+    let opened = guest_page("p-windows", "Which windows?", true);
+    let removed = guest_page("p-doors", "Which doors?", true);
+    queue_guest_pages(&mut w, vec![kept.clone(), opened, removed]);
+    w.host.answer(crate::question_pages::LIST, json!([kept, guest_page("p-windows", "Which windows?", false)]));
+    w.event(event::QUESTION_PAGES, json!({ "what": "list" }));
+    w.cx.executor().advance_clock(Duration::from_secs(31));
+    w.cx.run_until_parked();
+    w.tick();
+    {
+        let notices = w.host.desktop.notices.lock().unwrap();
+        assert_eq!(notices.len(), 2);
+        assert!(notices[1].body.ends_with("Which roof?"));
+    }
+    queue_guest_pages(&mut w, vec![guest_page("p-floor", "Which floor?", true)]);
+    w.host.answer(crate::question_pages::LIST, json!([]));
+    w.event(event::QUESTION_PAGES, json!({ "what": "list" }));
+    w.cx.executor().advance_clock(Duration::from_secs(31));
+    w.cx.run_until_parked();
+    w.tick();
+    assert_eq!(w.host.desktop.notices.lock().unwrap().len(), 2);
+}
+
+#[gpui::test]
+fn question_guest_notice_gives_chat_waits_the_first_toast(cx: &mut TestAppContext) {
+    let mut w = chats(cx, 1);
+    let (guest, host) = attach_catalog(&mut w, &demo::chats_state(1, true), up());
+    w.host.desktop.notices.lock().unwrap().clear();
+    guest.workspace.update(w.cx, |ws, cx| {
+        assert!(ws.on_notice("A chat is waiting".into(), String::new(), None, cx));
+    });
+    queue_guest_pages(&mut w, vec![guest_page("p-roof", "Which roof?", true)]);
+    // Let earlier polls see an idle chat. The new wait and the deferred page
+    // must reach the window in the first round with room for a toast.
+    w.cx.executor().advance_clock(Duration::from_secs(29));
+    w.cx.run_until_parked();
+    assert_eq!(w.host.desktop.notices.lock().unwrap().len(), 1);
+    host.answer(cmd::SESSIONS_META, json!([{ "id": "c-parser", "meta": { "status": "waiting_for_input" } }]));
+    w.cx.executor().advance_clock(Duration::from_secs(2));
+    w.cx.run_until_parked();
+    w.tick();
+    {
+        let notices = w.host.desktop.notices.lock().unwrap();
+        assert_eq!(notices.len(), 2);
+        assert_eq!(notices[1].title, "guest · Claude Code is waiting");
+    }
+    w.cx.executor().advance_clock(Duration::from_secs(31));
+    w.cx.run_until_parked();
+    w.tick();
+    let notices = w.host.desktop.notices.lock().unwrap();
+    assert_eq!(notices.len(), 3);
+    assert!(notices[2].body.ends_with("Which roof?"));
+}
+
 /// A chat at rest whose report asks something waits; one at work stays at
 /// work with the question a mark beside it. Ctrl+Shift+W goes to either.
 #[cfg(debug_assertions)]

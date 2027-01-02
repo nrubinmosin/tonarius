@@ -114,8 +114,8 @@ The two sides refuse work on mismatch. The host can close and reap only
 its own Docker CLI child. No reported guest PID reaches a host process
 lookup, termination, or native installer hold.
 
-The window accepts only typed terminal, helper, removal, CLI, account
-health, file copy (B2-S18, B2-S19) and Docker approval question events from a guest. It accepts a
+The window accepts only typed terminal, helper, removal, CLI, account health,
+file copy, question page offers and Docker approval question events from a guest. It accepts a
 question only for the receiving environment and stamps the relay revision
 itself. An answer cannot go to a different or reconnected relay and never
 runs the command on the host. Notifications, file opens, update events,
@@ -191,6 +191,7 @@ session.
 | S, T, I | Identical account or session IDs, delayed events or consent cross targets or survive reconnect | **Mitigated.** Pending requests stay on their original connection. Mixed-board places, focus requests, terminal caches, PTY routes, helper openings and usage generations include the target. [B2-S9](#b2-s9-targets-kept-apart-across-links-and-reconnects) |
 | T, I, E | A source environment substitutes a setting or gets a command or policy installed on This PC without consent | **Mitigated.** The window binds both attachments and account directory identities. [B2-S10, with a residual](#b2-s10-settings-copied-between-targets) |
 | D | One guest exhausts the window queue | **Mitigated.** The mailbox serves ready links in turn. This PC has an independent 256 events and 4 MiB. [B2-S11](#b2-s11-queue-and-output-limits) |
+| S, T, D | A guest forges or floods question page offers | [Bound and checked](b2-question-page-offers.md). |
 | T, I, E, D | A file or folder link in an environment's pane, or the environment's answer to it, reaches This PC's files, programs or memory | mitigated (`corecmd/guest_file.rs`, `native.rs` `read_text_file`, `native/target.rs`, `crates/window/src/viewer.rs` `valid_guest_file`, `viewer/folder.rs` `valid_guest_folder`). The path goes only to the environment whose pane was clicked, on the link it has at the click, and a failure there is the answer: This PC's reader is never tried with it. [B2-S12, with a residual (an accepted risk)](#b2-s12-files-of-an-environment-in-the-viewer) |
 | S, T, I, E | A web link in an environment's pane opens another page than the one the person read, reaches a service inside This PC or its network through the browser, starts something other than the browser, or opens pages without the person | **Mitigated** (`crates/window/src/web_address.rs`, `term/web.rs`, `desktop/web.rs`). One strict reading of the address is what is shown and what is opened. Only a click with the link key held opens it, once a strip in Tonarius's own colors, over all else in the window, has shown it for a moment. [B2-S17, with residuals](#b2-s17-web-links-in-an-environments-pane) |
 

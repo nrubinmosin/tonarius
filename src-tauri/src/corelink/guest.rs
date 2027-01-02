@@ -18,6 +18,7 @@ use std::io::Read;
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tonarius_window::identity::{Binding, Target, GUEST_NOT_CONNECTED};
+use tonarius_window::question_pages::wire::{guest as questions, Word as QuestionWord};
 
 /// What an answer of the wrong shape is refused with, before its command.
 pub(crate) const INVALID_REPLY: &str = "invalid reply to";
@@ -570,6 +571,18 @@ impl GuestLink {
         Ok(value)
     }
 
+    /// The relay reader can return a busy outcome without waiting for the
+    /// acknowledgment it would have to read itself.
+    pub(crate) fn post_question_word(&self, origin: &Binding, id: String, word: QuestionWord) -> Result<(), String> {
+        passes(questions::COMMAND, Lane::Call)?;
+        let slot = self.lock();
+        let conn = slot.connection(origin)?;
+        let args = serde_json::json!(questions::Ask::Said { id, word });
+        let (id, _, _) = submit(conn, questions::COMMAND.into(), args)?;
+        super::forget(conn, id);
+        Ok(())
+    }
+
     pub(crate) fn send(&self, origin: &Binding, cmd: String, args: Value) -> Result<(), String> {
         passes(&cmd, Lane::Send)?;
         let slot = self.lock();
@@ -700,19 +713,46 @@ mod tests {
         Conn::on_target(std::io::sink(), super::super::OUT_MAX, None, Target::Docker(link.id.clone()), Some("a".repeat(32)), false)
     }
 
+    struct Wire(std::sync::mpsc::Sender<Vec<u8>>);
+
+    impl std::io::Write for Wire {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.send(data.to_vec()).unwrap();
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn question_guest_busy_word_needs_no_acknowledgment_and_stays_on_its_link() {
+        let link = link();
+        let (bytes, wire) = std::sync::mpsc::channel();
+        let conn = Conn::on_target(Wire(bytes), super::super::OUT_MAX, None, Target::Docker(link.id.clone()), Some("a".repeat(32)), false);
+        assert!(link.publish(LinkState { state: "up", ..Default::default() }, Some(&conn), &|_, _, _, _| true));
+        let origin = link.binding(1);
+        let id = "b".repeat(32);
+        let word = QuestionWord::Failed { why: "Other question pages are on their way.".into() };
+        assert_eq!(link.post_question_word(&origin, id.clone(), word.clone()), Ok(()));
+        let frame = wire.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (kind, body) = ipc::read_frame(&mut frame.as_slice()).unwrap();
+        assert_eq!(kind, ipc::REQ);
+        let req: Req = serde_json::from_slice(&body).unwrap();
+        assert_eq!(req.cmd, questions::COMMAND);
+        assert_eq!(req.args, serde_json::json!(questions::Ask::Said { id: id.clone(), word: word.clone() }));
+        assert!(conn.pending.lock().unwrap().as_ref().unwrap().is_empty());
+        let replacement = guest_connection(&link);
+        assert!(link.publish(LinkState { state: "up", ..Default::default() }, Some(&replacement), &|_, _, _, _| true));
+        assert!(link.post_question_word(&origin, id, word).is_err());
+        conn.close();
+        link.close();
+    }
+
     #[test]
     fn paste_crosses_the_real_guest_request_and_reply_validator_in_both_directions() {
         use serde_json::json;
-        struct Wire(std::sync::mpsc::Sender<Vec<u8>>);
-        impl std::io::Write for Wire {
-            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-                self.0.send(data.to_vec()).unwrap();
-                Ok(data.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
         let link = link();
         let deliver = |_, _: &str, _, _| true;
         let (bytes, wire) = std::sync::mpsc::channel();

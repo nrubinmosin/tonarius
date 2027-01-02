@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex};
-use tonarius_window::submission::{inert, Ask, Refusal, State, Waits, TEXT_MAX};
+use tonarius_window::submission::{inert, valid_conversation, Ask, Refusal, State, Waits, TEXT_MAX};
 
 /// How many may wait for one chat.
 const WAITING_MOST: usize = 4;
@@ -246,7 +246,7 @@ pub(crate) fn submission(ask: Ask) -> Result<State, String> {
     let pty = crate::pty::manager();
     Ok(match ask {
         Ask::Send { chat, submission, conversation, text } => {
-            if !hex(&conversation, 64) {
+            if !valid_conversation(&conversation) {
                 return Err("bad arguments: no conversation by that name".into());
             }
             accept(pty, chat, submission, conversation, text)

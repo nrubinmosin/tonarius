@@ -12,6 +12,8 @@ person's own word, so whoever speaks as the page tells an agent what to do.
 Code: `questions/serve.rs` (the listener), `pages.rs` (ticket, secret, who writes),
 `browser.rs` (the program, its job and profile), `deliver.rs` (the send),
 `questions/web/` (the page), `native/question_pages.rs` (the window's command).
+The same browser path serves pages that arrived over an environment link.
+See [B2-S21](b2-question-page-offers.md).
 
 | STRIDE | Threat | Status |
 | --- | --- | --- |

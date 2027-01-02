@@ -109,7 +109,7 @@ fn a_new_page_marks_its_chat_until_it_is_opened(cx: &mut TestAppContext) {
 fn a_new_page_is_told_once_and_opens_nothing(cx: &mut TestAppContext) {
     let mut d = listed(cx, opened());
     let asked = d.calls(LIST).len();
-    tell(&mut d, json!({ "what": "new", "environment": null, "chat": "c-codex", "title": "Which cases\nstay\u{202e}?" }));
+    tell(&mut d, json!({ "what": "new", "id": "p-cases", "environment": null, "chat": "c-codex", "title": "Which cases\nstay\u{202e}?" }));
     let told: Vec<_> =
         d.host.desktop.notices.lock().unwrap().iter().map(|n| (n.title.clone(), n.body.clone(), n.chat_id.clone())).collect();
     let [(title, body, chat)] = &told[..] else { panic!("{told:?}") };

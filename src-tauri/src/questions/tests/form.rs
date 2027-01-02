@@ -459,7 +459,7 @@ fn with_chunks(png: &[u8], chunks: &[u8]) -> Vec<u8> {
 }
 
 /// A picture that takes `len` bytes.
-fn sized(len: usize) -> Vec<u8> {
+pub(super) fn sized(len: usize) -> Vec<u8> {
     let png = png(1, 1);
     let sized = with_chunks(&png, &chunk(b"tEXt", &vec![b'a'; len - png.len() - 12]));
     assert_eq!(sized.len(), len);

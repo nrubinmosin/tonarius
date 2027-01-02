@@ -5,7 +5,7 @@
 //! themselves (src/context_page.rs).
 
 pub const THIS_PC: usize = 3_800;
-pub const ENVIRONMENT: usize = 3_100;
+pub const ENVIRONMENT: usize = 3_400;
 
 /// A number of tokens as the window and the docs write it.
 pub fn written(tokens: usize) -> String {

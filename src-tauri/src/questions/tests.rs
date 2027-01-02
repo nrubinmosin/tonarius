@@ -129,3 +129,15 @@ pub(crate) fn fill_for_test(data: &Path) {
     store.save(&id, 0, vec![answer("bed", "south", "")]).unwrap();
     store.mark_opened(&id).unwrap();
 }
+
+pub(crate) fn full_picture_page_for_test() -> Value {
+    let mut rows = vec![json!(["section", "Garden"]), json!(["item", "beds", "Which bed comes first?"])];
+    let picture = STANDARD.encode(form::sized(super::picture::ONE_MAX));
+    rows.extend((0..super::picture::ALL_MAX / super::picture::ONE_MAX).map(|_| json!(["picture", "Beds", picture])));
+    args(&rows)
+}
+
+pub(crate) fn with_environment_room(data: &Path, world: Box<dyn super::World>) -> std::sync::Arc<super::Pages> {
+    let store = Store::with_room(data, super::store::Room { all: 8 << 20, environment: 1 << 20 });
+    super::Pages::with_store_for_test(store, world)
+}

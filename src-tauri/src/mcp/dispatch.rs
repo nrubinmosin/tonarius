@@ -740,7 +740,7 @@ fn act(caller: &str, name: &str, a: &Value, this: &Call) -> Value {
         "tonarius_question_page_create" => this.checked(persons_chat_only(caller, name)).and_then(|()| {
             use crate::questions::Unkept;
             let threads: Vec<&str> = this.threads.get().into_iter().flatten().map(String::as_str).collect();
-            crate::questions::hand_over(caller, &threads, a, &|| this.canceled()).or_else(|why| match why {
+            crate::questions::hand_over(caller, &threads, a, this).or_else(|why| match why {
                 Unkept::Mistake(why) => this.checked(Err(why)),
                 Unkept::Hindered(why) => Err(why),
             })
@@ -1497,7 +1497,7 @@ mod tests {
     }
 
     #[test]
-    fn a_question_page_is_a_chats_on_this_pc_and_goes_by_its_own_conversation() {
+    fn a_question_page_is_a_persons_chats_and_goes_by_its_own_conversation() {
         let (chat, lead) = ("page-chat", "page-lead");
         let tokens = [(chat, None), (lead, Some(chat))]
             .map(|(id, parent)| agents::register(id, crate::provider::Provider::Claude, "", "", parent, true, json!({})).unwrap());
@@ -1508,8 +1508,11 @@ mod tests {
             let (params, this) = (json!({ "name": "tonarius_question_page_create", "arguments": page }), Call::new());
             let said = |out: Value| out["content"][0]["text"].as_str().unwrap().to_owned();
             let here = said(run(caller, &params, &this));
-            let there = crate::core_volume::as_guest(&std::env::temp_dir(), || said(run(caller, &params, &Call::new())));
-            assert!(there.starts_with("unknown tool tonarius_question_page_create; the tools: "), "{there}");
+            let there = crate::core_volume::as_guest(&std::env::temp_dir(), || {
+                let guest = Call::new();
+                (said(run(caller, &params, &guest)), guest.refused.load(Ordering::SeqCst))
+            });
+            assert_eq!(there, (here.clone(), this.refused.load(Ordering::SeqCst)));
             (here, this.refused.load(Ordering::SeqCst))
         };
         let (why, refused) = call(lead, &page);

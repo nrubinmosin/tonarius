@@ -24,12 +24,13 @@ a notice in its chat says what you decided. After two minutes the request ends
 and the edit stays pending. They stand still while you read that edit, for up to
 25 minutes in all. Guest sessions have neither tool, even with `scope` set to `all`.
 
-Your chats on This PC also get `tonarius_question_page_create`, which makes a
+Your chats on This PC and in a Docker environment also get `tonarius_question_page_create`, which makes a
 [question page](window.md#question-pages): many questions at once, with options, recommendations and
 pictures, which you open and answer when you like. The chat does not wait, and your answers
-come back as a message of yours. It can neither open a page nor read your answers before you send them.
+come back as a message of yours. Tonarius keeps the page on This PC, including a page from an
+environment. The chat can neither open a page nor read your answers before you send them.
 
-They get two more for Tonarius's settings. `tonarius_settings_get`: ask a chat which accounts
+Chats on This PC get two more for Tonarius's settings. `tonarius_settings_get`: ask a chat which accounts
 a skill goes to, how many helpers you allow or which CLI version runs, and it
 looks it up. `tonarius_setting_set`: ask it to change some of that, up to 20
 settings in one go, all or none. It can
@@ -75,7 +76,7 @@ instead of Claude) with an opening prompt, wait for its reply, send follow-ups,
 answer what it asks, and delete it when done. Tonarius does not create or remove
 worktrees: for isolation the agent creates one itself with `git worktree add`,
 passes it as the helper's `folder`, and removes it when done. The tools and a short instruction cost
-about 3,800 tokens on This PC and 3,100 in an environment, with every request of a
+about 3,800 tokens on This PC and 3,400 in an environment, with every request of a
 chat that has them ([what Tonarius adds to a model's context](context.md)); the manual is `tonarius_guide_get`'s, read only when
 the model asks, a topic at a time (a tool's name, `notices`, `restart`,
 `helpers`, `moving`), or with no topic its opening and the topics. A chat without the box

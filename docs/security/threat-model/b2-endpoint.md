@@ -158,6 +158,11 @@ Tests: `an_answer_goes_in_once_as_the_persons_own_message`,
 for a hand-over that waits, by the id the core made for it and once. Its words go to the chat whose page it is and nowhere else. An admitted same-user peer that says it is a window can
 claim a page was kept that was not (R3). Test `word_of_a_question_page_requires_a_window`.
 
+`guest_question_page` uses the Call lane and requires the admitted guest UI
+socket the offer was sent to. The native core refuses it. Its three operations
+take a piece, check that the call still stands, and return the host's outcome.
+See [B2-S21](b2-question-page-offers.md).
+
 An `AccountPath` (the commands that write account config, use credentials, set
 trust or may run a CLI on the account, such as `codex_models`,
 `codex_defaults`, `claude_models`, `claude_defaults`; and `saved_title`,

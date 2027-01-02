@@ -1027,12 +1027,15 @@ mod tests {
             list
         };
         let guest = tools::for_target(true, true);
-        let shared = size(without(guest.clone(), tools::FILE_COPY));
-        let file = size(guest) - shared;
+        let guest_base = without(guest.clone(), tools::FILE_COPY);
+        let guest_with_page = size(guest_base.clone());
+        let shared = size(without(guest_base, tools::QUESTION_PAGE));
+        let file = size(guest) - guest_with_page;
         assert!(file < 610, "the file tool is {file} bytes in an environment");
         let native = size(tools());
         let page = native - size(without(tools(), tools::QUESTION_PAGE));
         assert!(page < 1_150, "the question page is {page} bytes on This PC");
+        assert_eq!(guest_with_page - shared, page, "the page tool has the same cost on both targets");
         let native = native - page;
         // The power tool, This PC's alone too, counts with the shared ones.
         let shared = shared + native + page - size(without(tools(), tools::POWER_SET));

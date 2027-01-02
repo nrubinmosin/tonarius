@@ -15,6 +15,11 @@ pub const TEXT_MAX: usize = 128 * 1024;
 /// after the same submission, which is never made twice.
 pub const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// A conversation key as the core names it.
+pub fn valid_conversation(conversation: &str) -> bool {
+    conversation.len() == 64 && conversation.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// What the window asks of the core. `submission` names one press of Send: 32
 /// hex digits the window makes up, so that a send whose answer was lost is
 /// asked after and not made twice.

@@ -313,7 +313,8 @@ Tests: `file_viewer_bounds_reads_and_preserves_non_utf8_bytes`,
 
 The form and the store ([ADR-0055](../../adr/0055-question-pages.md)). What shows a
 page and takes its answers is [B12](b12-question-browser.md), and who may hand one over
-is [B3](b3-hub.md). Only chats on This PC can: no link of an environment carries a page.
+is [B3](b3-hub.md). The window takes pages from an environment by a bounded pull on
+its own link, as described in [B2-S21](b2-question-page-offers.md).
 
 **How it gets here.** This PC's core gives a page to one native window by an event and names the chat and its
 conversation from its own record of the session (`questions/handover.rs`). The window's process checks the page as if

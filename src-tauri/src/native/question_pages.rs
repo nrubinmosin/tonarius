@@ -17,6 +17,9 @@ use tonarius_window::question_pages::Listed as Chat;
 use tonarius_window::question_pages::{wire, Changed, One, OpenPage, Opening as Answer, Pin, Remove};
 use tonarius_window::submission::{Ask, State, WAIT};
 
+mod guest;
+pub(super) use guest::guest_offer;
+
 /// How long this PC's core has to take the word on a page: it only notes it.
 const SAID: Duration = Duration::from_secs(20);
 
@@ -156,12 +159,15 @@ pub(super) fn stop() {
     }
 }
 
-/// The chat by the window's own list. Before that has come in this run, by the
-/// one on disk, where an error is a list that does not say: it cannot be read,
-/// or the chat may be in the part of it that was lost.
-fn find(window: Option<Option<Chat>>, data: &Path, chat: &str) -> Result<Option<Chat>, String> {
+/// The chat by the window's own list. This PC alone can use its list on disk
+/// before the window's comes. An environment's saved list may contain a chat
+/// from an incomplete list the window refused.
+fn find(window: Option<Option<Chat>>, data: &Path, chat: &str, is_guest: bool) -> Result<Option<Chat>, String> {
     if let Some(chat) = window {
         return Ok(chat);
+    }
+    if is_guest {
+        return Err("the window has not published this environment's chat list".into());
     }
     let of = |it: &tonarius_window::state::Chat| Chat { name: it.name.clone(), provider: it.provider, account: it.account.clone() };
     match state_file::saved_launches(data)?.find(chat) {
@@ -187,7 +193,7 @@ impl World for Desktop {
             return place;
         }
         let window = target.and_then(|target| tonarius_window::question_pages::listed(&target, &asker.chat));
-        match find(window, &data, &asker.chat) {
+        match find(window, &data, &asker.chat, asker.environment.is_some()) {
             Ok(Some(chat)) => {
                 // In the words of the sheet for a report's questions.
                 let cli = tonarius_window::workspace::provider_label(chat.provider);
@@ -289,17 +295,27 @@ mod tests {
             let text = format!(r#"{{ "version": 1, "folders": [{{ "id": "f1", "path": "/repo", "open": true, "chats": [{chats}] }}] }}"#);
             state_file::write(data.path(), &text).unwrap();
         };
-        assert_eq!(find(None, data.path(), "c1"), Ok(None), "no list, no chat");
+        assert_eq!(find(None, data.path(), "c1", false), Ok(None), "no list, no chat");
         write(r#"{ "id": "c1", "name": "Old shed", "provider": "claude", "account": "work", "effort": "" }"#);
-        assert_eq!(find(None, data.path(), "c1"), Ok(Some(chat("Old shed"))));
-        assert_eq!(find(None, data.path(), "c2"), Ok(None));
+        assert_eq!(find(None, data.path(), "c1", false), Ok(Some(chat("Old shed"))));
+        assert_eq!(find(None, data.path(), "c2", false), Ok(None));
         // The window's own is newer than what is on disk.
-        assert_eq!(find(Some(Some(chat("New shed"))), data.path(), "c1"), Ok(Some(chat("New shed"))));
-        assert_eq!(find(Some(None), data.path(), "c1"), Ok(None));
+        assert_eq!(find(Some(Some(chat("New shed"))), data.path(), "c1", false), Ok(Some(chat("New shed"))));
+        assert_eq!(find(Some(None), data.path(), "c1", false), Ok(None));
         // One chat of it did not read: it may be this one.
         write(r#"{ "id": "c1", "name": "Old shed", "provider": "none", "account": "work", "effort": "" }"#);
-        assert!(find(None, data.path(), "c1").is_err());
+        assert!(find(None, data.path(), "c1", false).is_err());
         state_file::write(data.path(), "{").unwrap();
-        assert!(find(None, data.path(), "c1").is_err());
+        assert!(find(None, data.path(), "c1", false).is_err());
+    }
+
+    #[test]
+    fn question_guest_offer_cannot_use_an_unpublished_chat_list() {
+        let data = tempfile::tempdir().unwrap();
+        let kept = r#"{ "version": 1, "folders": [{ "id": "f1", "path": "/repo", "open": true,
+            "chats": [{ "id": "c1", "name": "Old shed", "provider": "claude", "account": "work", "effort": "" }] }] }"#;
+        state_file::write(data.path(), kept).unwrap();
+        assert!(find(None, data.path(), "c1", true).is_err(), "wait for the window's list even where disk has the chat");
+        assert_eq!(find(Some(None), data.path(), "c1", true), Ok(None));
     }
 }

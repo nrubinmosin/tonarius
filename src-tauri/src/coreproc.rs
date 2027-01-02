@@ -56,6 +56,7 @@ const HELLO_MAX: usize = 4096;
 struct Window {
     id: u64,
     native: bool,
+    guest: Option<crate::pty::GuestUi>,
     tx: Outbox,
     stream: Stream,
 }
@@ -612,6 +613,10 @@ pub(crate) fn approval_window() -> Option<u64> {
     WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|w| w.native).map(|w| w.id)
 }
 
+pub(crate) fn guest_question_window() -> Option<(u64, crate::pty::GuestUi)> {
+    WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).iter().find_map(|w| Some((w.id, w.guest.clone()?)))
+}
+
 /// Whether the window `id` is still linked.
 pub(crate) fn is_linked(id: u64) -> bool {
     WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|w| w.id == id)
@@ -623,9 +628,17 @@ pub(crate) fn held_request(id: u64, payload: serde_json::Value) -> bool {
 
 /// An event for the native window `id` alone. False where it did not go out.
 pub(crate) fn to_window(id: u64, event: &str, payload: serde_json::Value) -> bool {
+    to_one_window(id, event, payload, |w| w.native)
+}
+
+pub(crate) fn offer_question_page(id: u64, offer: &tonarius_window::question_pages::wire::guest::Offer) -> bool {
+    to_one_window(id, tonarius_window::question_pages::wire::guest::EVENT, serde_json::json!(offer), |w| w.guest.is_some())
+}
+
+fn to_one_window(id: u64, event: &str, payload: serde_json::Value, accepts: impl Fn(&Window) -> bool) -> bool {
     let Ok(frame) = ipc::encode(ipc::EVENT, &Event { event: event.into(), payload }) else { return false };
     let mut windows = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(i) = windows.iter().position(|w| w.native && w.id == id) else { return false };
+    let Some(i) = windows.iter().position(|w| w.id == id && accepts(w)) else { return false };
     if windows[i].tx.try_send(frame).is_ok() {
         return true;
     }
@@ -764,10 +777,11 @@ fn serve_mode(mut stream: Stream, slot: Slot, started: u64, probe: bool) -> io::
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let coordinator = coordinator::Connection::admitted(&hello, window.is_some()).map(|c| c.on_window(id));
+    let logins = guest_ui.then(crate::pty::GuestUi::default);
     // One let in only to stop the core hears none of its events either.
     if is_window && !stop_only {
         let mut windows = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
-        windows.push(Window { id, native: coordinator.is_some(), tx: tx.clone(), stream: stream.try_clone()? });
+        windows.push(Window { id, native: coordinator.is_some(), guest: logins.clone(), tx: tx.clone(), stream: stream.try_clone()? });
         drop(windows);
         crate::agents::operator::show_open();
         crate::file_copy::show_open();
@@ -783,7 +797,6 @@ fn serve_mode(mut stream: Stream, slot: Slot, started: u64, probe: bool) -> io::
         newer,
         coordinator,
     };
-    let logins = guest_ui.then(crate::pty::GuestUi::default);
     let result = requests(&mut stream, &replies, started, stop_only, &caller, logins.as_ref());
     if let Some(logins) = logins {
         logins.disconnect();

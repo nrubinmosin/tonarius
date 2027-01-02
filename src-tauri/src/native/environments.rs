@@ -585,6 +585,10 @@ pub(super) fn binding(id: &str) -> Option<Binding> {
     standing(id).map(|(_, binding)| binding)
 }
 
+pub(super) fn question_link_current(id: &EnvironmentId, origin: &Binding, link: &Arc<GuestLink>) -> bool {
+    standing(id.as_str()).is_some_and(|(active, binding)| Arc::ptr_eq(&active, link) && binding == *origin && binding.incarnation.is_some())
+}
+
 /// Asks the environment's core a command for the window's process itself.
 pub(super) fn request(id: &str, cmd: String, args: Value, within: Duration) -> Result<Value, String> {
     let (link, binding) = standing(id).ok_or(tonarius_window::identity::GUEST_NOT_CONNECTED)?;
@@ -690,6 +694,10 @@ fn connect(inbox: &Mailbox, id: &EnvironmentId, w: &mut Workspace, attachment: c
             }
             if name == event::PTY_OUTPUT {
                 outputs.feed_at(&payload, &origin);
+                return true;
+            }
+            if name == tonarius_window::question_pages::wire::guest::EVENT {
+                super::question_pages::guest_offer(read.clone(), origin, payload);
                 return true;
             }
             if name == event::CORE_STATE {
