@@ -12,6 +12,7 @@ use crate::agents::question::{saved_questions, take_up_questions, Reports};
 use crate::agents::read::{send_cursor, transcripts};
 use crate::agents::registry::{account_name, is_dev, reg, register, Known, Registry, CODEX_PROJECT_HOOKS, CODEX_TRUST};
 use crate::agents::spawn::SpawnTaken;
+use crate::agents::submit::{self, Submission};
 use crate::agents::teardown::Auto;
 use crate::provider::Provider;
 use crate::records::{Loaded, Split, Store};
@@ -387,6 +388,9 @@ pub(super) struct SavedChats {
     /// What each chat's reports ask of its person (question.rs).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) questions: BTreeMap<String, Reports>,
+    /// See `Registry::submissions`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) submissions: Vec<Submission>,
     /// See `Registry::gone`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) gone: BTreeMap<String, Option<String>>,
@@ -421,6 +425,7 @@ fn split_chats(bytes: &[u8]) -> Option<Split<SavedChats>> {
             "halted" => each(value, &mut saved.halted),
             "systemNews" => each(value, &mut saved.system_news),
             "quotaTold" => each(value, &mut saved.quota_told),
+            "submissions" => each(value, &mut saved.submissions),
             "questions" => match value {
                 Value::Object(all) => {
                     let mut left = Map::new();
@@ -464,6 +469,7 @@ fn split_chats(bytes: &[u8]) -> Option<Split<SavedChats>> {
         + saved.halted.len()
         + saved.system_news.len()
         + saved.quota_told.len()
+        + saved.submissions.len()
         + saved.questions.len();
     Some(Split { count: saved.chats.len() + saved.sends.len() + saved.spawns.len() + lines, read: saved, left })
 }
@@ -921,7 +927,7 @@ fn freeze(last: &Mutex<Vec<u8>>, frozen: &std::sync::atomic::AtomicBool) {
 /// mode it lets its helpers run unrestricted by.
 pub(super) fn chats_now() -> SavedChats {
     let (unrestricted, helpers_unread) = (crate::background::let_unrestricted(), crate::background::unread());
-    let (mut chats, sends, mut spawns, news, requests, mut halted, system_news, quota_told, gone) = {
+    let (mut chats, sends, mut spawns, news, requests, mut halted, system_news, quota_told, submissions, gone) = {
         let r = reg().lock().unwrap_or_else(|e| e.into_inner());
         let sends: Vec<SavedSend> = r
             .held
@@ -970,7 +976,8 @@ pub(super) fn chats_now() -> SavedChats {
         let system_news = r.system_news.iter().filter(|n| n.survives_restart()).cloned().collect();
         let spawns = r.spawns.values().cloned().collect::<Vec<SpawnTaken>>();
         let halted: Vec<_> = r.halted.iter().map(|(id, h)| (id.clone(), h.clone())).collect();
-        (chats, sends, spawns, r.news.clone(), late::saved(&r), halted, system_news, quota_rows(&r.quota_told), r.gone.clone())
+        let (quota_told, submissions) = (quota_rows(&r.quota_told), r.submissions.clone());
+        (chats, sends, spawns, r.news.clone(), late::saved(&r), halted, system_news, quota_told, submissions, r.gone.clone())
     };
     for c in &mut chats {
         c.turns_ended = crate::activity::turns_counted(&c.id).unwrap_or(0);
@@ -981,14 +988,25 @@ pub(super) fn chats_now() -> SavedChats {
     chats.sort_by(|a, b| a.id.cmp(&b.id));
     spawns.sort_by_key(|s| s.request);
     halted.sort_by(|a, b| a.0.cmp(&b.0));
-    SavedChats { chats, sends, spawns, news, requests, halted, quota_told, system_news, questions: saved_questions(), gone }
+    SavedChats { chats, sends, spawns, news, requests, halted, quota_told, system_news, questions: saved_questions(), submissions, gone }
 }
 
 /// Writes `chats_now` out if it changed since the last write (background/persist.rs
 /// `save` keeps the beat).
 pub fn save_chats() {
+    chats_saved();
+}
+
+/// `save_chats`, and whether what the chats' ties say now is on disk: for what
+/// may only be done once it is written that it is being done. Not while they are
+/// frozen, nor before the last core's are read.
+pub(super) fn chats_saved() -> bool {
+    #[cfg(test)]
+    if let Some(saved) = super::test_support::saves_here() {
+        return saved;
+    }
     if !CHATS.is_open() {
-        return;
+        return false;
     }
     let saved = save_in_order(
         &CHATS_LAST,
@@ -999,6 +1017,12 @@ pub fn save_chats() {
     if let Some(ok) = saved {
         crate::troubles::saved("chat ties", ok);
     }
+    saved == Some(true)
+}
+
+/// Whether ties of the last core may still be read (`watch_unread_chats`).
+pub(super) fn chats_unread() -> bool {
+    CHATS.is_unread()
 }
 
 fn write_chats(store: &Store, bytes: &[u8]) -> bool {
@@ -1104,6 +1128,7 @@ fn join_loaded(store: &Store, mut loaded: Loaded<SavedChats>) {
             spawn.resume_on_restart = false;
         }
         sends.append(&mut saved.sends);
+        saved.submissions.iter_mut().for_each(Submission::too_late);
     }
     let (mut chats, mut dropped) = (0, SavedChats::default());
     for saved in since.into_iter().chain(main).chain(aside) {
@@ -1267,6 +1292,7 @@ pub(super) fn take_up_chats(saved: SavedChats) {
 /// What is of a session deleted since goes into `dropped`.
 fn take_up_with(mut saved: SavedChats, dropped: &mut SavedChats) {
     take_up_questions(saved.questions);
+    submit::take_up(saved.submissions);
     let mut counts: Vec<(String, u32, Option<std::path::PathBuf>)> = Vec::new();
     let mut r = reg().lock().unwrap_or_else(|e| e.into_inner());
     join_quota(&mut r, saved.quota_told);

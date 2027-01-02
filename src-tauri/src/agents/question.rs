@@ -56,6 +56,14 @@ fn digest(text: &str) -> String {
     format!("{:x}", Sha256::digest(text))
 }
 
+/// What a conversation is called outside the core (`ReportQuestionSource`).
+fn conversation_of(provider: Provider, transcript: &Path) -> Option<String> {
+    Some(digest(&format!("{}\0{}", provider.as_str(), transcript.to_str()?)))
+}
+
+/// How many conversations one that goes on from them answers for (`Reports::holds`).
+const HOLDS_MOST: usize = 32;
+
 impl Source {
     fn new(transcript: &Path, provider: Provider, record: Record, text: &str) -> Option<Self> {
         let len = record.end.checked_sub(record.start)?;
@@ -66,7 +74,7 @@ impl Source {
             transcript: transcript.to_owned(),
             provider,
             record,
-            conversation: digest(&format!("{}\0{}", provider.as_str(), transcript.to_str()?)),
+            conversation: conversation_of(provider, transcript)?,
             cursor: record.start,
             digest: digest(text),
         })
@@ -252,6 +260,11 @@ pub(super) struct Reports {
     #[serde(skip_serializing_if = "Option::is_none")]
     section: Option<SectionSource>,
     heading: ReportQuestionHeading,
+    /// The conversations `transcript` is the going on of, its own last: those it
+    /// was forked off or copied from, whose reports stand in it. An answer to a
+    /// report of any of them belongs here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    holds: Vec<String>,
     /// The person cleared it: hidden until something is worth telling again.
     cleared: bool,
 }
@@ -303,6 +316,11 @@ impl Reports {
         let Ok(at) = std::fs::metadata(path) else { return };
         let moved = self.transcript != path;
         let first = self.transcript.as_os_str().is_empty();
+        // Ties written before there were any have at least the report's own.
+        if self.holds.is_empty() && !first {
+            self.holds.extend(self.source.iter().map(|source| source.conversation.clone()));
+            self.hold(&self.transcript.clone(), provider);
+        }
         // The same conversation gone on in another file: what it asked stands,
         // told as it was. Whether what was said before is there again.
         let forked = (moved && !first).then(|| forked_off(path, provider, &self.transcript)).flatten();
@@ -335,7 +353,11 @@ impl Reports {
                 }
             }
             (self.transcript, self.provider) = (path.to_owned(), Some(provider));
+            if forked.is_none() && copied.is_none() {
+                self.holds.clear();
+            }
         }
+        self.hold(path, provider);
         if let Some(copied) = &copied {
             (self.read, self.from) = (copied.place(self.read), copied.place(self.from));
         } else if forked == Some(false) {
@@ -394,6 +416,17 @@ impl Reports {
         // Said before Tonarius looked: shown, and nobody is called to it.
         if let Some(q) = self.question.as_mut().filter(|_| history) {
             q.tell.clear();
+        }
+    }
+
+    /// Counts the conversation at `path` among `holds`.
+    fn hold(&mut self, path: &Path, provider: Provider) {
+        let Some(own) = conversation_of(provider, path) else { return };
+        if self.holds.last() != Some(&own) {
+            self.holds.retain(|held| *held != own);
+            self.holds.push(own);
+            let over = self.holds.len().saturating_sub(HOLDS_MOST);
+            self.holds.drain(..over);
         }
     }
 
@@ -611,6 +644,94 @@ fn question_by(id: &str, listed: &WaitingTexts) -> Option<Question> {
         asked.settle();
     }
     asked.shown()
+}
+
+/// The conversation chat `id`'s last report is from.
+#[cfg(test)]
+pub(super) fn reported_in(id: &str) -> Option<String> {
+    chats().get(id)?.source.as_ref().map(|source| source.conversation.clone())
+}
+
+/// Where a chat is beside the conversation an answer belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Where {
+    /// In it, or in one gone on from it.
+    There,
+    Elsewhere,
+    /// Its CLI has not said, or its terminal shows another thread.
+    CannotTell,
+}
+
+/// Whether text typed into chat `id` now goes into `conversation`, as the CLI
+/// has it and not as last read: after a `/clear`, a `/new` or a `/resume` the
+/// terminal is the same and the conversation is not. To be asked with no lock
+/// of the registry's held.
+pub(super) fn where_is(pty: &crate::pty::PtyManager, id: &str, conversation: &str) -> Where {
+    let Some(probe) = pty.probe(id) else { return Where::CannotTell };
+    let now = match probe.provider {
+        Provider::Claude => claude_now(pty, &probe),
+        Provider::Codex => codex_now(pty, &probe),
+    };
+    let path = match now {
+        Ok(path) => path,
+        Err(place) => return place,
+    };
+    // Read up to now, which follows a fork or a copy.
+    question_of(id);
+    let chats = chats();
+    let Some(asked) = chats.get(id).filter(|asked| asked.transcript == path) else { return Where::CannotTell };
+    if asked.holds.iter().any(|held| held == conversation) {
+        Where::There
+    } else {
+        Where::Elsewhere
+    }
+}
+
+/// The transcript a Claude Code chat is on.
+fn claude_now(pty: &crate::pty::PtyManager, probe: &crate::pty::ActivityProbe) -> Result<PathBuf, Where> {
+    use crate::claude::session::{named_transcript, transcript_of};
+    // None while a switch its hook announced is not in the registry yet.
+    let session = pty.claude_conversation_id(probe).ok_or(Where::CannotTell)?;
+    let resume = probe.resume.as_deref();
+    // One gone on from an earlier session is told by its own entry alone, as
+    // `surely_its` has it.
+    let path = named_transcript(probe.pid, resume, &probe.account_path).or_else(|| {
+        let by_folder = || transcript_of(probe.pid, resume, &probe.cwd, probe.spawned_at_ms, &probe.account_path);
+        resume.is_none().then(by_folder).flatten()
+    });
+    let path = path.filter(|path| path.file_stem().is_some_and(|stem| stem == session.as_str())).ok_or(Where::CannotTell)?;
+    // A new session's file is made with its first prompt.
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(Where::Elsewhere)
+    }
+}
+
+/// The rollout a Codex chat is on.
+fn codex_now(pty: &crate::pty::PtyManager, probe: &crate::pty::ActivityProbe) -> Result<PathBuf, Where> {
+    use crate::codex::session::{current_thread_id, parse_name, rollout_for, thread_known, Live};
+    let live = Live {
+        chat_id: &probe.id,
+        cwd: &probe.cwd,
+        spawned_at_ms: probe.spawned_at_ms,
+        resume: probe.resume.as_deref(),
+        account_path: &probe.account_path,
+    };
+    let title = pty.codex_thread(&probe.id);
+    let on = rollout_for(&live).and_then(|path| Some((parse_name(path.file_name()?.to_str()?)?.1, path)));
+    let shown = on.as_ref().is_some_and(|(own, _)| title.as_ref().is_none_or(|thread| own.starts_with(thread)));
+    // `/new` names its thread at once, and writes its file with the first prompt.
+    if !shown && title.as_deref().is_some_and(|thread| !thread_known(&probe.account_path, thread)) {
+        return Err(Where::Elsewhere);
+    }
+    let (own, path) = on.ok_or(Where::CannotTell)?;
+    // Its terminal on a subagent's thread would give the text to that one.
+    if shown && current_thread_id(&live).as_deref() == Some(own.as_str()) {
+        Ok(path)
+    } else {
+        Err(Where::CannotTell)
+    }
 }
 
 /// The person says it is dealt with. Only the report they saw (`key`): one
@@ -868,6 +989,34 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
         }
+    }
+
+    /// An answer to a report goes on into a fork or a copy of its conversation,
+    /// and into no other one.
+    #[test]
+    fn a_conversation_answers_for_those_it_goes_on_from() {
+        let own = |t: &Transcript| conversation_of(t.1, &t.0).unwrap();
+        for provider in [Provider::Claude, Provider::Codex] {
+            let (one, two) =
+                (Transcript::new(&format!("holds-{provider:?}"), provider), Transcript::new(&format!("other-{provider:?}"), provider));
+            let mut asked = Reports::default();
+            one.say("assistant", "Which one?\n\n`STATUS: WORKING · QUESTIONS: 1`");
+            one.look(&mut asked, false);
+            assert_eq!(asked.holds, [own(&one)]);
+            // Ties from before they were kept.
+            asked.holds.clear();
+            one.look(&mut asked, false);
+            assert_eq!(asked.holds, [own(&one)]);
+            two.say("user", "Something else.");
+            two.look(&mut asked, false);
+            assert_eq!(asked.holds, [own(&two)], "{provider:?}");
+        }
+        let mut asked = Reports::default();
+        for n in 0..HOLDS_MOST + 5 {
+            asked.hold(Path::new(&format!("/o/{n}.jsonl")), Provider::Claude);
+        }
+        assert_eq!(asked.holds.len(), HOLDS_MOST);
+        assert_eq!(asked.holds.last(), conversation_of(Provider::Claude, Path::new(&format!("/o/{}.jsonl", HOLDS_MOST + 4))).as_ref());
     }
 
     #[test]

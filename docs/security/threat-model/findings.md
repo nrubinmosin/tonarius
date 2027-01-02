@@ -149,7 +149,8 @@ window's unsaved library text `library-draft.json`, which is read back only as
 a private plain file of Tonarius's of at most 8 MB, never through a link
 (`secret::read_private`; `native/panels.rs`
 `a_draft_file_not_tonarius_alone_is_not_offered`), the native window's private
-account settings draft `account-settings-draft.json` (B2), the managed CLI's
+account settings draft `account-settings-draft.json` and its kept answers to reports
+`question-answers.json` (B2), the managed CLI's
 `state.json`), each replaced through a random temp name, and one written in
 place (logs, locks) is used only if its handle shows a plain file of one name,
 owned by the user, Administrators, SYSTEM or TrustedInstaller, that nobody

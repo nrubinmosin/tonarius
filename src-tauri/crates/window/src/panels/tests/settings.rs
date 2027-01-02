@@ -153,7 +153,9 @@ fn every_switch_and_choice_of_settings_sends_its_own_command(cx: &mut TestAppCon
     assert!(scale(&mut f) < start);
     hit(&mut f, "settings-ui-scale-reset");
     assert_eq!(scale(&mut f), start);
-    let as_it_starts = json!({ "sound": true, "newChat": { "worktree": true, "tools": false }, "gsyncAsk": true, "editor": "" });
+    let as_it_starts = json!({
+        "sound": true, "newChat": { "worktree": true, "tools": false }, "gsyncAsk": true, "editor": "", "reportQuestionHeading": "QUESTIONS"
+    });
     let mut kept = as_it_starts.clone();
     hit(&mut f, "settings-sound");
     kept["sound"] = json!(false);
@@ -179,6 +181,21 @@ fn every_switch_and_choice_of_settings_sends_its_own_command(cx: &mut TestAppCon
     hit(&mut f, "settings-waiting-save");
     let typed = json!({ "value": { "on": false, "texts": ["NEEDS INPUT", "QUESTIONS:"] } });
     assert_eq!(f.calls(cmd::SET_WAITING_TEXTS).last(), Some(&typed));
+    let saves = f.host.sends_of(cmd::SET_WINDOW_PREFS).len();
+    hit(&mut f, "settings-heading-save");
+    for (text, unfinished) in [("QUESTIONS", false), ("", true), ("**", true)] {
+        f.cx.update(|window, cx| s.update(cx, |v, cx| v.type_heading(text, window, cx)));
+        f.cx.run_until_parked();
+        hit(&mut f, "settings-heading-save");
+        assert_eq!(f.host.sends_of(cmd::SET_WINDOW_PREFS).len(), saves, "{text:?} is no other heading");
+        assert_eq!(s.read_with(f.cx, |v, cx| v.unfinished(cx)), unfinished, "{text:?}");
+    }
+    f.cx.update(|window, cx| s.update(cx, |v, cx| v.type_heading("## Decisions", window, cx)));
+    f.cx.run_until_parked();
+    hit(&mut f, "settings-heading-save");
+    kept["reportQuestionHeading"] = json!("Decisions");
+    assert_eq!(last_prefs(&f), kept, "kept without its marks");
+    assert!(!s.read_with(f.cx, |v, cx| v.unfinished(cx)), "and shown as it is kept");
 
     hit(&mut f, "settings-page-helpers");
     hit(&mut f, "settings-helpers-inc");

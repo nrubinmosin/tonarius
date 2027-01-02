@@ -297,6 +297,71 @@ pub fn cards() -> Vec<(&'static str, usize, Vec<&'static str>)> {
     ]
 }
 
+/// A report's questions as the core hands them over: numbered ones, or a
+/// report that stays whole.
+pub(crate) fn report_questions(list: bool) -> Value {
+    let source = json!({ "key": "0", "conversation": "c".repeat(64), "cursor": 4096, "digest": "d".repeat(64) });
+    let items = if list {
+        vec![
+            "1. Which separators may a quoted field hold: commas alone, or line breaks too?\n",
+            "2. Should `parse_line` stay as an alias for one release?\n   It has 14 callers outside this repository.\n",
+            "3. May I delete the fixtures under tests/legacy? Nothing has read them since the rewrite.\n",
+        ]
+    } else {
+        vec![
+            "The parser is done and its tests pass. Before I go on with the writer I would like to know how it should treat empty rows, \
+             since the old one dropped them, and whether the limit of 4 MB a row still stands.",
+        ]
+    };
+    let marked = |(i, text): (usize, &&str)| json!({ "marker": list.then(|| format!("{}.", i + 1)), "text": text });
+    json!({
+        "status": "available", "source": source, "text": items.concat(), "truncated": false, "kind": if list { "list" } else { "section" },
+        "items": items.iter().enumerate().map(marked).collect::<Vec<_>>(), "beforeItems": "", "afterItems": "", "fromBadge": true,
+    })
+}
+
+/// What the host kept of an earlier report's answers.
+pub(crate) fn kept_answers(digest: &str, answers: [&str; 3], submission: Option<&str>) -> Value {
+    let report = report_questions(true);
+    let mut source = report["source"].clone();
+    source["digest"] = digest.repeat(64).into();
+    json!({
+        "chat": "c-parser", "source": source, "answers": answers, "at": 1_750_000_000_000_i64, "submission": submission,
+        "questions": { "kind": "list", "truncated": false, "items": report["items"], "before": "", "after": "" },
+    })
+}
+
+/// The answers of the question sheet's scenes, over `answer_all`'s.
+pub(crate) fn questions(scene: &str) -> Vec<(&'static str, Value)> {
+    let report = match scene {
+        "dialog-questions-whole" => report_questions(false),
+        "dialog-questions-unavailable" => json!({ "status": "unavailable" }),
+        "dialog-questions-many" => {
+            let mut many = report_questions(true);
+            let item = |n: usize| json!({ "marker": format!("{n}."), "text": format!("{n}. Is part {n} of the format still in use?\n") });
+            many["items"] = (1..=12).map(item).collect::<Vec<_>>().into();
+            many
+        }
+        _ => report_questions(true),
+    };
+    let sent = match scene {
+        "dialog-questions-waiting" => json!({ "state": "waiting", "why": "draft" }),
+        // One that the core does not know is asked about at once (`LOOKS`).
+        "dialog-questions-unsure" => json!({ "state": "unknown" }),
+        _ => json!({ "state": "refused", "why": "otherConversation" }),
+    };
+    let kept = match scene {
+        "dialog-questions-earlier" => json!([kept_answers("e", ["Line breaks too.", "", "Yes."], None)]),
+        _ => json!([]),
+    };
+    vec![
+        (crate::cmd::SESSIONS_META, crate::demo::asking_looks()),
+        (crate::cmd::REPORT_QUESTIONS, report),
+        (crate::cmd::SUBMISSION, sent),
+        (crate::panels::cmd::QUESTION_ANSWERS, json!({ "answers": kept, "unread": false })),
+    ]
+}
+
 /// A request of each kind, put aside: the status bar's list has them. Later is for
 /// the helpers and chats of one place, or for one Docker request.
 pub(crate) fn asked_aside(window: &mut gpui::Window, cx: &mut gpui::App) {
@@ -305,6 +370,13 @@ pub(crate) fn asked_aside(window: &mut gpui::Window, cx: &mut gpui::App) {
     }
     crate::waits::go(&crate::waits::Open::List, window, cx);
 }
+
+/// The sheet with two of three questions answered.
+const ANSWERED: &[&str] = &[
+    "dialog questions c-parser",
+    "questions answer 1 Line breaks too, as long as the field is quoted.",
+    "questions answer 3 Yes, delete them.",
+];
 
 /// The scenes the shots take: the dialogs, each a driver script.
 pub fn scenes() -> Vec<(&'static str, Vec<&'static str>)> {
@@ -378,6 +450,17 @@ pub fn scenes() -> Vec<(&'static str, Vec<&'static str>)> {
         ("dialog-helpers-badge-task", vec!["dialog helpers c-parser pane-1-helpers/c-parser", "helpers tab waiting", "helpers task h-ask"]),
         ("dialog-helpers-badge-bottom", vec!["dialog helpers c-old pane-4-helpers/c-old"]),
         ("dialog-helpers-status", vec!["dialog helpers all status-background"]),
+        ("dialog-questions", ANSWERED.to_vec()),
+        ("dialog-questions-message", [ANSWERED, &["questions message"]].concat()),
+        ("dialog-questions-empty", vec!["dialog questions c-parser"]),
+        ("dialog-questions-many", vec!["dialog questions c-parser", "questions answer 12 Yes.", "questions end"]),
+        ("dialog-questions-whole", vec!["dialog questions c-parser", "questions answer 1 Keep empty rows. The limit stands."]),
+        ("dialog-questions-none", vec!["dialog questions c-site"]),
+        ("dialog-questions-unavailable", vec!["dialog questions c-parser"]),
+        ("dialog-questions-earlier", vec!["dialog questions c-parser", "questions earlier"]),
+        ("dialog-questions-waiting", [ANSWERED, &["questions send"]].concat()),
+        ("dialog-questions-unsure", [ANSWERED, &["questions send"]].concat()),
+        ("dialog-questions-refused", [ANSWERED, &["questions send"]].concat()),
         ("dialog-crash", vec!["dialog crash"]),
         ("dialog-settings-defaults", vec!["dialog defaults"]),
         ("dialog-docker-held", vec!["dialog docker-held"]),

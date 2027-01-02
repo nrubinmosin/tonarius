@@ -67,6 +67,12 @@ pub mod cmd {
     /// `{ draft }`: keeps it; `{ draft: null, forget: id }` forgets the one
     /// kept only while it is that editor's. Sent, in order.
     pub const SET_LIBRARY_DRAFT: &str = "set_library_draft";
+    /// `{ chat }`: what was written under the questions of its reports and has
+    /// not arrived, the last changed first; `{}`: what is on its way into any
+    /// chat. A `submission::KeptRead`.
+    pub const QUESTION_ANSWERS: &str = "question_answers";
+    /// A `submission::Keep`.
+    pub const KEEP_QUESTION_ANSWERS: &str = "keep_question_answers";
     pub const LIBRARY_CHECK_SYSTEM: &str = "library_check_system";
     pub const LIBRARY_SYSTEM_COMPARE: &str = "library_system_compare";
     pub const LIBRARY_SYSTEM_RESET: &str = "library_system_reset";
@@ -223,6 +229,7 @@ pub mod cmd {
         LIBRARY_READ,
         LIBRARY_WRITE_CHECKED,
         LIBRARY_DRAFT,
+        QUESTION_ANSWERS,
         LIBRARY_CHECK_SYSTEM,
         LIBRARY_SYSTEM_COMPARE,
         LIBRARY_SYSTEM_RESET,
@@ -296,7 +303,7 @@ pub mod cmd {
         AGENT_BLOCKED_ACCOUNTS,
         SET_AGENT_ACCOUNT,
     ];
-    pub const SENT: &[&str] = &[SET_WINDOW_PREFS, SET_LIBRARY_DRAFT, SET_ACCOUNT_CONFIG_DRAFT];
+    pub const SENT: &[&str] = &[SET_WINDOW_PREFS, SET_LIBRARY_DRAFT, SET_ACCOUNT_CONFIG_DRAFT, KEEP_QUESTION_ANSWERS];
 }
 
 /// The panels' events the inbox takes, beside `event::ALL`.
@@ -372,6 +379,9 @@ pub struct Prefs {
     /// G-SYNC off there (`desktop::event::GSYNC_OFFER`): its Don't ask again
     /// turns this off. Settings can still turn G-SYNC off.
     pub gsync_ask: bool,
+    /// What a report's questions stand under, looked for when the person
+    /// answers them (`dialogs::questions`).
+    pub report_question_heading: crate::dto::ReportQuestionHeading,
 }
 
 /// How the new-chat dialog's boxes start in a folder with no start of its own.
@@ -384,7 +394,13 @@ pub struct NewChatStart {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { sound: true, editor: String::new(), new_chat: NewChatStart::default(), gsync_ask: true }
+        Prefs {
+            sound: true,
+            editor: String::new(),
+            new_chat: NewChatStart::default(),
+            gsync_ask: true,
+            report_question_heading: Default::default(),
+        }
     }
 }
 

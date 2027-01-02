@@ -2753,6 +2753,50 @@ the reviewed draft before clearing it. A successful rename or deletion
 clears the matching draft. A successful root change clears the draft.
 Default resolves the Documents directory before writing the root setting.
 
+**Answering a report** (`dialogs/questions.rs`): a chat's question mark, in the
+list and the pane's title bar, and **Answer questions…** open a
+sheet with the questions of its last report (`report_questions`), each as it was
+written with a field of several lines under it. A report that could not be split is one
+block with one field. The row's menu has the item beside **Clear question** while the
+chat asks; the pane's menu always has it, as unsent answers outlast the mark. `Busy` is asked for again three times, a second apart,
+before the sheet says so. Over what scrolls stand the chat, its CLI, its account
+and, where there is more than one, its place. Enter writes a new line, Tab goes
+on to the next field and brings it into view.
+
+**Read the message** shows, in place of the questions, the text that Send gives the core
+(`submission.rs` `answers`, `reply`): the same function makes both. After Send the
+fields are closed and the sheet asks the core what became of it, each second while it
+waits or goes in. It closes once the message has arrived. Where that cannot be
+told, it looks on for ten seconds, as a conversation has the message a moment after
+the CLI took it; then **They arrived** and **Send again** are the person's to press.
+Nothing is sent again by itself. **Send again** first has the core give up the send
+before for good (`submission` `takeBack`), and sends anew only on its answer to that,
+never on a look's (`given_up`). With no word, or where the first is being typed just
+then, there is no new send, and it is looked for again. A sheet that is closed goes on asking, every five seconds,
+and notifies the person where the answers did not go in
+(`Workspace::tell_unsent`). Once the window knows a target's chats, it does the same for every
+send the window before left (`go_on`), with no sheet up. One sheet of a chat goes
+after its sends at a time: the last opened.
+
+What is typed is kept by the host from the first key
+(`native/panels/question_drafts.rs`, `question_answers` and
+`keep_question_answers`, the latter sent) in `<data>/question-answers.json`, for
+an environment in `question-answers-<hash>.json`, with the same private writer and
+shutdown flush as the Library's draft. An entry is the report's: its conversation,
+its place there and its digest. The badge's key is not part of that, as a new core
+numbers badges anew. It holds the questions too, so a page reads the same when the
+report itself is out of reach. A newer report opens with empty fields, and
+**Unsent answers to earlier reports** leads to the older ones, which still go only to
+their own conversation. An entry goes once its message has arrived, once its fields
+are empty, or with its chat; those of a removed environment go with that. Of more
+than 200 reports or 8 MB of text, the ones written longest ago go, unsent or on
+their way. One entry over 8 MB is not taken, and the sheet says so: its file could not be
+read again. The file is read entry by entry. Where it does not all read, every sheet
+says so while that window runs, and before the first write the file is moved aside as
+`<name>.untrusted-<random>`, where it stays until Tonarius is uninstalled. A folder
+at its place is not moved: nothing is written, the sheet says that the answers cannot be
+kept, and the window has them until it closes.
+
 **Signing in** (`accounts/login.rs`): Sign in, offered on an account whose
 limits say signed out or could not be read, and opened by itself for the
 account `create_account` answers it made (`Place::create`, as the

@@ -40,16 +40,14 @@ settings a chat reads, which it changes and which stay the person's.
 
 ## Gaps in the window
 
-The rows below whose **In the window** cell says `gap`. Five are the two choices
-on updates, which the core keeps and obeys and no page shows yet; the other reads
-the questions behind a question mark, which no sheet shows yet:
+The rows below whose **In the window** cell says `gap`: the two choices
+on updates, which the core keeps and obeys and no page shows yet.
 
 - `update_settings`
 - `set_cli_updates`
 - `set_app_updates`
 - `cliUpdates`
 - `appUpdates`
-- `report_questions`
 
 ## To be removed
 
@@ -79,7 +77,8 @@ The commands the window passes to a core (`corecmd.rs` `COMMANDS`).
 | `orphan_live` | Asks whether an orphan still runs before taking it back | the orphan line's **Adopt** | none: an orphan is a chat of the person's that lost its row (user guide, sessions; threat model §3) | both |
 | `sessions_meta` | Reads titles, models and states of the chats | none: automatic poll (window crate `workspace.rs`) | `tonarius_session_list`, `tonarius_session_get` | both |
 | `clear_question` | Puts away what a chat's last report asks its person | **Clear question** in a pane's or the sidebar's menu | none: it is the person's word that they have dealt with it (`agents/question.rs`) | both |
-| `report_questions` | Reads the questions of the report a chat's question mark stands for, as a list | gap | none: one chat's words to its person, for the window alone (threat model, `b2-endpoint.md`) | both |
+| `report_questions` | Reads the questions of the report a chat's question mark stands for, as a list | the chat's question mark; its menu → **Answer questions…** | none: one chat's words to its person, for the window alone (threat model, `b2-endpoint.md`) | both |
+| `submission` | Puts the person's answers to a report into its chat as their own message, says what became of them, and takes them back while they wait | the question sheet's **Send** and **Take back** | none: it is typed unsigned, as the person's own word, for the window alone (threat model, `b2-endpoint.md`) | both |
 | `session_modes` | Restores terminal modes after a pane reattaches | none: automatic on reattach (window crate `term/mod.rs`) | none: it sets up the window's own terminal (`pty/screen.rs` `Modes`) | both |
 | `session_properties` | Reads one session's details | **Properties…** in a pane's or the sidebar's menu | `tonarius_session_get` | both |
 | `background_helpers` | Lists the helpers | the status bar's helper counts → **Background helpers** (**Working**, **Waiting**, **Idle**) | `tonarius_session_list` | both |
@@ -229,7 +228,9 @@ The commands the window's host answers itself (`native.rs` and `native/`).
 | `set_library_draft` | Keeps or drops that text | automatic while typing; **Throw away** | none: private window drafts are not endpoint commands (threat model B2) | This PC |
 | `library_open` | Opens a library file or folder | Library → **Library folder** → **Open it**; **More** → **Open its folder** | none: desktop launchers are not endpoint commands (threat model B2) | This PC |
 | `window_prefs` | Reads the window's own preferences | **Settings** (automatic) | none: the window's own, kept in its process (ADR-0050) | both |
-| `set_window_prefs` | Saves them | Settings → Window → **Editor**, **Sound with notifications**; New chats → **Start in a git worktree**, **Give Tonarius tools** | none: the window's own, kept in its process (ADR-0050) | both |
+| `set_window_prefs` | Saves them | Settings → Window → **Editor**, **Sound with notifications**; New chats → **Start in a git worktree**, **Give Tonarius tools**, **Heading above the questions** → **Save** | none: the window's own, kept in its process (ADR-0050) | both |
+| `question_answers` | Reads the answers written under a chat's questions and not yet sent, or those on their way into any chat | **Answer questions…** (automatic); the window's start | none: private window drafts are not endpoint commands (threat model B2) | both |
+| `keep_question_answers` | Keeps or drops them | none: automatic while typing (window crate `dialogs/questions.rs`) | none: private window drafts are not endpoint commands (threat model B2) | both |
 | `app_version` | Reads Tonarius's version | Settings → **Updates** | `tonarius_settings_get` | This PC |
 | `account_config_draft` | Reads an unsaved account settings text | restoring it in **Edit settings** | none: private window drafts are not endpoint commands (threat model B2) | both |
 | `set_account_config_draft` | Keeps that text | none: automatic while typing (window crate `accounts/editor.rs`) | none: private window drafts are not endpoint commands (threat model B2) | both |

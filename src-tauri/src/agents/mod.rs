@@ -57,6 +57,7 @@ pub(crate) fn account_paths_of_sessions() -> Vec<std::path::PathBuf> {
 mod said;
 pub(crate) mod spawn;
 mod stretch;
+mod submit;
 mod teardown;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -133,6 +134,7 @@ pub use spawn::spawn;
 pub(crate) use spawn::{mode_word, MINE};
 pub use spawn::{named, spawn_asking, Constraint, SpawnParams, Unnamed};
 pub(crate) use stretch::{Most, Record, Stretch, Taken};
+pub(crate) use submit::submission;
 #[cfg(test)]
 pub use teardown::news_for;
 pub use teardown::{
@@ -152,11 +154,13 @@ pub(crate) fn chat_transcript(id: &str) -> Option<std::path::PathBuf> {
     read::transcript_path(crate::pty::manager(), id)
 }
 
-/// Starts the notifier and what types in the sends held for people, once.
+/// Starts the notifier and what types in the sends held for people and the
+/// answers they send, once.
 pub fn init() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
         std::thread::Builder::new().name("tonarius-notifier".into()).spawn(notifier).expect("spawn notifier thread");
         std::thread::Builder::new().name("tonarius-held".into()).spawn(held_sender).expect("spawn held sender thread");
+        std::thread::Builder::new().name("tonarius-submissions".into()).spawn(submit::sender).expect("spawn submissions thread");
     });
 }

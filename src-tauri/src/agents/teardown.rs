@@ -427,6 +427,7 @@ pub(super) fn forget_if(id: &str, still: impl FnOnce(&Registry) -> bool) -> bool
     r.system_news.retain(|n| !n.about(id));
     r.hook_asks.remove(id);
     r.notice_turns.remove(id);
+    r.submissions.retain(|s| s.chat != id);
     r.woken.remove(id);
     r.delegates.remove(id);
     r.requests.retain(|(who, chat), _| who != id && chat != id);

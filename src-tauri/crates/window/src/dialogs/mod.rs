@@ -30,6 +30,7 @@ pub mod held;
 pub(crate) mod helpers;
 pub(crate) mod keys;
 mod new_chat;
+pub(crate) mod questions;
 mod requests;
 pub(crate) mod restart;
 pub mod rows;
@@ -156,6 +157,7 @@ pub(crate) enum Dialog {
     File(Entity<file::View>),
     Defaults(Entity<defaults::View>),
     Restart(Entity<restart::View>),
+    Questions(Entity<questions::View>),
 }
 
 impl Dialog {
@@ -172,6 +174,7 @@ impl Dialog {
             Dialog::File(v) => v.clone().into(),
             Dialog::Defaults(v) => v.clone().into(),
             Dialog::Restart(v) => v.clone().into(),
+            Dialog::Questions(v) => v.clone().into(),
         }
     }
 
@@ -188,6 +191,7 @@ impl Dialog {
             Dialog::File(_) => "file-copy",
             Dialog::Defaults(_) => "defaults-ask",
             Dialog::Restart(_) => "restart-ask",
+            Dialog::Questions(_) => "questions",
         }
     }
 
@@ -258,6 +262,9 @@ pub struct DialogLayer {
     line: Rc<Line>,
     /// When a chat's list of changes went from under the person's eyes.
     list_gone: Option<std::time::Instant>,
+    /// Who goes after the answers on their way into a chat: the sheet that did
+    /// so last, up or closed (questions.rs).
+    answers: Vec<(crate::identity::Target, String, gpui::WeakEntity<questions::View>)>,
 }
 
 /// The window's layer, for whoever opens a dialog from outside its views.
@@ -333,6 +340,7 @@ impl DialogLayer {
             files_watched: false,
             line: Rc::default(),
             list_gone: None,
+            answers: Vec::new(),
         }
     }
 
@@ -664,7 +672,8 @@ impl DialogLayer {
                 | Dialog::Environment(_)
                 | Dialog::NewEnvironment(_)
                 | Dialog::Defaults(_)
-                | Dialog::Restart(_),
+                | Dialog::Restart(_)
+                | Dialog::Questions(_),
             ) => !self.settling(cx),
             None => false,
         };
@@ -682,7 +691,7 @@ impl DialogLayer {
             }
             Some(Dialog::Delete(v)) if v.update(cx, |v, cx| v.confirm(cx)) => self.close(window, cx),
             // For the button the keyboard is on.
-            Some(Dialog::HelperApproval(_) | Dialog::Held(_) | Dialog::File(_)) => cx.propagate(),
+            Some(Dialog::HelperApproval(_) | Dialog::Held(_) | Dialog::File(_) | Dialog::Questions(_)) => cx.propagate(),
             _ => {}
         }
     }
@@ -897,11 +906,14 @@ impl Render for DialogLayer {
         let layer = div()
             .id("dialogs")
             .selector(|| "dialogs".into())
-            .key_context(if matches!(open, Dialog::NewChat(_) | Dialog::HelperApproval(_) | Dialog::Held(_) | Dialog::File(_)) {
-                ROUND_KEYS
-            } else {
-                CONTEXT
-            })
+            .key_context(
+                if matches!(open, Dialog::NewChat(_) | Dialog::HelperApproval(_) | Dialog::Held(_) | Dialog::File(_) | Dialog::Questions(_))
+                {
+                    ROUND_KEYS
+                } else {
+                    CONTEXT
+                },
+            )
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm(window, cx)))
             .absolute()
@@ -920,6 +932,19 @@ impl Render for DialogLayer {
                     .tab_group()
                     .capture_key_down(move |e, window, cx| keys.update(cx, |v, cx| v.key_down(&home, e, window, cx)))
                     .capture_any_mouse_down(move |_, _, cx| mouse.update(cx, |v, _| v.mouse_used()))
+            }
+            // Enter is the field's or the button's that the keyboard is on.
+            Dialog::Questions(v) => {
+                let (view, home) = (v.clone(), self.focus.clone());
+                layer.tab_group().capture_key_down(move |e, window, cx| {
+                    let m = &e.keystroke.modifiers;
+                    if e.keystroke.key == "tab" && !(m.control || m.alt || m.platform || m.function) {
+                        new_chat::step(&home, !m.shift, window, cx);
+                        view.read(cx).reveal(window, cx);
+                        cx.stop_propagation();
+                        window.refresh();
+                    }
+                })
             }
             Dialog::HelperApproval(v) => {
                 let (view, this) = (v.clone(), cx.entity());
@@ -1012,6 +1037,7 @@ pub(crate) fn describe(cx: &App) -> String {
 /// [<opener>]]|crash|defaults|restart|none` (the nth chat of the list, as `row` counts; the
 /// popover hung from the control noted as `opener`), `newchat target <name>|start|folder <path>|account
 /// <n>|worktree|tools|trust|model <label>|effort <level>|menu <setting>|create`,
+/// `dialog questions <chat>`, `questions answer <n> <text>|send|message|take-back|earlier|end`,
 /// `deletechat helpers|stop|yes`, `restart-answer yes|no`, `helpers tab
 /// working|idle`, `helpers watch|stop|delete|open|yes|task <id>`: each doing
 /// what its click does. `request look` brings up the
@@ -1054,6 +1080,10 @@ pub(crate) fn drive(verb: &str, rest: &str, window: &mut Window, cx: &mut App) -
                             .or_else(|| (!arg.is_empty() && arg != "all").then(|| arg.to_owned()))
                     };
                     layer.update(cx, |l, cx| l.open_helpers(chat, opener, window, cx));
+                }
+                "questions" => {
+                    let models = layer.read(cx).models.clone();
+                    questions::open(models, arg, window, cx);
                 }
                 "crash" => layer.update(cx, |l, cx| {
                     l.open_crash(
@@ -1213,6 +1243,11 @@ pub(crate) fn drive(verb: &str, rest: &str, window: &mut Window, cx: &mut App) -
                     cx.notify();
                 });
             }
+            true
+        }
+        ("questions", Some(Dialog::Questions(v))) => {
+            let (what, arg) = rest.split_once(' ').unwrap_or((rest, ""));
+            v.update(cx, |v, cx| v.drive(what, arg, window, cx));
             true
         }
         ("helpers", Some(Dialog::Helpers(v))) => {

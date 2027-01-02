@@ -1552,7 +1552,8 @@ count the earlier section can cover. The core uses the earlier report's
 stated count, or counts its list items if it states none. The reply identifies
 the earlier report with `fromBadge: false`. An unreadable earlier record leaves
 the badge report as the answer. The window sends its `reportQuestionHeading`
-preference. The core starts with `QUESTIONS` and uses the last requested
+preference (Settings → New chats → **Heading above the questions**). The core
+starts with `QUESTIONS` and uses the last requested
 heading when recognizing sections in subsequent reports.
 
 The extractor looks for the standalone heading outside quotes and code blocks.
@@ -1568,3 +1569,65 @@ section as one item. An absent or repeated
 heading gives one marked tail. A reply includes up to 128 KiB of original
 report text, or just a marked tail of up to 16 KiB for a longer report. The
 badge's notification and lifecycle rules are independent of this read.
+
+### The answers, as one message
+
+`agents/submit.rs` puts the person's answers to a report into that chat as their
+own message. Only the window asks for it (`submission`: send, look, take back),
+and no tool does. The words both sides use, and the message itself, are made in
+the window crate's `submission.rs`: the core takes only a text that `inert`
+passes, so what the sheet shows is what is typed. Nothing in such a text is a key
+or a command. Line breaks are of one kind, other control characters are gone,
+a paste's own marks among them, a word of Tonarius's or a number stands before a
+leading `/`, `!`, `#` or `@`, and a last word that a composer would complete gets
+a closing line after it.
+
+It is no second way into a chat. It waits where any text of Tonarius's waits and
+goes through `delivery.rs` `type_text` under `TypingInto` and the notifier's
+exclusion for the chat. It goes in unsigned: no session's words, no answer owed,
+and the question's mark ends as after any message of the person's.
+
+| What is in the way | What happens |
+| --- | --- |
+| a turn at work, a dialog, a CLI still starting, keys typed just now, another session's view, a core that is stopping | it waits, and says for what (`Waits`); it never interrupts and never answers a dialog |
+| a draft in the composer | Claude Code: put aside and brought back. Codex, which has no stash: it waits |
+| a menu or anything else that leaves no prompt to type into (`delivery.rs` `would_take`) | it waits; nothing is written down for a try that cannot type |
+| the chat was deleted, or does not run for longer than a restart takes | it is refused |
+| the chat is on another conversation than the report's (`question.rs` `where_is`) | it is refused. A fork goes on from the report and holds its questions: that is the same conversation |
+| the conversation cannot be told | it waits |
+| a long text | it goes in as a file with a line that points at it, as any long text; refused where the file cannot be written |
+
+All of it is looked at when the message is taken on (the conversation), before
+each try, and once more when the record of the try is on disk, before the typing
+begins: a save may take its time, and the person goes on meanwhile.
+
+The window names each press of Send with 32 random hex digits. The same id twice
+is one message; the same id with other words is refused. The record is in
+`chat-ties.json` (`submissions`): `Waiting` before the window hears that it was
+taken on, `GoingIn` before the first key. A record that cannot be written types
+nothing. So the next core knows at each step: what was waiting goes in once the
+chat is back, what was going in is `Unsure` and is never typed again.
+
+The other way round, nothing is said to be taken back or refused before the disk
+has it so, as the next core would type in what it finds waiting. Until then it is
+said to wait, and the write is tried again at each beat (`settle`). A take-back
+while the message is `GoingIn` is remembered, and holds where that try typed
+nothing. A take-back of an id the core does not know, which may still be on its
+way or in a file that could not be read yet, is remembered as taken back: it never
+goes in. Where two files of the last core know the same id, the record that is further
+on holds, whichever is read first: one that is over, then one that may have been
+typed, then one that waits (`take_up`). The window relies on that for **Send again**, where a new id goes only
+once the old one is given up.
+
+`Sent` means that the CLI began a turn on it or put it in its queue, or that the
+chat's conversation has the message. Text that stands in
+the composer with its Enter missed is `Standing`. The Enter of the next text that
+Tonarius puts into the chat sends it along, as it does any text of Tonarius's left
+there: it is the person's own message and goes once. Anything less is `Unsure`, an empty composer
+included, which a CLI that has read nothing yet shows too. Each later look at one of those two
+reads the chat's transcript from where it ended before the typing, and finds the
+message there in either CLI's format. A chat waits for at most four, and the last
+sixteen that are over are remembered.
+
+A chat in an environment has all of this in the environment's own core, over the
+window's link to it: the record, the typing and the transcript are there.

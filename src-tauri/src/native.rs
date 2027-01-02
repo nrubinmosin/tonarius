@@ -121,6 +121,9 @@ fn dispatch_on(cmd: &str, args: Value, selected: Option<&mut Binding>) -> Result
         Some(Lane::Call) if cmd == tonarius_window::cmd::REPORT_QUESTIONS => {
             crate::corelink::request_within(cmd.to_owned(), args, Some(tonarius_window::dto::ReportQuestions::WAIT), selected)
         }
+        Some(Lane::Call) if cmd == tonarius_window::cmd::SUBMISSION => {
+            crate::corelink::request_within(cmd.to_owned(), args, Some(tonarius_window::submission::WAIT), selected)
+        }
         // The same for the status bar's look at the orphans, given up after
         // `SCAN_TIMEOUT`.
         Some(Lane::Call) if cmd == tonarius_window::status::cmd::ORPHAN_SESSIONS => {
@@ -400,7 +403,7 @@ impl NativeHost {
             let mut args = args;
             if what == tonarius_window::cmd::REPORT_QUESTIONS {
                 let words = args.as_object_mut().ok_or("bad arguments: expected an object")?;
-                words.insert("heading".into(), json!(read_settings().report_question_heading));
+                words.insert("heading".into(), json!(read_settings().prefs.report_question_heading));
             }
             if let Some(guest) = &host.guest {
                 // A start or answer cannot borrow a future hello. The
@@ -570,7 +573,6 @@ pub(crate) use environments::{native_event, native_reader, native_state};
 #[serde(rename_all = "camelCase", default)]
 struct WindowSettings {
     theme: ThemePref,
-    report_question_heading: tonarius_window::dto::ReportQuestionHeading,
     /// Beside it, what the page keeps in its local storage (panels.rs).
     #[serde(flatten)]
     prefs: panels::WindowPrefs,
@@ -1349,7 +1351,7 @@ mod tests {
     fn report_question_heading_is_a_bounded_window_preference() {
         let read = |value: Value| {
             let kept = kept_of(&serde_json::to_vec(&value).unwrap());
-            serde_json::from_value::<WindowSettings>(Value::Object(kept)).unwrap().report_question_heading
+            serde_json::from_value::<WindowSettings>(Value::Object(kept)).unwrap().prefs.report_question_heading
         };
         assert_eq!(read(json!({})).as_str(), "QUESTIONS");
         assert_eq!(read(json!({ "reportQuestionHeading": " **決定事項** " })).as_str(), "決定事項"); // lang-check: allow

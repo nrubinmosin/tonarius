@@ -1346,6 +1346,7 @@ impl PtyManager {
             let mut keyed = s.keyed.lock().unwrap_or_else(|e| e.into_inner());
             keyed.ours(true);
             keyed.leave(None);
+            keyed.pastes = keyed.pastes.wrapping_add(1);
             drop(keyed);
             !takes_keys(s.provider) && s.modes.lock().unwrap_or_else(|e| e.into_inner()).on.get(&2004) == Some(&true)
         };
@@ -1717,6 +1718,11 @@ pub(super) mod tests {
             let mut sessions = manager().sessions.lock().unwrap();
             let s = sessions.get_mut(self.id).unwrap();
             (s.resume, s.cwd, s.account_path) = (Some(session.into()), cwd.into(), account.into());
+        }
+
+        /// As a CLI whose process is `pid`.
+        pub(crate) fn runs_as(&self, pid: u32) {
+            manager().sessions.lock().unwrap().get_mut(self.id).unwrap().pid = Some(pid);
         }
 
         pub(crate) fn typed_at(&self, at: u64) {

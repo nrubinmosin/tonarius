@@ -137,6 +137,8 @@ const OWN_NAMES: &[&str] = &[
     "nvidia-setting.json",
     // What the sessions were told of their roles (library/role.rs).
     "notes-served.json",
+    // Answers written and not sent (native/panels/question_drafts.rs).
+    "question-answers.json",
     crate::questions::PAGES_DIR,
     // Role layers too long for a Codex command line (library/role.rs `Spill`).
     "role-layers",
@@ -308,7 +310,7 @@ fn put_aside(lower: &str) -> bool {
 }
 
 fn target_editor_draft(lower: &str) -> bool {
-    ["library-draft-", "account-settings-draft-"].iter().any(|&prefix| {
+    ["library-draft-", "account-settings-draft-", "question-answers-"].iter().any(|&prefix| {
         lower.strip_prefix(prefix).and_then(|tail| tail.split_once(".json")).is_some_and(|(digest, suffix)| {
             digest.len() == 64
                 && digest.bytes().all(|b| b.is_ascii_hexdigit())
@@ -978,6 +980,9 @@ mod tests {
         }
         assert!(tonarius_own(&format!("library-draft-{}.json", "a".repeat(64)), "tonarius.exe"));
         assert!(!tonarius_own("library-draft-office.json", "tonarius.exe"));
+        assert!(tonarius_own("question-answers.json", "tonarius.exe"));
+        assert!(tonarius_own(&format!("question-answers-{}.json", "a".repeat(64)), "tonarius.exe"));
+        assert!(!tonarius_own("question-answers-monday.json", "tonarius.exe"));
     }
 
     #[test]

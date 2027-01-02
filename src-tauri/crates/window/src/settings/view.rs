@@ -6,7 +6,7 @@ use super::{CliState, CliStatus, CliVersions, HelperSettings, Page, RolledBack};
 use crate::accounts::{AccountsRoot, root_question};
 use crate::banner;
 use crate::desktop::{GsyncStatus, Pick, PickKind, cmd as desktop_cmd};
-use crate::dto::{LinkState, WaitingTexts};
+use crate::dto::{LinkState, ReportQuestionHeading, WaitingTexts};
 use crate::environments::{Environment, Store, WayIn, start_environment, way_in};
 use crate::host::Attachment;
 use crate::identity::{EnvironmentId, Target};
@@ -103,6 +103,9 @@ pub struct SettingsPanel {
     /// holds them.
     pub(super) waiting_field: Entity<InputState>,
     pub(super) waiting_loaded: bool,
+    /// What the questions of a report stand under, loaded like the editor.
+    pub(super) heading_field: Entity<InputState>,
+    pub(super) heading_loaded: bool,
     pub(super) gsync: GsyncStatus,
     pub(super) gsync_busy: bool,
     /// The environments, listed beside This PC where a setting is theirs too.
@@ -151,6 +154,7 @@ impl SettingsPanel {
         let editor =
             cx.new(|cx| InputState::new(window, cx).placeholder(if cfg!(windows) { "notepad" } else { "e.g. code --reuse-window" }));
         let waiting_field = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. QUESTIONS:"));
+        let heading_field = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. QUESTIONS"));
         let environments = cx.new(|cx| Store::new(models.clone(), false, cx));
         let subs = vec![
             cx.observe(&environments, |v, _, cx| {
@@ -184,6 +188,11 @@ impl SettingsPanel {
                 InputEvent::Change => cx.notify(),
                 _ => {}
             }),
+            cx.subscribe_in(&heading_field, window, |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { .. } => this.save_heading(cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }),
         ];
         let mut panel = SettingsPanel {
             models,
@@ -197,6 +206,8 @@ impl SettingsPanel {
             editor_loaded: false,
             waiting_field,
             waiting_loaded: false,
+            heading_field,
+            heading_loaded: false,
             gsync: GsyncStatus::NoNvidia,
             gsync_busy: false,
             environments,
@@ -645,6 +656,7 @@ impl SettingsPanel {
             || self.trust_browser.is_some()
             || self.editor_loaded && self.editor.read(cx).value().trim() != editor
             || self.waiting_loaded && self.waiting.as_ref().is_some_and(|kept| self.waiting_field_texts(cx) != kept.texts)
+            || self.heading_typed(cx).is_some()
     }
 
     pub fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
@@ -683,6 +695,27 @@ impl SettingsPanel {
         let value = self.editor.read(cx).value().trim().to_owned();
         if self.editor_loaded && self.models.workspace.read(cx).prefs().editor != value {
             self.set_prefs(|prefs| prefs.editor = value, cx);
+        }
+    }
+
+    /// The field's heading where it is not the one kept, or that it cannot
+    /// be one.
+    pub(super) fn heading_typed(&self, cx: &App) -> Option<Result<ReportQuestionHeading, &'static str>> {
+        let kept = self.models.workspace.read(cx).settled_prefs().filter(|_| self.heading_loaded)?;
+        let text = self.heading_field.read(cx).value().trim().to_owned();
+        (text != kept.report_question_heading.as_str()).then(|| text.try_into())
+    }
+
+    #[cfg(test)]
+    pub fn type_heading(&mut self, text: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.heading_field.update(cx, |field, cx| field.set_value(text, window, cx));
+    }
+
+    pub(super) fn save_heading(&mut self, cx: &mut Context<Self>) {
+        if let Some(Ok(heading)) = self.heading_typed(cx) {
+            self.set_prefs(|prefs| prefs.report_question_heading = heading, cx);
+            // The field shows it as it is kept, without its marks.
+            self.heading_loaded = false;
         }
     }
 
@@ -1426,6 +1459,13 @@ impl Render for SettingsPanel {
             let value = prefs.editor.clone();
             self.editor_loaded = true;
             self.editor.update(cx, |field, cx| field.set_value(value, window, cx));
+        }
+        if !self.heading_loaded
+            && let Some(prefs) = self.models.workspace.read(cx).settled_prefs()
+        {
+            let value = prefs.report_question_heading.as_str().to_owned();
+            self.heading_loaded = true;
+            self.heading_field.update(cx, |field, cx| field.set_value(value, window, cx));
         }
         if let Some(waiting) = self.waiting.as_ref().filter(|_| !self.waiting_loaded) {
             let value = waiting.texts.join(", ");

@@ -79,6 +79,7 @@ Var TonariusStaysSaid
   !insertmacro TonariusName asked "helpers.since.json"
   !insertmacro TonariusName asked "kept-jobs"
   !insertmacro TonariusName asked "notes-served.json"
+  !insertmacro TonariusName asked "question-answers.json"
   !insertmacro TonariusName asked "question-pages"
   !insertmacro TonariusName asked "settings.unread"
   !insertmacro TonariusName asked "tied-jobs"
@@ -189,6 +190,7 @@ Function un.TonariusNamedKind
   !insertmacro TonariusNames
   !insertmacro TonariusNameOf asked "kept-job-" 32 ""
   !insertmacro TonariusNameOf asked "account-settings-draft-" 64 ".json"
+  !insertmacro TonariusNameOf asked "question-answers-" 64 ".json"
   !insertmacro TonariusNameOf library "library-draft-" 64 ".json"
   ; window-state.unreadable-<seconds>-<6 hex digits>.json
   StrLen $4 $R0
@@ -893,13 +895,15 @@ Function un.TonariusTellStays
   ${EndIf}
   !insertmacro TonariusTellPlaces "P" "none" "${TONARIUS_STAYS_CALLS}"
   ; What was to go and did not is among what could not be removed.
-  ; The answers are named only where their folder is there and was not to go:
-  ; most people never had a question page.
+  ; The answers are named only where there are some and they were not to go:
+  ; most people never had a question page, nor answers they did not send.
   StrCpy $0 "${TONARIUS_STAYS_ASKED}"
   ${If} $TonariusTook < 3
   ${AndIf} $TonariusDataDir != ""
-  ${AndIf} ${FileExists} "$TonariusDataDir\question-pages\*.*"
-    StrCpy $0 "${TONARIUS_STAYS_ASKED_ANSWERS}"
+    ${If} ${FileExists} "$TonariusDataDir\question-pages\*.*"
+    ${OrIf} ${FileExists} "$TonariusDataDir\question-answers*.json"
+      StrCpy $0 "${TONARIUS_STAYS_ASKED_ANSWERS}"
+    ${EndIf}
   ${EndIf}
   StrCpy $TonariusStaysHead $0
   ${If} $TonariusTook < 3

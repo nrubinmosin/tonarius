@@ -344,24 +344,33 @@ fn in_folder(cwd: &str, folder: &str) -> bool {
 /// its id that the title holds (pty/screen.rs `thread_in_title`): looked for where a
 /// thread of now is written, the last two days, and once in all the rest, for a
 /// thread `/resume` went back to. One not written yet (Codex writes it at the
-/// thread's first turn) costs only the first look after that. Two of now that
-/// start alike are no answer.
+/// thread's first turn) costs only the first look after that, and is looked for
+/// from then on around the day of that look too: its file may be written days
+/// later under the day it began. Two of now that start alike are no answer.
 pub(super) fn thread_file(account_path: &str, thread: &str) -> Option<PathBuf> {
+    thread_file_on(local_today(), account_path, thread)
+}
+
+fn thread_file_on(today: Date, account_path: &str, thread: &str) -> Option<PathBuf> {
     // What the walk found, kept, as a thread's file never moves; and the
-    // threads it found nothing for, not walked again.
+    // threads it found nothing for, not walked again, with the day of that.
     static FOUND: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
-    static MISSED: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    static MISSED: OnceLock<Mutex<HashMap<String, Date>>> = OnceLock::new();
     let key = format!("{account_path}\n{thread}");
     let found = FOUND.get_or_init(Default::default);
     if let Some(p) = found.lock().unwrap_or_else(|e| e.into_inner()).get(&key).filter(|p| p.is_file()) {
         return Some(p.clone());
     }
-    let mut recent = rollouts_on(account_path, days_back(local_today(), 2)).into_iter().filter(|(_, id, _)| id.starts_with(thread));
+    let missed = MISSED.get_or_init(Default::default);
+    let missed_on = missed.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied();
+    let days: std::collections::BTreeSet<Date> = [Some(today), missed_on].into_iter().flatten().flat_map(|day| days_back(day, 2)).collect();
+    let mut recent = rollouts_on(account_path, days.into_iter()).into_iter().filter(|(_, id, _)| id.starts_with(thread));
     if let Some((_, _, p)) = recent.next() {
+        // Written by now: the walk finds it once these days are over.
+        missed.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
         return recent.next().is_none().then_some(p);
     }
-    let missed = MISSED.get_or_init(Default::default);
-    if missed.lock().unwrap_or_else(|e| e.into_inner()).contains(&key) {
+    if missed_on.is_some() {
         return None;
     }
     match rollout_where(account_path, |id| id.starts_with(thread)) {
@@ -378,10 +387,15 @@ pub(super) fn thread_file(account_path: &str, thread: &str) -> Option<PathBuf> {
             if missed.len() >= KEPT_LOOKUPS {
                 missed.clear();
             }
-            missed.insert(key);
+            missed.insert(key, today);
             None
         }
     }
+}
+
+/// Whether the thread a live session's TUI names (`thread_file`) has a file.
+pub(crate) fn thread_known(account_path: &str, thread: &str) -> bool {
+    thread_file(account_path, thread).is_some()
 }
 
 /// The rollout file this live session writes to, once it exists. Codex says
@@ -498,6 +512,29 @@ pub(super) fn rollout_on(live: &Live, thread: Option<String>) -> Option<PathBuf>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A terminal names its thread before the thread's file is there, and stays
+    /// open for days.
+    #[test]
+    fn a_thread_looked_for_too_early_is_known_on_any_later_day() {
+        const THREADS: [&str; 2] = ["0a1b2c3d-0000-7000-8000-00000000da01", "0a1b2c3e-0000-7000-8000-00000000da02"];
+        let root = tempfile::tempdir().unwrap();
+        let account = root.path().to_string_lossy().into_owned();
+        let now = jiff::Timestamp::now().as_millisecond();
+        let (began, today) = (local_at(now).unwrap(), local_today());
+        let on = |days: i64, thread| thread_file_on(today.checked_add(days.days()).unwrap(), &account, thread);
+        for (thread, looked_at_once) in THREADS.into_iter().zip([true, false]) {
+            assert_eq!(on(0, thread), None, "not written yet");
+            write_rollout(root.path(), now as u64, thread, None);
+            let file = day_dir(&account, began.date()).join(format!("rollout-{}-{thread}.jsonl", began.strftime("%Y-%m-%dT%H-%M-%S")));
+            if looked_at_once {
+                assert_eq!(on(1, thread).as_ref(), Some(&file));
+            }
+            for day in [3, 3, 40] {
+                assert_eq!(on(day, thread).as_ref(), Some(&file), "{day} days on, {looked_at_once}");
+            }
+        }
+    }
 
     /// As Claude Code's (`conversation_gone`): no rollout of the thread, or one
     /// with nothing its model had.

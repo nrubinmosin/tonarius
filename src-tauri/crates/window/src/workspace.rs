@@ -2532,6 +2532,11 @@ impl Workspace {
         self.deleting.insert(id.to_owned(), deleting);
         self.remove_chat(id, cx);
         let id = id.to_owned();
+        // What was written to it and not sent goes with it.
+        let deleted = crate::submission::Keep::Deleted { chat: id.clone() };
+        if let Err(e) = scope.send(crate::panels::cmd::KEEP_QUESTION_ANSWERS, json!(deleted)) {
+            log::warn!("the answers kept for a deleted chat: {e}");
+        }
         let answer = scope.call(dialogs_cmd::DELETE_SESSION, json!({ "id": id }));
         cx.spawn(async move |this, cx| {
             let error = answer.await.err();
@@ -2857,6 +2862,13 @@ impl Workspace {
         }
         self.show_notice(title, body, chat_id, cx);
         true
+    }
+
+    /// The person's answers did not go into chat `id`, their sheet closed since.
+    pub(crate) fn tell_unsent(&mut self, id: &str, why: &str, cx: &App) {
+        let Some(chat) = self.state.find(id) else { return };
+        let title = format!("Answers to \u{201c}{}\u{201d}", self.notice_name(chat));
+        self.show_notice(title, why.to_owned(), Some(id.to_owned()), cx);
     }
 
     /// A chat's name as a notification says it: a guest's cut short, and

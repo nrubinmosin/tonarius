@@ -493,6 +493,7 @@ mod tests {
             "library-state.json.lock",
             "notes-served.json",
             "nvidia-profile.lock",
+            "question-answers.json",
             "settings.json",
             "settings.json.lock",
             "settings.unread",

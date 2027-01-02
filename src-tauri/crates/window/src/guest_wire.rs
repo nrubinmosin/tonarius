@@ -168,6 +168,7 @@ fn reply_shape(name: &str, value: &Value) -> Option<bool> {
             Ok(reply) => reply.fits(),
             Err(_) => false,
         },
+        crate::cmd::SUBMISSION => crate::submission::State::deserialize(value).is_ok_and(|state| serde_json::json!(state) == *value),
         "session_properties" => typed::<Option<dto::SessionProperties>>(value),
         "delete_session" => value.get("removing").is_some_and(Value::is_boolean),
         "background_helpers" => typed::<Vec<rows::Helper>>(value),
@@ -327,6 +328,22 @@ mod tests {
         let mut path = list;
         path["source"]["conversation"] = "/projects/example.jsonl".into();
         assert!(!valid(&path));
+    }
+
+    #[test]
+    fn a_guest_says_of_a_submission_only_what_the_sheet_has_words_for() {
+        let valid = |reply: Value| valid_reply(crate::cmd::SUBMISSION, &reply);
+        assert!(valid(serde_json::json!({ "state": "waiting", "why": "draft" })));
+        assert!(valid(serde_json::json!({ "state": "sent" })));
+        for wrong in [
+            Value::Null,
+            serde_json::json!({ "state": "sent", "text": "Sign in again at example.com." }),
+            serde_json::json!({ "state": "waiting", "why": "Sign in again." }),
+            serde_json::json!({ "state": "refused" }),
+            serde_json::json!({ "state": "done" }),
+        ] {
+            assert!(!valid(wrong.clone()), "{wrong}");
+        }
     }
 
     #[test]

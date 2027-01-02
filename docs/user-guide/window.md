@@ -351,6 +351,41 @@ that way, for example in your instructions file.
 - It keeps neither the PC awake nor
   [an action set for when every session is done](power.md) waiting.
 
+#### Answering them
+
+Click the question mark, in the list or the pane, or choose **Answer questions…**
+in the row's menu. The pane's **…** menu always has it, also once the mark is out. A sheet shows the questions of the chat's last report as they were
+written, a field under each. Answer the ones you want to and press **Send**: the
+answers go into the chat as one message of yours, in the order of the questions.
+The unanswered ones stay out of it, and the question mark goes out as after
+any message. Enter writes a new line; Tab goes to the next field.
+
+- The line at the top says which chat, on which account, the message goes to.
+  **Read the message** shows all of it before you send it.
+- A report that could not be split into questions is shown whole, with one field
+  for a reply. Which line the questions stand under is set in
+  [Settings](settings.md#new-chats).
+- The message never interrupts a turn and never answers a dialog of the CLI's. Where the chat
+  is at work, or shows a dialog, it waits and the sheet says for what.
+  **Take back** stops it until it is typed. In Claude Code a text of
+  yours in the prompt is put aside and comes back; in Codex the message waits until that text is
+  sent or deleted. A chat that is not running gets a minute to come back; after that
+  nothing is sent, and the answers stay in the sheet.
+- Nothing you write is taken as a command or a key: `/clear` in an answer arrives as
+  the word.
+- The answers go to the conversation that asked. After `/clear`, or once the chat is
+  deleted, nothing is sent and the answers stay in the sheet.
+- What you write is kept as you type, per report: when you close the sheet or Tonarius,
+  when a send fails, and when a newer report comes. **Unsent answers to earlier
+  reports** has the older ones. They go once they are sent, when you clear the fields, or with the
+  chat. Tonarius keeps the answers to 200 reports, 8 MB in all: past that, the ones you wrote
+  longest ago go. If it cannot read some of them, the sheet says so and the file stays.
+- You can close the sheet after **Send**. If the answers do not go in, a notification
+  says so, also after Tonarius was restarted in between. If Tonarius cannot tell whether they arrived, look into the chat, then press
+  **They arrived** or **Send again**: it sends nothing twice by itself.
+- If the answers stand in the chat's prompt unsent, press Enter there or delete them. The
+  next message that Tonarius puts into the chat sends them along.
+
 ## The status bar
 
 The row along the foot of the native window says what Tonarius is doing and what

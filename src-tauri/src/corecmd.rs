@@ -62,6 +62,7 @@ pub const COMMANDS: &[(&str, Lane)] = &[
     ("sessions_meta", Lane::Call),
     ("clear_question", Lane::Call),
     (tonarius_window::cmd::REPORT_QUESTIONS, Lane::Call),
+    (tonarius_window::cmd::SUBMISSION, Lane::Call),
     ("session_modes", Lane::Call),
     ("session_properties", Lane::Call),
     ("background_helpers", Lane::Call),
@@ -402,6 +403,15 @@ pub fn dispatch_as(
             }
             let reply = agents::report_questions(id, key, heading);
             answer(reply)
+        }
+        tonarius_window::cmd::SUBMISSION => {
+            let ask: tonarius_window::submission::Ask = parse(args)?;
+            // The person's own word, which goes in unsigned: no session's tool
+            // has a way to it.
+            if guest_ui.is_none() && (asker.is_none() || crate::core_volume::root().is_some()) {
+                return Err("An answer to a report requires a window connection to this core.".into());
+            }
+            answer(agents::submission(ask)?)
         }
         "session_modes" => call!(ok args, pty::session_modes, id: String),
         "session_properties" => call!(res args, agents::session_properties, id: String),
@@ -1137,6 +1147,39 @@ mod tests {
         });
         let bad = json!({ "id": "missing-chat", "key": "4", "path": "/projects/example.jsonl" });
         assert!(dispatch_as(cmd, bad, window, 0, None, open).unwrap_err().contains("bad arguments"));
+    }
+
+    /// The person's own message goes in unsigned: only a connection that is a
+    /// window of this very core may send one.
+    #[test]
+    fn an_answer_to_a_report_requires_a_window() {
+        let cmd = tonarius_window::cmd::SUBMISSION;
+        assert_eq!(lane(cmd), Some(Lane::Call));
+        assert!(!in_order(cmd) && !in_turn(cmd));
+        let (id, conversation) = ("0".repeat(32), "a".repeat(64));
+        let send = json!({ "op": "send", "chat": "missing-chat", "submission": id, "conversation": conversation, "text": "1. Ship it." });
+        let look = json!({ "op": "look", "chat": "missing-chat", "submission": id });
+        let back = json!({ "op": "takeBack", "chat": "missing-chat", "submission": id });
+        let window = Some(crate::agents::Window::of(std::process::id()));
+        let open = &AtomicBool::new(true);
+        for (args, answers) in [
+            (send.clone(), json!({ "state": "refused", "why": "notRunning" })),
+            (look, json!({ "state": "unknown" })),
+            // Nothing can go into a chat that is not there.
+            (back, json!({ "state": "takenBack" })),
+        ] {
+            assert!(dispatch(cmd, args.clone()).unwrap_err().contains("window connection"));
+            assert_eq!(dispatch_as(cmd, args.clone(), window, 0, None, open), Ok(answers.clone()));
+            crate::core_volume::as_guest(std::path::Path::new("/environment"), || {
+                assert!(dispatch_as(cmd, args.clone(), window, 0, None, open).unwrap_err().contains("window connection"));
+                assert_eq!(dispatch_as(cmd, args, None, 0, Some(crate::pty::GuestUi::default()), open), Ok(answers));
+            });
+        }
+        for (field, value) in [("caller", json!("s")), ("text", json!(null)), ("conversation", json!("/projects/example.jsonl"))] {
+            let mut bad = send.clone();
+            bad[field] = value;
+            assert!(dispatch_as(cmd, bad, window, 0, None, open).unwrap_err().contains("bad arguments"), "{field}");
+        }
     }
 
     #[test]

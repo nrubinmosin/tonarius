@@ -3,6 +3,7 @@
 use super::{Board, DIVIDER, MenuAt, Splits};
 use crate::carry::{self, apart};
 use crate::chat_ids::ChatId;
+use crate::dialogs::questions::{ANSWER, ANSWER_BY_CLICK, ANSWER_TIP};
 use crate::dialogs::rows::HelperCounts;
 use crate::font::FAMILY;
 use crate::host::cmd;
@@ -642,10 +643,14 @@ impl Board {
             })
             .children(question.as_ref().filter(|_| shown("question")).map(|label| {
                 let selector = format!("{key}-question");
-                ease.trim(capsule_gel(Gel::attention(p), false, text(label)))
+                let asked = place.clone();
+                apart(ease.trim(capsule_gel(Gel::attention(p), false, text(label))), &self.carry)
                     .id(SharedString::from(selector.clone()))
-                    .debug_selector(move || selector.clone())
-                    .tip(self.tips, p, live.question_tip().into_iter().collect())
+                    .selector(move || selector.clone())
+                    .cursor_pointer()
+                    .map(|mark| key_target(mark, p, H_PILL / 2.).tab_stop(tab_stops))
+                    .tip(self.tips, p, live.question_tip().into_iter().chain([ANSWER_BY_CLICK.into()]).collect())
+                    .on_click(cx.listener(move |b, _, window, cx| b.answer_questions(&asked, window, cx)))
             }))
             .children(draft.as_ref().filter(|_| shown("draft")).map(|label| {
                 let gel = Gel::attention(p);
@@ -771,6 +776,10 @@ impl Board {
             });
             lines.push(Line::Item(id.decorate(item, &chat, self.tips, width >= u(208.))));
         }
+        let asked = place.clone();
+        lines.push(self.action("answer", ANSWER.into(), vec![ANSWER_TIP.into()], cx, move |b, window, cx| {
+            b.answer_questions(&asked, window, cx);
+        }));
         if live.question.is_some() {
             let asked = place.id().to_owned();
             let ws = owner.workspace.clone();

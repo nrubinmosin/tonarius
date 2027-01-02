@@ -1552,23 +1552,30 @@ fn tighten(file: &std::fs::File) -> io::Result<()> {
 const ASIDE_RANDOM_BYTES: usize = 8;
 
 /// Moves what is at `path` to `<name>.untrusted-<random>` beside it, said
-/// in the log (`take_notes`). A rename moves a link, never what it points at.
-/// A folder there is refused instead: nothing written can go into one, and
-/// whatever it holds is not Tonarius's to move. A name already set aside stays.
+/// in the log (`take_notes`). A name already set aside stays.
 fn set_aside(path: &Path, why: &str) -> io::Result<()> {
     if path.file_name().is_some_and(is_set_aside) {
         return Err(io::Error::other(format!("{} was already set aside ({why})", path.display())));
     }
+    let aside = move_aside(path).map_err(|e| {
+        io::Error::new(e.kind(), format!("{} is not this user's alone ({why}) and could not be moved aside: {e}", path.display()))
+    })?;
+    note(format!("{} was not this user's alone ({why}): moved to {}, a new one made", path.display(), aside.display()));
+    Ok(())
+}
+
+/// Gives the file at `path` a name of its own beside it, where it stays: one of
+/// Tonarius's that it cannot use and is about to write anew. A rename moves a
+/// link, never what it points at. A folder there is refused instead: nothing
+/// written can go into one, and whatever it holds is not Tonarius's to move.
+pub(crate) fn move_aside(path: &Path) -> io::Result<std::path::PathBuf> {
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
         return Err(io::Error::other(format!("{} is a folder", path.display())));
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let aside = path.with_file_name(format!("{name}.untrusted-{}", random_hex(ASIDE_RANDOM_BYTES)));
-    std::fs::rename(path, &aside).map_err(|e| {
-        io::Error::new(e.kind(), format!("{} is not this user's alone ({why}) and could not be moved aside: {e}", path.display()))
-    })?;
-    note(format!("{} was not this user's alone ({why}): moved to {}, a new one made", path.display(), aside.display()));
-    Ok(())
+    std::fs::rename(path, &aside)?;
+    Ok(aside)
 }
 
 #[cfg(test)]

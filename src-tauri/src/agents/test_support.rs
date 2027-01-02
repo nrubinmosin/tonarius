@@ -145,6 +145,20 @@ pub(crate) fn sweep_includes(id: &str) -> bool {
     SWEEP_SESSIONS.with_borrow(|ids| ids.contains(&id))
 }
 
+thread_local! {
+    static SAVES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether this thread's saves of the chats' ties succeed (`persist::chats_saved`):
+/// a test has no file of them.
+pub(crate) fn saves(succeed: bool) {
+    SAVES.set(Some(succeed));
+}
+
+pub(super) fn saves_here() -> Option<bool> {
+    SAVES.get()
+}
+
 pub(super) fn spawn_taken(request: u64, caller: &str, helper: Option<&str>, resume: bool) -> SpawnTaken {
     SpawnTaken {
         request,

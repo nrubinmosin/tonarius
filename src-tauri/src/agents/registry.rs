@@ -10,6 +10,7 @@ use crate::agents::notifier::system::SystemNews;
 use crate::agents::notifier::usage::QuotaTold;
 use crate::agents::owed::{Owed, Receipt, Requests};
 use crate::agents::spawn::{PlacesRefused, SpawnTaken};
+use crate::agents::submit::Submission;
 use crate::agents::teardown::Auto;
 use crate::provider::Provider;
 use crate::throttle::now_ms;
@@ -177,6 +178,9 @@ pub(super) struct Registry {
     /// Tonarius could not put aside, in the order it came: typed in once the way is
     /// clear (see `deliver_held`).
     pub(super) held: Vec<Held>,
+    /// The person's answers to their chats' reports, in the order they were
+    /// sent, and for a while what became of them (submit.rs).
+    pub(super) submissions: Vec<Submission>,
     /// Notices waiting for a clear prompt, by caller, for the chat row.
     pub(super) notices_held: HashMap<String, usize>,
     /// The turns Tonarius's notices started, by the session they went into.

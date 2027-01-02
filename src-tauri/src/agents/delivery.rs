@@ -184,7 +184,7 @@ fn has_started(pty: &crate::pty::PtyManager, id: &str, after_turn: u32) -> bool 
 /// answered since; at its composer it has begun none. Taken for a turn, an Enter
 /// it missed would never be looked into, and the text would stay in the
 /// composer, counted as delivered.
-fn turn_on(pty: &crate::pty::PtyManager, id: &str, turn: Option<crate::activity::Turn>) -> Option<crate::activity::Turn> {
+pub(super) fn turn_on(pty: &crate::pty::PtyManager, id: &str, turn: Option<crate::activity::Turn>) -> Option<crate::activity::Turn> {
     use crate::activity::Turn;
     use crate::pty::AtStart;
     let none_yet = matches!(turn, Some(Turn::Busy | Turn::Waiting))
@@ -354,12 +354,17 @@ const MESSAGE: &str = "message";
 /// `text` as it is to be typed or passed to `reader`: itself, or past LONG_TEXT
 /// a line that points at a file holding it.
 fn spill(reader: Reader, text: &str) -> String {
+    spill_or_none(reader, text).unwrap_or_else(|| text.to_string())
+}
+
+/// `spill`, None where the file could not be written.
+pub(super) fn spill_or_none(reader: Reader, text: &str) -> Option<String> {
     let n = text.chars().count();
     if n <= LONG_TEXT {
-        return text.to_string();
+        return Some(text.to_string());
     }
-    let Some(path) = super::said::note_file(reader, MESSAGE, text) else { return text.to_string() };
-    format!("This message is {n} characters long, {SPILLED}{}{READ_IT}", path.display())
+    let path = super::said::note_file(reader, MESSAGE, text)?;
+    Some(format!("This message is {n} characters long, {SPILLED}{}{READ_IT}", path.display()))
 }
 
 /// The words of a message `id` was sent as a file (`spill`), for whoever reads
@@ -961,6 +966,32 @@ pub(super) fn puts_draft_aside(provider: Option<Provider>) -> bool {
     provider == Some(Provider::Claude)
 }
 
+/// Whether the composer, as it shows now, would take text (`type_text`): empty,
+/// with a draft the CLI can put aside, or with text of Tonarius's whose Enter was
+/// missed. For a caller that has to do something before it types.
+pub(super) fn would_take(pty: &crate::pty::PtyManager, id: &str) -> bool {
+    pty.can_type(id) || pty.still_standing(id).is_some() || (puts_draft_aside(pty.provider(id)) && draft_to_stash(pty, id).is_some())
+}
+
+/// The draft in the composer that Ctrl+S may put aside (`stash_and_type`). Where
+/// one is in the way and stays, the row is told.
+fn draft_to_stash(pty: &crate::pty::PtyManager, id: &str) -> Option<crate::pty::Composer> {
+    use crate::pty::Stays;
+    if pty.may_be_in_editor(id) {
+        return None;
+    }
+    let why = match pty.composer_seen(id) {
+        Some(c) if c.text.is_empty() => return None,
+        Some(c) if !c.stashed && pty.stash_may_work(id, &c.text) => return Some(c),
+        Some(c) if !c.stashed => Stays::InVain,
+        Some(_) => Stays::Aside,
+        None if pty.has_draft(id) => Stays::Unread,
+        None => return None,
+    };
+    pty.draft_stays(id, why);
+    None
+}
+
 /// Claude Code puts a draft aside on Ctrl+S and brings it back, pastes and
 /// images and all, when the next prompt goes (a toast, "Draft restored" up
 /// to 2.1.325 and "draft restored" from 2.1.330 on): Tonarius's text goes in
@@ -987,23 +1018,7 @@ fn stash_and_type(
 ) -> Result<Option<Typed>, String> {
     use crate::pty::{Caret, Stays};
     plain_text(text)?;
-    let before = match pty.composer_seen(id) {
-        _ if pty.may_be_in_editor(id) => return Ok(None),
-        Some(c) if !c.text.is_empty() && !c.stashed => c,
-        Some(c) if !c.text.is_empty() => {
-            pty.draft_stays(id, Stays::Aside);
-            return Ok(None);
-        }
-        None if pty.has_draft(id) => {
-            pty.draft_stays(id, Stays::Unread);
-            return Ok(None);
-        }
-        _ => return Ok(None),
-    };
-    if !pty.stash_may_work(id, &before.text) {
-        pty.draft_stays(id, Stays::InVain);
-        return Ok(None);
-    }
+    let Some(before) = draft_to_stash(pty, id) else { return Ok(None) };
     // The gate before the draft is put aside, and the whole dance one piece of
     // work for a power-off: a refusal half way would leave the draft stashed
     // and the text pasted unsent.

@@ -96,6 +96,7 @@ impl Guest {
                 let timeout = match cmd {
                     tonarius_window::cmd::SESSIONS_META => Some(tonarius_window::workspace::POLL_TIMEOUT),
                     tonarius_window::cmd::REPORT_QUESTIONS => Some(tonarius_window::dto::ReportQuestions::WAIT),
+                    tonarius_window::cmd::SUBMISSION => Some(tonarius_window::submission::WAIT),
                     tonarius_window::status::cmd::ORPHAN_SESSIONS => Some(tonarius_window::status::SCAN_TIMEOUT),
                     tonarius_window::cmd::FOLDER_CHILDREN | tonarius_window::cmd::PROJECT_FOLDER_CREATE => {
                         Some(std::time::Duration::from_secs(5))

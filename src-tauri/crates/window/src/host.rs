@@ -506,6 +506,9 @@ pub mod cmd {
     pub const CLEAR_QUESTION: &str = "clear_question";
     /// `{ id, key }`: reads that badge's `ReportQuestions` on its own target.
     pub const REPORT_QUESTIONS: &str = "report_questions";
+    /// The person's answers to a report on their way into its chat: a
+    /// `submission::Ask`, answered with a `submission::State`.
+    pub const SUBMISSION: &str = "submission";
     /// The CLI's title for a session not running: `{ provider, accountPath,
     /// sessionId }`, answered `{ title, renamed }` or null.
     pub const SAVED_TITLE: &str = "saved_title";
@@ -561,6 +564,7 @@ pub mod cmd {
         SESSIONS_META,
         CLEAR_QUESTION,
         REPORT_QUESTIONS,
+        SUBMISSION,
         SAVED_TITLE,
         WORKTREE_REMOVALS,
         READ_TEXT_FILE,

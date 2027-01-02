@@ -447,6 +447,16 @@ impl Board {
         }
     }
 
+    /// The sheet with the questions of the last report of chat `id`.
+    fn answer_questions(&self, id: &Place, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace().read(cx).state.peeked_chat() == Some(id) {
+            window.focus(&self.peek_focus, cx);
+        }
+        if let Some(owner) = self.owner(id, cx) {
+            crate::dialogs::questions::open(owner, id.id(), window, cx);
+        }
+    }
+
     /// A terminal's place: the terminal, or why there is none yet.
     fn body(&mut self, p: &Palette, id: &Place, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.terminal(id, window, cx) {

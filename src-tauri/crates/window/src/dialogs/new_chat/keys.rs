@@ -76,7 +76,7 @@ impl Keys {
 }
 
 /// Goes on to the next control inside `scope`, round past its last one.
-fn step(scope: &FocusHandle, forward: bool, window: &mut Window, cx: &mut App) {
+pub(in crate::dialogs) fn step(scope: &FocusHandle, forward: bool, window: &mut Window, cx: &mut App) {
     for _ in 0..MANY {
         if forward {
             window.focus_next(cx);

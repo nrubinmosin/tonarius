@@ -53,6 +53,7 @@ mod shots;
 mod sidebar;
 pub mod state;
 pub mod status;
+pub mod submission;
 mod term;
 mod theme;
 mod title_bar;
@@ -369,13 +370,16 @@ fn watch_target(models: &Models, cx: &mut App) {
         shell.update(cx, |_, cx| cx.emit(TargetsChanged));
     })
     .detach();
-    let shell = models.shell.clone();
+    let (shell, target) = (models.shell.clone(), models.host.binding().target);
     let mut loaded = false;
     cx.observe(&models.workspace, move |ws, cx| {
         diagnostic_counts(cx);
         if !loaded && ws.read(cx).loaded_yet() {
             loaded = true;
             sync_boards(cx);
+            if let Some(models) = target_models(&target, cx) {
+                dialogs::questions::go_on(&models, cx);
+            }
         }
         shell.update(cx, |_, cx| cx.emit(TargetsChanged));
     })

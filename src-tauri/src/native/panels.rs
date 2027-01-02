@@ -49,6 +49,7 @@ use crate::library as lib;
 
 mod config_draft;
 mod kept;
+mod question_drafts;
 
 /// Every command of the panels' the window may call, by name.
 pub(super) const OWN: &[(&str, Command)] = &[
@@ -59,6 +60,7 @@ pub(super) const OWN: &[(&str, Command)] = &[
     ("account_config_draft", |a| drafts_for(None).account.get(a)),
     ("review_account_config_draft", |_| drafts_for(None).account.review()),
     ("discard_account_config_draft", |a| drafts_for(None).discard_config(a)),
+    ("question_answers", |a| drafts_for(None).questions.get(a)),
     ("write_account_config_checked", |a| save_account_config_with(a, |args| crate::corelink::request("save_account_config".into(), args))),
 ];
 
@@ -67,6 +69,7 @@ pub(super) const OWN_SENT: &[(&str, Command)] = &[
     ("set_window_prefs", set_window_prefs),
     ("set_library_draft", |a| drafts_for(None).set_library_draft(a)),
     ("set_account_config_draft", |a| drafts_for(None).account.set(a)),
+    ("keep_question_answers", |a| drafts_for(None).questions.set(a)),
 ];
 
 pub(super) fn adapt_core_call(
@@ -148,6 +151,9 @@ pub(crate) struct WindowPrefs {
     /// The window asks whether to turn G-SYNC off in the NVIDIA profile
     /// that holds Tonarius's exe name (tonarius_window's `Prefs::gsync_ask`).
     pub gsync_ask: bool,
+    /// What the questions of a report stand under, which the host passes on
+    /// with each read of them, to an environment's core too.
+    pub report_question_heading: tonarius_window::dto::ReportQuestionHeading,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -163,8 +169,8 @@ pub(crate) struct NewChatStart {
 /// Tonarius starts with.
 impl Default for WindowPrefs {
     fn default() -> Self {
-        let tonarius_window::panels::Prefs { sound, editor, new_chat: _, gsync_ask } = Default::default();
-        WindowPrefs { sound, editor, new_chat: NewChatStart::default(), gsync_ask }
+        let tonarius_window::panels::Prefs { sound, editor, new_chat: _, gsync_ask, report_question_heading } = Default::default();
+        WindowPrefs { sound, editor, new_chat: NewChatStart::default(), gsync_ask, report_question_heading }
     }
 }
 
@@ -283,6 +289,7 @@ pub(super) struct Drafts {
     library: Kept<Option<Draft>>,
     library_writer: Arc<Writer<Option<Draft>>>,
     account: config_draft::AccountDraft,
+    questions: question_drafts::QuestionDrafts,
 }
 
 impl Drafts {
@@ -332,9 +339,9 @@ impl Drafts {
     }
 
     fn new(data: &Path, target: Option<&str>) -> Self {
-        let [library, account] = match target {
+        let [library, account, questions] = match target {
             Some(id) => target_files(id),
-            None => [DRAFT_FILE.into(), config_draft::FILE.into()],
+            None => FILES.map(Into::into),
         };
         let library_path = data.join(library);
         let write_path = library_path.clone();
@@ -342,6 +349,7 @@ impl Drafts {
             library: Kept::new(move || read_draft(&library_path)),
             library_writer: Writer::new("draft", move |draft| write_draft(&write_path, draft)),
             account: config_draft::AccountDraft::new(data.join(account)),
+            questions: question_drafts::QuestionDrafts::new(data.join(questions)),
         }
     }
 
@@ -364,6 +372,7 @@ impl Drafts {
             "account_config_draft" => self.account.get(a.clone()),
             "review_account_config_draft" => self.account.review(),
             "discard_account_config_draft" => self.discard_config(a.clone()),
+            "question_answers" => self.questions.get(a.clone()),
             _ => return None,
         })
     }
@@ -372,6 +381,7 @@ impl Drafts {
         Some(match cmd {
             "set_library_draft" => self.set_library_draft(a.clone()),
             "set_account_config_draft" => self.account.set(a.clone()),
+            "keep_question_answers" => self.questions.set(a.clone()),
             _ => return None,
         })
     }
@@ -384,17 +394,22 @@ impl Drafts {
                 }
                 self.library_writer.flush(timeout)
             });
-            self.account.flush(timeout).and(library.join().unwrap_or_else(|_| Err("draft flush panicked".into())))
+            let questions = s.spawn(|| self.questions.flush(timeout));
+            let joined = |flush: std::thread::ScopedJoinHandle<'_, _>| flush.join().unwrap_or_else(|_| Err("draft flush panicked".into()));
+            self.account.flush(timeout).and(joined(library)).and(joined(questions))
         })
     }
 }
 
+/// The names in the data dir of This PC's drafts.
+const FILES: [&str; 3] = [DRAFT_FILE, config_draft::FILE, question_drafts::FILE];
+
 /// The names in the data dir of the drafts kept for the environment `id`,
 /// taken out with it (environments/lifecycle_driver.rs `clear_workspace`).
-pub(crate) fn target_files(id: &str) -> [String; 2] {
+pub(crate) fn target_files(id: &str) -> [String; 3] {
     use sha2::{Digest, Sha256};
     let suffix = format!("-{:x}", Sha256::digest(id));
-    [DRAFT_FILE, config_draft::FILE].map(|name| format!("{}{suffix}.json", name.trim_end_matches(".json")))
+    FILES.map(|name| format!("{}{suffix}.json", name.trim_end_matches(".json")))
 }
 
 type DraftsByTarget = std::collections::HashMap<Option<String>, Arc<Drafts>>;
@@ -419,6 +434,7 @@ pub(super) fn retire_drafts(target: &str) {
     if let Some(drafts) = all_drafts().lock().unwrap_or_else(|e| e.into_inner()).remove(&Some(target.to_owned())) {
         drafts.library_writer.retire();
         drafts.account.retire();
+        drafts.questions.retire();
     }
 }
 

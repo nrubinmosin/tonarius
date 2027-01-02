@@ -16,6 +16,7 @@ mod targets;
 mod view;
 
 use keys::Keys;
+pub(super) use keys::step;
 use targets::Stage;
 pub(super) use targets::initial_target;
 pub(super) use view::spot_of;

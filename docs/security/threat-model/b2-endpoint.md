@@ -121,6 +121,38 @@ byte cursor. The host checks the reply shape and the original attachment.
 The guest's report text and identity remain claims of that environment.
 The call carries no transcript path and can grant no desktop action.
 
+`submission` puts a text into a chat of the person's as their own message, which
+none of an agent's tools can (`agents/submit.rs`). It requires the window role, uses the Call
+lane and has no MCP entry. An admitted same-user peer can say it is a window, and can type into a
+chat with `write_session` already (R3). The text is held to what can
+only be read as a message (`submission.rs` `inert`: no control character but a
+line feed, no command's first character, nothing a composer completes, at most
+128 KiB), whatever the window made. The ids are 32 and 64 hex digits, a chat waits for
+at most four, and the log has the chat and the outcome, never a word of it. It goes only to a
+person's chat, and only to the conversation whose opaque identity the window had
+from `report_questions`, checked again once the record of the try is on disk, before
+the typing begins. Nothing is said to be taken back or refused before the disk has it so,
+and an id taken back before the core had it never goes in: what the window was told
+does not go, no later core types. The text is in
+the private `chat-ties.json` only until it is typed, refused or taken back; what stays
+is its digest and, of one that could not be told, its first words. A send for an
+environment's chat goes over that environment's admitted link and stays in its core,
+whose word on what became of it is that environment's claim.
+
+Tests: `an_answer_goes_in_once_as_the_persons_own_message`,
+`no_dialog_is_answered_by_it`, `a_draft_is_not_sent_along_with_it`,
+`it_goes_to_the_conversation_the_report_is_from_or_nowhere`,
+`a_deleted_chat_gets_nothing_and_leaves_nothing`,
+`nothing_is_typed_before_the_record_of_it_is_written`,
+`the_next_core_goes_on_from_each_step`,
+`it_looks_again_once_the_record_is_written`,
+`it_is_over_only_once_the_disk_has_it`,
+`one_taken_back_before_it_came_never_goes_in`,
+`what_is_over_holds_whichever_file_says_it`,
+`an_empty_prompt_alone_is_no_proof`,
+`only_a_message_is_taken_and_only_so_many`,
+`whatever_is_written_goes_in_as_a_message_alone`
+
 An `AccountPath` (the commands that write account config, use credentials, set
 trust or may run a CLI on the account, such as `codex_models`,
 `codex_defaults`, `claude_models`, `claude_defaults`; and `saved_title`,

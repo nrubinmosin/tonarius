@@ -22,7 +22,7 @@ use gpui::{
     Div, Entity, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Stateful,
     StatefulInteractiveElement, Styled, div, hsla, relative,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use std::borrow::Cow;
 use std::rc::Rc;
 
@@ -425,6 +425,21 @@ pub fn field(p: &Palette, input: &Entity<InputState>, enabled: bool) -> Div {
                 .min_w_0()
                 .child(Input::new(input).appearance(false).disabled(!enabled).px_0().text_size(crate::scale::text())),
         )
+}
+
+/// The same for several lines. One that is not `open` can still be read through
+/// and copied from.
+pub fn area(p: &Palette, input: &Entity<TextareaState>, open: bool) -> Div {
+    let state = input.clone();
+    let look = Look::Well { well: p.well, sunk: if open { sunk_edged(p) } else { sunk(p) }, glow: hover_glow(p), ring: ring(p) };
+    let face = drawn(look, u(R_WELL)).focus(Rc::new(move |window, cx| state.focus_handle(cx).is_focused(window)));
+    let text = Textarea::new(input).readonly(!open).appearance(false).bordered(false).p_0().text_size(crate::scale::text());
+    div()
+        .relative()
+        .min_w_0()
+        .rounded(u(R_WELL))
+        .child(div().id(("area", input.entity_id())).absolute().inset_0().child(face.when(open, |f| f.hover())))
+        .child(div().relative().min_w_0().child(text))
 }
 
 /// A reading in a sunken, rounded well, a control's height: what the

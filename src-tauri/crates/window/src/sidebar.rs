@@ -91,6 +91,7 @@ struct RowFocus {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RowAction {
+    Answer,
     ClearQuestion,
     Properties,
     Rename,
@@ -116,7 +117,8 @@ struct Offers {
 
 impl RowAction {
     /// In the order the menu shows them.
-    const MENU: [Self; 11] = [
+    const MENU: [Self; 12] = [
+        Self::Answer,
         Self::ClearQuestion,
         Self::Properties,
         Self::Rename,
@@ -136,14 +138,14 @@ impl RowAction {
     }
 
     fn needs_link(self) -> bool {
-        matches!(self, Self::ClearQuestion | Self::Properties | Self::Delete)
+        matches!(self, Self::Answer | Self::ClearQuestion | Self::Properties | Self::Delete)
     }
 
     fn enabled(self, o: Offers) -> bool {
         (o.online || !self.needs_link())
             && match self {
                 Self::Copy(ChatId::Session) => o.has_session,
-                Self::ClearQuestion => o.asks,
+                Self::Answer | Self::ClearQuestion => o.asks,
                 Self::Pane(n) => n < o.panes && o.pane != Some(n),
                 Self::AddPane => o.panes < 4,
                 _ => true,
@@ -152,6 +154,7 @@ impl RowAction {
 
     fn item(self) -> (&'static str, &'static str) {
         match self {
+            Self::Answer => ("answer", crate::dialogs::questions::ANSWER),
             Self::ClearQuestion => ("clear-question", crate::workspace::CLEAR_QUESTION),
             Self::Properties => ("properties", "Properties…"),
             Self::Rename => ("rename", "Rename…"),
@@ -407,6 +410,7 @@ impl Sidebar {
         }
         let id = place.id();
         match action {
+            RowAction::Answer => crate::dialogs::questions::open(owner, id, window, cx),
             RowAction::ClearQuestion => owner.workspace.update(cx, |w, cx| w.clear_question(id, cx)),
             RowAction::Properties => crate::panels::properties_from_pane(owner, id, window, cx),
             RowAction::Rename => self.rename(place, window, cx),
@@ -495,7 +499,7 @@ impl Sidebar {
             item(RowAction::Delete),
         ];
         if asks {
-            lines.insert(0, item(RowAction::ClearQuestion));
+            lines.splice(0..0, [item(RowAction::Answer), item(RowAction::ClearQuestion)]);
         }
         let width = u(208.);
         div()
@@ -693,7 +697,15 @@ impl Sidebar {
             .child(name)
             .children(live.question_tag(true).map(|tag| {
                 let selector = key(&group.target, format!("sidebar-question-{}", chat.id));
-                row_badge(p, Some(p.attention), tag, active).debug_selector(move || selector.clone())
+                let asked = place.clone();
+                apart(row_badge(p, Some(p.attention), tag, active), &self.carry)
+                    .id("row-question")
+                    .selector(move || selector.clone())
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.act(RowAction::Answer, &asked, window, cx);
+                    }))
             }))
             .children(draft.map(|tag| {
                 let width = if live.prompt_hidden { 78. } else { 60. };

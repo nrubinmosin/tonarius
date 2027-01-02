@@ -1101,8 +1101,12 @@ fn settings_read_every_row_and_write_each_change(cx: &mut TestAppContext) {
     assert_eq!(
         f.host.sends_of(cmd::SET_WINDOW_PREFS),
         vec![
-            json!({ "prefs": { "sound": false, "newChat": { "worktree": true, "tools": false }, "gsyncAsk": true, "editor": "" } }),
-            json!({ "prefs": { "sound": false, "newChat": { "worktree": true, "tools": true }, "gsyncAsk": true, "editor": "" } }),
+            json!({ "prefs": {
+                "sound": false, "newChat": { "worktree": true, "tools": false }, "gsyncAsk": true, "editor": "", "reportQuestionHeading": "QUESTIONS"
+            } }),
+            json!({ "prefs": {
+                "sound": false, "newChat": { "worktree": true, "tools": true }, "gsyncAsk": true, "editor": "", "reportQuestionHeading": "QUESTIONS"
+            } }),
         ]
     );
 

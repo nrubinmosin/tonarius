@@ -7,7 +7,7 @@ use super::{
     starts,
 };
 use crate::desktop::GsyncStatus;
-use crate::dto::WaitingTexts;
+use crate::dto::{ReportQuestionHeading, WaitingTexts};
 use crate::environments::Environment;
 use crate::host::Attachment;
 use crate::identity::{EnvironmentId, Target};
@@ -106,6 +106,11 @@ fn texts_say(texts: &[String]) -> String {
     let text = "What the report's last line starts with, or a part of it after “·”. One that ends in a colon takes a number, and 0 is no \
                 question. Separate them with commas.";
     with_start(text, texts, &WaitingTexts::default().texts, |start| start.join(", "))
+}
+
+fn heading_says(heading: &ReportQuestionHeading) -> String {
+    let text = "The line in a report that its questions stand under. Tonarius looks for it when you answer them.";
+    with_start(text, heading, &ReportQuestionHeading::default(), |start| start.as_str().to_owned())
 }
 
 fn most_says(n: u32) -> String {
@@ -321,6 +326,7 @@ impl SettingsPanel {
                 .child(self.copy_row(d, cx))
                 .child(self.waiting_row(d, cx))
                 .child(self.waiting_texts_row(d, cx))
+                .child(self.heading_row(d, cx))
                 .into_any_element(),
         ]
     }
@@ -363,6 +369,27 @@ impl SettingsPanel {
             )
             .child(self.stop(ui::primary("settings-waiting-save", d.p, "Save", changed, save), changed));
         ui::next_setting_row("settings-waiting-texts-row", d.p, d.tips, "Texts to look for", about, control)
+    }
+
+    fn heading_row(&self, d: &Draw<'_>, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let typed = self.heading_typed(cx);
+        let about = match &typed {
+            Some(Err(_)) => "It must have words, on one line of at most 80 characters.".to_owned(),
+            _ => heading_says(&self.models.workspace.read(cx).prefs().report_question_heading),
+        };
+        let save = self.act(cx, |v, _, cx| v.save_heading(cx));
+        let changed = matches!(typed, Some(Ok(_)));
+        let control = div()
+            .flex()
+            .items_center()
+            .gap(u(6.))
+            .child(
+                ui::field(d.p, &self.heading_field, self.heading_loaded)
+                    .w(u(if d.narrow { 170. } else { 244. }))
+                    .selector(|| "settings-heading-input".into()),
+            )
+            .child(self.stop(ui::primary("settings-heading-save", d.p, "Save", changed, save), changed));
+        ui::next_setting_row("settings-heading-row", d.p, d.tips, "Heading above the questions", about, control)
     }
 
     /// A few choices in one row that takes the keyboard, each `{id}-{i}`.
@@ -749,6 +776,11 @@ mod tests {
                 "waiting texts",
                 [texts_say(&WaitingTexts::default().texts), texts_say(&["NEEDS INPUT".into()])],
                 "Tonarius starts with AWAITING OPERATOR, QUESTIONS:.",
+            ),
+            (
+                "heading",
+                [heading_says(&ReportQuestionHeading::default()), heading_says(&"DECISIONS".to_owned().try_into().unwrap())],
+                "Tonarius starts with QUESTIONS.",
             ),
             ("helpers", [most_says(32), most_says(12)], "Tonarius starts with 32."),
             ("long conversations", [compact_says(0), compact_says(400_000)], "Tonarius starts with the CLI deciding when."),

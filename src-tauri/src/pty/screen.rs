@@ -571,6 +571,9 @@ pub(super) struct Keyed {
     way: Way,
     /// How long the looks since the last key have covered, the last one's time.
     looked: (u64, u64),
+    /// How many texts of Tonarius's went in, or were on their way in as the
+    /// write failed (`PtyManager::pasted`).
+    pub(super) pastes: u32,
     /// Tonarius's own text, left in the composer with its Enter missed, and what
     /// the composer showed of it.
     left: Option<(String, String)>,
@@ -2088,6 +2091,14 @@ impl PtyManager {
             let written = s.scrollback.lock().unwrap_or_else(|e| e.into_inner()).written;
             s.keyed.lock().unwrap_or_else(|e| e.into_inner()).shows_tonarius(written)
         })
+    }
+
+    /// How many texts Tonarius has put into the session: another number than
+    /// before, and some of one may be there, whatever was said of it. None for
+    /// a session not there.
+    pub(crate) fn pasted(&self, id: &str) -> Option<u32> {
+        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.get(id).map(|s| s.keyed.lock().unwrap_or_else(|e| e.into_inner()).pastes)
     }
 
     /// Notes that the composer still holds `text`, Tonarius's own, its Enter missed.

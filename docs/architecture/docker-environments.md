@@ -920,8 +920,9 @@ that a container pins a volume, Remove reports the retained resources.
 The window freezes and flushes the guest workspace writer before sending
 either action. It retires the writer only on success or confirmed absence.
 After the checks and any Docker removals, the native core
-deletes `window/environment-<id>` and the environment's two draft files
-(`library-draft-<hash>.json`, `account-settings-draft-<hash>.json`, by the
+deletes `window/environment-<id>` and the environment's three draft files
+(`library-draft-<hash>.json`, `account-settings-draft-<hash>.json`,
+`question-answers-<hash>.json`, by the
 hash of its ID) through a held directory before removing
 the row. Window exit cannot interrupt this step. A cleanup error retains
 the row for retry. A crash before publishing the registry can leave a row

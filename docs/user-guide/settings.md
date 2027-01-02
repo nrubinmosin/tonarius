@@ -115,6 +115,11 @@ If the file is damaged or goes while Tonarius runs, Tonarius keeps to what it re
   Changes count for reports that come after them. Environments follow This PC;
   one made or last updated by a Tonarius without this list is not sent it, and
   shows no questions until you update it.
+- **Heading above the questions** (both CLIs) is the line in a report that its
+  questions stand under, `QUESTIONS` to start with. Tonarius looks for it when you
+  [answer them](window.md#answering-them), in any case and with or without
+  Markdown marks, on This PC and in environments. It takes one line of up to 80
+  characters; press **Save**.
 
 ### Helpers
 
@@ -192,16 +197,9 @@ update of Tonarius has begun, it says so and does nothing.
 
 ## Where they are kept
 
-The editor command, the sound, the G-SYNC notice's preference and how a new chat
-starts are in `window.json` in Tonarius's data folder. The size is kept with the
+The editor command, the sound, the G-SYNC notice's preference, how a new chat
+starts and the heading above a report's questions are in `window.json` in Tonarius's data folder. The size is kept with the
 chat list (`window\chats.json`). The rest is in `settings.json`.
-
-`reportQuestionHeading` is set directly in `window.json`. Its default is
-`"QUESTIONS"`. Choose one nonempty line of up to 80 characters without
-control characters. Tonarius matches the heading without regard to case,
-including headings written with Markdown marks. This preference applies
-to reports on This PC and in Docker environments. **Waiting texts** in
-Settings determines when the question mark appears.
 
 ## Repairing Windows data folder permissions
 

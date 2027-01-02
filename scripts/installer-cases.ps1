@@ -802,13 +802,13 @@ $remade = 'claude-cli\1.2.3\claude.exe', 'codex-cli\1.2.3\codex.exe', 'environme
 $says = 'settings.json', 'window\chats.json'
 $asked = 'agents.jsonl', 'agents\one.json', 'tonarius.log', 'tonarius.log.1', 'helpers.json', 'kept-jobs\one', "kept-job-$('0f' * 16)",
     "account-settings-draft-$digest.json", 'window-state.unreadable-1783990000-a1b2c3.json', 'agents.jsonl.untrusted-0123456789abcdef',
-    "question-pages\$('0f' * 16)\page.json", "question-pages\$('0f' * 16)\answers-0000000001.json"
+    "question-pages\$('0f' * 16)\page.json", "question-pages\$('0f' * 16)\answers-0000000001.json", 'question-answers.json', "question-answers-$digest.json"
 $kept = 'library\roles\tester.md', 'library-backups\one\tester.md', 'library-conflicts\one.md', "library-hooks\$digest\guard.ps1",
     'library-state.json', "library-draft-$digest.json", 'docker-environments\registry.json'
 # Names that only look like Tonarius's.
 $unknown = 'letter.txt', 'media\picture.png', 'settings.json.tmp', 'settings.json.0123.tmp', 'settings.json.0123456789abcdeX.tmp', 'settings.json.bak',
     'claude-cli-old\claude.exe', 'kept-job-one', 'letter.txt.0123456789abcdef.tmp', 'letter.untrusted-0123456789abcdef', 'window-state.unreadable-one-a1b2c3.json',
-    "account-settings-draft-$('xy' * 32).json"
+    "account-settings-draft-$('xy' * 32).json", 'question-answers-monday.json'
 
 function Add-Everything([string]$Folder) {
     $remade + $says + $asked + $kept + $unknown | ForEach-Object { Add-File "$Folder\$_" "$_ of $Folder" }
@@ -857,10 +857,10 @@ foreach ($tick in $false, $true) {
     }
 }
 
-Invoke-Case 'the box left as it is, and no question page was ever there' {
+Invoke-Case 'the box left as it is, and no question was ever answered' {
     $mine = "$installs\mine"
     Install-To $mine
-    $says + $asked | Where-Object { $_ -notlike 'question-pages\*' } | ForEach-Object { Add-File "$mine\$_" }
+    $says + $asked | Where-Object { $_ -notlike 'question-*' } | ForEach-Object { Add-File "$mine\$_" }
     $run = Invoke-Window $mine
     Test-That 'the last page names the settings, the list of chats and the logs' ($run.Said.Contains($saysSettings) -and $run.Said.Contains('agents.jsonl'))
     Test-That 'and no answers' (-not $run.Said.Contains($saysAnswers))

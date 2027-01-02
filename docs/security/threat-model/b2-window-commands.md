@@ -125,6 +125,23 @@ Discard is bound to the reviewed draft contents. Save still checks file
 identity, revision, and syntax.
 The draft may hold the config's secrets and is private like the file it copies.
 
+What the person wrote under a report's questions is kept the same way
+(`native/panels/question_drafts.rs`), in `<data>/question-answers.json` and one
+file for each environment. An entry names its chat and its report by
+conversation, cursor and digest, so it is offered under no other report. The file is bounded by reports and by bytes, and one entry over the bound is refused.
+A file that does not all read is moved aside before the first write, never
+written over, and a folder at its place is left alone. The report's words in it
+are an agent's: the sheet draws them as plain text, without control and
+direction-changing characters, next to Tonarius's own line on where the
+message goes, which stands outside what scrolls (`dialogs/questions.rs` `written`,
+`heading`). An agent can still word a question so that a person gives away what they should
+not; the sheet adds no answer of its own and makes no option into a button.
+Tests: `answers_belong_to_their_report`, `it_says_which_chat_on_which_account`,
+`the_message_sent_is_the_one_shown`,
+`a_file_that_does_not_all_read_is_set_aside_before_the_first_write`,
+`answers_too_long_to_be_read_again_are_refused`,
+`a_folder_at_their_place_stays_and_is_said`
+
 ## Evidence
 
 Each text goes on where its table row stops.

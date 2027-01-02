@@ -1039,7 +1039,7 @@ pub fn looks() -> Value {
 
 /// The same chats, three of them with something to ask: one at work, one with
 /// its turn over, one with a helper at work.
-fn asking_looks() -> Value {
+pub(crate) fn asking_looks() -> Value {
     let mut looks = looks();
     for (i, status, count, goes_on) in [(0, "busy", 1, true), (1, "idle", 2, false), (2, "background", 1, true)] {
         looks[i]["meta"]["status"] = status.into();
@@ -1679,6 +1679,10 @@ pub fn scenes() -> Vec<Scene> {
                 }
                 n if n.starts_with("dialog-new-chat-guest-folder") => scene.kept = kept(&guest_catalog(2)),
                 n if n.starts_with("dialog-helper-approval") => scene.kept = kept(&with_askers(chats_state(2, true))),
+                n if n.starts_with("dialog-questions") => {
+                    scene.kept = kept(&chats_state(2, true));
+                    scene.answers.extend(crate::dialogs::demo::questions(n));
+                }
                 n if n.starts_with("dialog-") => scene.kept = kept(&chats_state(2, true)),
                 "accounts-signin" => scene.output = Some((Qualified(Target::ThisPc, "login:codex:main"), login_output())),
                 "accounts-device" => {
