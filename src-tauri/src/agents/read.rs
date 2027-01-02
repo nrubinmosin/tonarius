@@ -1055,7 +1055,7 @@ mod tests {
             let said =
                 |_| Message { role: "assistant".into(), text: "w".repeat(PAGE / 2), after_cli: false, joined: false, final_answer: false };
             let messages: Vec<Message> = (0..most.messages.min(2)).map(said).collect();
-            Stretch { cursor: at + messages.len() as u64 * 10, messages, more: true, passed_over: 0 }
+            Stretch { cursor: at + messages.len() as u64 * 10, messages, more: true, ..Stretch::default() }
         };
         assert_eq!(past(&look, 100, 7), 170);
         assert_eq!(past(&look, 100, 1), 110);

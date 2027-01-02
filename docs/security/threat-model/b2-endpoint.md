@@ -95,6 +95,32 @@ every folder path an `AbsPath` (`boundary.rs`: absolute, no `.` or `..` part,
 no device or verbatim prefix, no stream suffix), checked as the arguments are
 read, in the window's own commands as in the core's.
 
+`report_questions` requires the window role and uses the Call lane. It has
+no MCP entry. Its arguments identify a chat, a displayed badge and a heading.
+The core gets the location only from that chat's badge record, checks the
+exact key before and after the read, and rejects helpers and deleted chats.
+It resolves each core-recorded path so a linked account or projects folder
+can reach its transcript. It opens the resolved regular local file through
+held directories and checks the selected record's text against its saved
+digest. It reads up to two recorded spans of at most 4 MiB each, with one
+disk worker per core and a two-second read deadline for callers.
+Each badge snapshot allows a
+30-millisecond wait for its locks, with both released between attempts.
+Contention, an occupied worker slot and a read timeout return `busy`.
+A stalled read holds that one slot until the filesystem returns. A stale
+badge key or an unreadable report returns `unavailable`. The reply carries
+bounded text and an opaque conversation identity. The call adds no report
+content or transcript path to the logs. The admitted same-user peer residual
+(R3) applies to the window role.
+
+`report_questions` on an environment requires its admitted guest UI
+connection. The window sends the chat and badge key on their selected
+attachment, with the window's heading preference. The guest reads its own
+transcript and returns typed text with bounded sizes, opaque identity and a
+byte cursor. The host checks the reply shape and the original attachment.
+The guest's report text and identity remain claims of that environment.
+The call carries no transcript path and can grant no desktop action.
+
 An `AccountPath` (the commands that write account config, use credentials, set
 trust or may run a CLI on the account, such as `codex_models`,
 `codex_defaults`, `claude_models`, `claude_defaults`; and `saved_title`,

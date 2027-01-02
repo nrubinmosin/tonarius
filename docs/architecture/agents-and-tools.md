@@ -1532,3 +1532,39 @@ message that changed it, is kept in `chat-ties.json` (`questions`), and the
 window keeps the `tell` it last told with the chat (`questionTold`): a restart
 of either tells nothing twice. A core killed before it saved reads the last
 report again, and may.
+
+The same fold records the byte span and SHA-256 of the report behind
+`Question::key`. A later report with no status leaves that source in place.
+Claude Code's daemon can copy the record to a new transcript without changing
+the report's original conversation and cursor identity. Only the window can
+call `report_questions`, with the chat ID and the badge key. The selected
+core opens the recorded JSONL line and checks the decoded text against
+its digest. A missing source, a changed badge or an unreadable record gives
+`unavailable`. Saved badges with no recorded source also give `unavailable`.
+The core gives `busy` when a badge snapshot stays locked through a short wait,
+another report read holds the worker slot or the read deadline expires. The
+window can retry with the same badge key.
+
+The core also remembers the last report with a question section until the
+person writes or a report settles the questions. A badge report with no
+matching heading can use that earlier report if the badge states a positive
+count the earlier section can cover. The core uses the earlier report's
+stated count, or counts its list items if it states none. The reply identifies
+the earlier report with `fromBadge: false`. An unreadable earlier record leaves
+the badge report as the answer. The window sends its `reportQuestionHeading`
+preference. The core starts with `QUESTIONS` and uses the last requested
+heading when recognizing sections in subsequent reports.
+
+The extractor looks for the standalone heading outside quotes and code blocks.
+It reads the section through the next peer heading, status footer or the end
+of the report. A heading written as a single emphasized or code span can end
+the section after a blank line when no items follow and any stated count agrees.
+A standalone line after a blank between items keeps the split only where the
+list continues with its next number or letter.
+A consistent list becomes individual items with the original markers,
+options, continuation lines and spacing. Opening and closing paragraphs are
+returned beside the list. An unclear list or a mismatched count gives the whole
+section as one item. An absent or repeated
+heading gives one marked tail. A reply includes up to 128 KiB of original
+report text, or just a marked tail of up to 16 KiB for a longer report. The
+badge's notification and lifecycle rules are independent of this read.

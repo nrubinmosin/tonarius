@@ -61,6 +61,7 @@ pub const COMMANDS: &[(&str, Lane)] = &[
     ("orphan_live", Lane::Call),
     ("sessions_meta", Lane::Call),
     ("clear_question", Lane::Call),
+    (tonarius_window::cmd::REPORT_QUESTIONS, Lane::Call),
     ("session_modes", Lane::Call),
     ("session_properties", Lane::Call),
     ("background_helpers", Lane::Call),
@@ -386,6 +387,22 @@ pub fn dispatch_as(
         // Each chat's account path is checked there, once a path a call.
         "sessions_meta" => call!(ok args, pty::sessions_meta, chats: Vec<pty::MetaAsk>),
         "clear_question" => call!(ok args, agents::clear_question, id: String, key: String),
+        tonarius_window::cmd::REPORT_QUESTIONS => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                id: String,
+                key: String,
+                #[serde(default)]
+                heading: tonarius_window::dto::ReportQuestionHeading,
+            }
+            let Args { id, key, heading } = parse(args)?;
+            if guest_ui.is_none() && (asker.is_none() || crate::core_volume::root().is_some()) {
+                return Err("Report questions require a window connection to this core.".into());
+            }
+            let reply = agents::report_questions(id, key, heading);
+            answer(reply)
+        }
         "session_modes" => call!(ok args, pty::session_modes, id: String),
         "session_properties" => call!(res args, agents::session_properties, id: String),
         "background_helpers" => call!(ok args, crate::background::background_helpers),
@@ -1101,6 +1118,25 @@ mod tests {
             let e = dispatch_as(cmd, args, window, 0, None, &AtomicBool::new(true)).unwrap_err();
             assert!(e.contains("no longer open"), "{cmd}, of a request nobody made: {e}");
         }
+    }
+
+    #[test]
+    fn report_questions_require_a_window_and_refuse_a_caller_supplied_path() {
+        let cmd = tonarius_window::cmd::REPORT_QUESTIONS;
+        let args = json!({ "id": "missing-chat", "key": "4" });
+        assert_eq!(lane(cmd), Some(Lane::Call));
+        assert!(!in_order(cmd) && !in_turn(cmd));
+        assert!(dispatch(cmd, args.clone()).unwrap_err().contains("window connection"));
+        let window = Some(crate::agents::Window::of(std::process::id()));
+        let open = &AtomicBool::new(true);
+        let unavailable = Ok(json!({ "status": "unavailable" }));
+        assert_eq!(dispatch_as(cmd, args.clone(), window, 0, None, open), unavailable);
+        crate::core_volume::as_guest(std::path::Path::new("/environment"), || {
+            assert!(dispatch_as(cmd, args.clone(), window, 0, None, open).unwrap_err().contains("window connection"));
+            assert_eq!(dispatch_as(cmd, args, None, 0, Some(crate::pty::GuestUi::default()), open), unavailable);
+        });
+        let bad = json!({ "id": "missing-chat", "key": "4", "path": "/projects/example.jsonl" });
+        assert!(dispatch_as(cmd, bad, window, 0, None, open).unwrap_err().contains("bad arguments"));
     }
 
     #[test]

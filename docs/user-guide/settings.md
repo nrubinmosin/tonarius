@@ -196,6 +196,13 @@ The editor command, the sound, the G-SYNC notice's preference and how a new chat
 starts are in `window.json` in Tonarius's data folder. The size is kept with the
 chat list (`window\chats.json`). The rest is in `settings.json`.
 
+`reportQuestionHeading` is set directly in `window.json`. Its default is
+`"QUESTIONS"`. Choose one nonempty line of up to 80 characters without
+control characters. Tonarius matches the heading without regard to case,
+including headings written with Markdown marks. This preference applies
+to reports on This PC and in Docker environments. **Waiting texts** in
+Settings determines when the question mark appears.
+
 ## Repairing Windows data folder permissions
 
 Tonarius logs the path when Windows denies a data folder permission change.

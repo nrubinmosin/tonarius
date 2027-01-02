@@ -42,6 +42,148 @@ pub struct Question {
     pub tell: String,
 }
 
+/// A standalone heading looked for in reports. This preference comes from
+/// the window, including when the report lives in an environment.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "String")]
+pub struct ReportQuestionHeading(String);
+
+impl Default for ReportQuestionHeading {
+    fn default() -> Self {
+        Self("QUESTIONS".into())
+    }
+}
+
+impl TryFrom<String> for ReportQuestionHeading {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        const BAD: &str = "The report question heading must have words on one line of at most 80 characters.";
+        if value.trim().chars().count() > 80 || value.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+            return Err(BAD);
+        }
+        let heading = Self::words(&value);
+        if heading.trim_matches(['`', '~']).trim().is_empty() || heading.starts_with('>') {
+            return Err(BAD);
+        }
+        Ok(Self(heading.into()))
+    }
+}
+
+impl ReportQuestionHeading {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Also recognizes an inline code span delimited with multiple backticks.
+    pub fn words(text: &str) -> &str {
+        let text = bare(text);
+        let width = text.bytes().take_while(|b| *b == b'`').count();
+        if width > 1 && text.len() > width * 2 && text.bytes().rev().take_while(|b| *b == b'`').count() == width {
+            bare(&text[width..text.len() - width])
+        } else {
+            text
+        }
+    }
+}
+
+/// The byte cursor in an opaque conversation identity, and the digest of
+/// the exact report before any truncation. No filesystem path crosses the wire.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReportQuestionSource {
+    pub key: String,
+    pub conversation: String,
+    pub cursor: u64,
+    pub digest: String,
+}
+
+/// How confidently the report could be divided into separate questions.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReportQuestionKind {
+    List,
+    Section,
+    Tail,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReportQuestionItem {
+    pub marker: Option<String>,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+pub enum ReportQuestions {
+    /// The same badge can be requested again after temporary contention.
+    Busy,
+    Unavailable,
+    Available {
+        source: ReportQuestionSource,
+        text: String,
+        truncated: bool,
+        kind: ReportQuestionKind,
+        items: Vec<ReportQuestionItem>,
+        before_items: String,
+        after_items: String,
+        from_badge: bool,
+    },
+}
+
+impl ReportQuestions {
+    pub const TEXT_MAX: usize = 128 * 1024;
+    pub const TAIL_MAX: usize = 16 * 1024;
+    pub const ITEMS_MAX: usize = 999;
+    pub const WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+    pub(crate) fn fits(&self) -> bool {
+        let Self::Available { source, text, truncated, kind, items, before_items, after_items, .. } = self else { return true };
+        let digest = |value: &str| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit());
+        let item_bytes = items.iter().map(|item| item.text.len()).sum::<usize>();
+        !source.key.is_empty()
+            && source.key.len() <= 20
+            && source.key.bytes().all(|b| b.is_ascii_digit())
+            && digest(&source.conversation)
+            && digest(&source.digest)
+            && !text.is_empty()
+            && text.len() <= Self::TEXT_MAX
+            && item_bytes + before_items.len() + after_items.len() <= text.len()
+            && match kind {
+                ReportQuestionKind::List => {
+                    !*truncated
+                        && !items.is_empty()
+                        && items.len() <= Self::ITEMS_MAX
+                        && items
+                            .iter()
+                            .all(|item| !item.text.is_empty() && item.marker.as_ref().is_some_and(|m| !m.is_empty() && m.len() <= 10))
+                        && text.contains(
+                            [before_items.as_str()]
+                                .into_iter()
+                                .chain(items.iter().map(|item| item.text.as_str()))
+                                .chain([after_items.as_str()])
+                                .collect::<String>()
+                                .as_str(),
+                        )
+                }
+                ReportQuestionKind::Section => {
+                    before_items.is_empty()
+                        && after_items.is_empty()
+                        && matches!(items.as_slice(), [item]
+                        if item.marker.is_none() && !*truncated && !item.text.is_empty() && text.contains(item.text.as_str()))
+                }
+                ReportQuestionKind::Tail => {
+                    before_items.is_empty()
+                        && after_items.is_empty()
+                        && matches!(items.as_slice(), [item]
+                    if item.marker.is_none() && !item.text.is_empty() && item_bytes <= Self::TAIL_MAX
+                        && text.ends_with(item.text.as_str()) && (!*truncated || item_bytes == text.len()))
+                }
+            }
+    }
+}
+
 /// The texts a report's last line is held against (`agents/question.rs` in
 /// tonarius_lib): one of them there, and the chat waits for its person. A text
 /// ending in a colon takes a number, and 0 is no question.

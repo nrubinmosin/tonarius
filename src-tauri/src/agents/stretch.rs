@@ -4,6 +4,14 @@
 //! stretch or two of it, plus the record it is on (pty/probe.rs `RECORD_MAX`).
 
 use super::Message;
+use serde::{Deserialize, Serialize};
+
+/// One complete JSONL record, including its line ending.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct Record {
+    pub start: u64,
+    pub end: u64,
+}
 
 /// Where a read of a conversation stops, at the end of a line: once its
 /// messages come to `bytes` or are `messages` many, or at byte `to` of the file.
@@ -30,6 +38,8 @@ impl Most {
 #[derive(Default, Debug)]
 pub struct Stretch {
     pub messages: Vec<Message>,
+    /// Parallel to `messages` for the question tracker's readers.
+    pub(crate) records: Vec<Record>,
     /// Where the next read goes on: the end of the last line taken.
     pub cursor: u64,
     /// It stopped at its `Most`: there may be more past the cursor.
@@ -72,6 +82,6 @@ impl Taken {
     }
 
     pub fn stretch(self, messages: Vec<Message>) -> Stretch {
-        Stretch { messages, cursor: self.cursor, more: self.more, passed_over: self.passed_over }
+        Stretch { messages, cursor: self.cursor, more: self.more, passed_over: self.passed_over, records: Vec::new() }
     }
 }

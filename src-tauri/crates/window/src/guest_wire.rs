@@ -163,6 +163,11 @@ fn reply_shape(name: &str, value: &Value) -> Option<bool> {
         crate::file_copy::wire::COMMAND => crate::file_copy::wire::valid_reply(value),
         "ensure_claude_session" | "ensure_codex_session" => crate::term::valid_guest_attachment(value),
         "sessions_meta" => typed::<Vec<workspace::Look>>(value),
+        crate::cmd::REPORT_QUESTIONS => match dto::ReportQuestions::deserialize(value) {
+            Ok(dto::ReportQuestions::Busy | dto::ReportQuestions::Unavailable) => value.as_object().is_some_and(|object| object.len() == 1),
+            Ok(reply) => reply.fits(),
+            Err(_) => false,
+        },
         "session_properties" => typed::<Option<dto::SessionProperties>>(value),
         "delete_session" => value.get("removing").is_some_and(Value::is_boolean),
         "background_helpers" => typed::<Vec<rows::Helper>>(value),
@@ -288,6 +293,40 @@ mod tests {
         for version in ["", "1.0.0 or anything", "1.0.0\n", &"1".repeat(65)] {
             assert!(!valid_reply("cli_status", &of(version)), "{version:?}");
         }
+    }
+
+    #[test]
+    fn report_question_replies_from_the_guest_are_typed_and_bounded() {
+        let valid = |reply: &Value| valid_reply(crate::cmd::REPORT_QUESTIONS, reply);
+        for status in ["busy", "unavailable"] {
+            assert!(valid(&serde_json::json!({ "status": status })));
+            assert!(!valid(&serde_json::json!({ "status": status, "text": "Which one?" })));
+        }
+        assert!(!valid(&Value::Null));
+        let list = serde_json::json!({
+            "status": "available",
+            "source": { "key": "7", "conversation": "a".repeat(64), "cursor": 11, "digest": "b".repeat(64) },
+            "text": "## QUESTIONS\nConsider these.\n- Which one?\n\nThat is all.\n", "truncated": false, "kind": "list",
+            "beforeItems": "Consider these.\n", "afterItems": "\nThat is all.\n", "fromBadge": false,
+            "items": [{ "marker": "-", "text": "- Which one?\n" }],
+        });
+        assert!(valid(&list));
+        for (field, wrong) in [
+            ("text", "x".repeat(crate::dto::ReportQuestions::TEXT_MAX + 1).into()),
+            ("truncated", true.into()),
+            ("items", serde_json::json!([])),
+            ("target", "local".into()),
+            ("beforeItems", "Invented".into()),
+            ("afterItems", serde_json::json!([])),
+            ("fromBadge", "false".into()),
+        ] {
+            let mut bad = list.clone();
+            bad[field] = wrong;
+            assert!(!valid(&bad), "{field}");
+        }
+        let mut path = list;
+        path["source"]["conversation"] = "/projects/example.jsonl".into();
+        assert!(!valid(&path));
     }
 
     #[test]

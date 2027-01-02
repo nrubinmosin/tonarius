@@ -103,6 +103,7 @@ pub use persist::{
 #[cfg(test)]
 pub(crate) use persist::{chats_frozen, stops_for_test};
 pub(crate) use persist::{damaged_files, unread_files};
+pub(crate) use question::report_questions;
 pub use question::{clear_question, question_of};
 pub(crate) use read::{observe_claude_switch, observe_transcript};
 pub use read::{read, report_get, Message};
@@ -131,7 +132,7 @@ pub use spawn::account::account_usage;
 pub use spawn::spawn;
 pub(crate) use spawn::{mode_word, MINE};
 pub use spawn::{named, spawn_asking, Constraint, SpawnParams, Unnamed};
-pub(crate) use stretch::{Most, Stretch, Taken};
+pub(crate) use stretch::{Most, Record, Stretch, Taken};
 #[cfg(test)]
 pub use teardown::news_for;
 pub use teardown::{

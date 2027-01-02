@@ -118,6 +118,9 @@ fn dispatch_on(cmd: &str, args: Value, selected: Option<&mut Binding>) -> Result
         Some(Lane::Call) if cmd == tonarius_window::cmd::SESSIONS_META => {
             crate::corelink::request_within(cmd.to_owned(), args, Some(tonarius_window::workspace::POLL_TIMEOUT), selected)
         }
+        Some(Lane::Call) if cmd == tonarius_window::cmd::REPORT_QUESTIONS => {
+            crate::corelink::request_within(cmd.to_owned(), args, Some(tonarius_window::dto::ReportQuestions::WAIT), selected)
+        }
         // The same for the status bar's look at the orphans, given up after
         // `SCAN_TIMEOUT`.
         Some(Lane::Call) if cmd == tonarius_window::status::cmd::ORPHAN_SESSIONS => {
@@ -394,6 +397,11 @@ impl NativeHost {
             if bound && host.binding() != binding {
                 return Err("the core attachment changed".into());
             }
+            let mut args = args;
+            if what == tonarius_window::cmd::REPORT_QUESTIONS {
+                let words = args.as_object_mut().ok_or("bad arguments: expected an object")?;
+                words.insert("heading".into(), json!(read_settings().report_question_heading));
+            }
             if let Some(guest) = &host.guest {
                 // A start or answer cannot borrow a future hello. The
                 // workspace asks for its initial reads again on "up".
@@ -562,6 +570,7 @@ pub(crate) use environments::{native_event, native_reader, native_state};
 #[serde(rename_all = "camelCase", default)]
 struct WindowSettings {
     theme: ThemePref,
+    report_question_heading: tonarius_window::dto::ReportQuestionHeading,
     /// Beside it, what the page keeps in its local storage (panels.rs).
     #[serde(flatten)]
     prefs: panels::WindowPrefs,
@@ -1335,6 +1344,19 @@ mod tests {
         assert_eq!(why, "the chat list: not written within 2 s; the theme: not written within 2 s");
     }
     use serde_json::json;
+
+    #[test]
+    fn report_question_heading_is_a_bounded_window_preference() {
+        let read = |value: Value| {
+            let kept = kept_of(&serde_json::to_vec(&value).unwrap());
+            serde_json::from_value::<WindowSettings>(Value::Object(kept)).unwrap().report_question_heading
+        };
+        assert_eq!(read(json!({})).as_str(), "QUESTIONS");
+        assert_eq!(read(json!({ "reportQuestionHeading": " **決定事項** " })).as_str(), "決定事項"); // lang-check: allow
+        for invalid in [json!("First\nSecond"), json!(""), json!("x".repeat(81)), json!(17)] {
+            assert_eq!(read(json!({ "reportQuestionHeading": invalid })).as_str(), "QUESTIONS");
+        }
+    }
 
     #[test]
     fn a_delayed_save_from_this_pc_cannot_acknowledge_its_next_attachment() {

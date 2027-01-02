@@ -9,16 +9,25 @@
 //! power/ the turn is over, and neither the PC nor "off when done" waits on a
 //! question nobody may be there to answer (ADR-0030, ADR-0031).
 
+use crate::admit::Slots;
 use crate::agents::read::{transcript_seen, Message};
-use crate::agents::registry::is_persons_chat;
-use crate::agents::stretch::Most;
+use crate::agents::registry::{is_persons_chat, reg, Registry};
+use crate::agents::stretch::{Most, Record};
 use crate::claude::session::Copied;
 use crate::provider::Provider;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
-use tonarius_window::dto::{bare, Question, WaitingTexts};
+use std::sync::{mpsc, Mutex, MutexGuard, OnceLock, TryLockError};
+use std::time::{Duration, Instant};
+use tonarius_window::dto::{
+    bare, Question, ReportQuestionHeading, ReportQuestionKind, ReportQuestionSource, ReportQuestions, WaitingTexts,
+};
+
+mod extract;
 
 /// How far back a conversation that was there before Tonarius looked is read for
 /// the question it ended on.
@@ -26,6 +35,130 @@ const HISTORY: u64 = 4 * 1024 * 1024;
 
 /// The most questions a report counts as having.
 const MOST_COUNTED: u32 = 999;
+
+/// One line of transcript to reopen for a badge, even in a very long chat.
+const REPORT_RECORD_MAX: u64 = 4 * 1024 * 1024;
+const REPORT_SNAPSHOT_WAIT: Duration = Duration::from_millis(30);
+const REPORT_READ_WAIT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct Source {
+    transcript: PathBuf,
+    provider: Provider,
+    record: Record,
+    /// Identity of the original report, stable if Claude copies the record.
+    conversation: String,
+    cursor: u64,
+    digest: String,
+}
+
+fn digest(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text))
+}
+
+impl Source {
+    fn new(transcript: &Path, provider: Provider, record: Record, text: &str) -> Option<Self> {
+        let len = record.end.checked_sub(record.start)?;
+        if !(1..=REPORT_RECORD_MAX).contains(&len) {
+            return None;
+        }
+        Some(Self {
+            transcript: transcript.to_owned(),
+            provider,
+            record,
+            conversation: digest(&format!("{}\0{}", provider.as_str(), transcript.to_str()?)),
+            cursor: record.start,
+            digest: digest(text),
+        })
+    }
+
+    fn read(&self) -> Option<String> {
+        let len = self.record.end.checked_sub(self.record.start)?;
+        if !(1..=REPORT_RECORD_MAX).contains(&len) {
+            return None;
+        }
+        let mut file = open_report(&self.transcript)?;
+        file.seek(SeekFrom::Start(self.record.start)).ok()?;
+        let mut bytes = vec![0; len as usize];
+        file.read_exact(&mut bytes).ok()?;
+        let line = std::str::from_utf8(&bytes).ok()?.strip_suffix('\n')?.trim_end_matches('\r');
+        let text = match self.provider {
+            Provider::Claude => crate::claude::session::report_at(line)?,
+            Provider::Codex => crate::codex::session::report_at(line)?,
+        };
+        (digest(&text) == self.digest).then_some(text)
+    }
+
+    fn reply(&self, key: String, text: &str, found: extract::Extracted<'_>, from_badge: bool) -> ReportQuestions {
+        ReportQuestions::Available {
+            source: ReportQuestionSource { key, conversation: self.conversation.clone(), cursor: self.cursor, digest: self.digest.clone() },
+            text: found.text.into(),
+            truncated: found.text.len() != text.len(),
+            kind: found.kind,
+            items: found.items,
+            before_items: found.before_items.into(),
+            after_items: found.after_items.into(),
+            from_badge,
+        }
+    }
+}
+
+fn open_report(path: &Path) -> Option<File> {
+    // The core recorded this path. Resolve the CLI's linked folders first,
+    // then open the resolved local file through the viewer's held walk.
+    let resolved = path.canonicalize().ok()?;
+    let resolved = resolved.to_str()?;
+    #[cfg(windows)]
+    let resolved = resolved.strip_prefix(r"\\?\").unwrap_or(resolved);
+    let (_, file) = crate::native::files::hold(resolved).ok()?;
+    Some(file)
+}
+
+fn last_line(text: &str) -> usize {
+    text.trim_end().rfind('\n').map_or(0, |at| at + 1)
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct SectionSource {
+    source: Source,
+    heading: ReportQuestionHeading,
+    count: u32,
+    footer: Option<usize>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct ReportSnapshot {
+    badge: Source,
+    count: u32,
+    section: Option<SectionSource>,
+}
+
+impl ReportSnapshot {
+    fn questions(&self, key: String, heading: &ReportQuestionHeading, texts: &[String]) -> Option<ReportQuestions> {
+        let text = self.badge.read()?;
+        // This was recognized when the badge was set, even if the waiting
+        // texts have since changed.
+        let footer = Some(last_line(&text));
+        if let Some(section) = self.section.as_ref().filter(|section| {
+            self.count != 0
+                && (section.count == 0 || self.count <= section.count)
+                && extract::headings(&text, heading.as_str(), footer) == extract::Headings::Absent
+        }) {
+            let from_badge = section.source == self.badge;
+            let earlier = if from_badge { None } else { section.source.read() };
+            let previous = if from_badge { Some(text.as_str()) } else { earlier.as_deref() };
+            if let Some(previous) = previous {
+                let found = extract::extract(previous, section.heading.as_str(), section.count, texts, section.footer);
+                let enough = section.count != 0 || found.kind == ReportQuestionKind::List && found.items.len() >= self.count as usize;
+                if found.kind != ReportQuestionKind::Tail && enough {
+                    return Some(section.source.reply(key, previous, found, from_badge));
+                }
+            }
+        }
+        let found = extract::extract(&text, heading.as_str(), self.count, texts, footer);
+        Some(self.badge.reply(key, &text, found, true))
+    }
+}
 
 /// What a report's last line says of its person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +245,13 @@ pub(super) struct Reports {
     /// their last message.
     count: u32,
     question: Option<Question>,
+    /// What this badge stands on, even when later reports say nothing about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<Source>,
+    /// Last finished report with a section since the person's own input.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    section: Option<SectionSource>,
+    heading: ReportQuestionHeading,
     /// The person cleared it: hidden until something is worth telling again.
     cleared: bool,
 }
@@ -129,7 +269,7 @@ impl Reports {
         if !message.final_answer {
             return false;
         }
-        match ending(&message.text, texts) {
+        match ending(message.text.trim(), texts) {
             Ending::Silent => return false,
             Ending::Settled => self.settle(),
             Ending::Asks { count, waits, goes_on } => {
@@ -144,6 +284,7 @@ impl Reports {
                 self.cleared &= !news;
                 self.count = count.max(1);
                 self.question = Some(Question { count, waits, goes_on, key, tell });
+                self.source = None;
             }
         }
         true
@@ -151,6 +292,8 @@ impl Reports {
 
     fn settle(&mut self) {
         (self.count, self.question, self.cleared) = (0, None, false);
+        self.source = None;
+        self.section = None;
     }
 
     /// Reads on in `path`. `resumed`: the chat's session went on from an
@@ -181,6 +324,16 @@ impl Reports {
             !matches!((made(path), made(&self.transcript)), (Some(now), Some(was)) if now > was)
         };
         if moved {
+            if let Some(copy) = &copied {
+                for source in self.source.iter_mut().chain(self.section.iter_mut().map(|section| &mut section.source)) {
+                    if source.transcript == self.transcript {
+                        if let Some(record) = copy.record(source.record.start) {
+                            source.transcript = path.to_owned();
+                            source.record = record;
+                        }
+                    }
+                }
+            }
             (self.transcript, self.provider) = (path.to_owned(), Some(provider));
         }
         if let Some(copied) = &copied {
@@ -206,8 +359,30 @@ impl Reports {
                 return;
             }
             self.read = heard.cursor;
+            debug_assert_eq!(heard.messages.len(), heard.records.len());
+            let mut records = heard.records.into_iter();
             for message in &heard.messages {
-                said |= self.take(message, texts);
+                let record = records.next();
+                let changed = self.take(message, texts);
+                said |= changed;
+                if message.role != "assistant" || !message.final_answer || changed && self.question.is_none() {
+                    continue;
+                }
+                let footer = changed.then(|| last_line(&message.text));
+                let has_section = record.is_some_and(|record| record.end.saturating_sub(record.start) <= REPORT_RECORD_MAX)
+                    && extract::headings(&message.text, self.heading.as_str(), footer) == extract::Headings::Unique;
+                let set_badge = changed && self.question.is_some();
+                if set_badge || has_section {
+                    let source = record.and_then(|record| Source::new(path, provider, record, &message.text));
+                    if set_badge {
+                        self.source.clone_from(&source);
+                    }
+                    if let Some(source) = source.filter(|_| has_section) {
+                        let count = if set_badge { self.question.as_ref().map_or(0, |badge| badge.count) } else { 0 };
+                        self.section = Some(SectionSource { source, heading: self.heading.clone(), count, footer });
+                        said = true;
+                    }
+                }
             }
             if said || moved || history {
                 self.from = heard.cursor;
@@ -275,11 +450,114 @@ fn surely_its(path: &Path, probe: &crate::pty::ActivityProbe) -> bool {
 
 pub(super) type Chats = BTreeMap<String, Reports>;
 
+static CHATS: Mutex<Chats> = Mutex::new(BTreeMap::new());
+
 /// Every chat's reports. A read of a transcript is done under it, so it is taken
 /// before the registry, never under it.
 pub(super) fn chats() -> MutexGuard<'static, Chats> {
-    static CHATS: Mutex<Chats> = Mutex::new(BTreeMap::new());
     CHATS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum ReportReadError {
+    Busy,
+    Unavailable,
+}
+
+/// Uses the badge the polling reader already found. The call allows brief
+/// contention with a poll and keeps one disk worker at most if I/O stalls.
+pub(crate) fn report_questions(id: String, key: String, heading: ReportQuestionHeading) -> ReportQuestions {
+    static READERS: OnceLock<Slots> = OnceLock::new();
+    let readers = READERS.get_or_init(|| Slots::new(1));
+    match read_questions(id, key, heading, readers, |id, key, heading| shown_report(&CHATS, reg(), id, key, heading)) {
+        Ok(reply) => reply,
+        Err(ReportReadError::Busy) => ReportQuestions::Busy,
+        Err(ReportReadError::Unavailable) => ReportQuestions::Unavailable,
+    }
+}
+
+fn read_questions(
+    id: String,
+    key: String,
+    heading: ReportQuestionHeading,
+    readers: &Slots,
+    snapshot: impl Fn(&str, &str, Option<&ReportQuestionHeading>) -> Result<ReportSnapshot, ReportReadError> + Send + 'static,
+) -> Result<ReportQuestions, ReportReadError> {
+    use ReportReadError::{Busy, Unavailable};
+    let report = snapshot(&id, &key, Some(&heading))?;
+    let slot = readers.take().ok_or(Busy)?;
+    let (send, receive) = mpsc::channel();
+    let _worker = std::thread::Builder::new()
+        .name("tonarius-report-questions".into())
+        .spawn(move || {
+            let reply = (|| {
+                let settings = crate::settings::known().map_err(|_| Unavailable)?;
+                if !settings.waiting_texts.on {
+                    return Err(Unavailable);
+                }
+                let questions = report.questions(key.clone(), &heading, &settings.waiting_texts.texts);
+                if snapshot(&id, &key, None)? != report {
+                    return Err(Busy);
+                }
+                questions.ok_or(Unavailable)
+            })();
+            drop(slot);
+            let _ = send.send(reply);
+        })
+        .map_err(|_| Busy)?;
+    match receive.recv_timeout(REPORT_READ_WAIT) {
+        Ok(reply) => reply,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(Busy),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(Unavailable),
+    }
+}
+
+fn shown_report(
+    chats: &Mutex<Chats>,
+    registry: &Mutex<Registry>,
+    id: &str,
+    key: &str,
+    heading: Option<&ReportQuestionHeading>,
+) -> Result<ReportSnapshot, ReportReadError> {
+    use ReportReadError::{Busy, Unavailable};
+    let look = || {
+        let mut chats = try_report_lock(chats)?;
+        let asked = chats.get_mut(id).ok_or(Unavailable)?;
+        let badge = asked.question.as_ref().filter(|q| !asked.cleared && q.key == key).ok_or(Unavailable)?;
+        let source = asked.source.as_ref().ok_or(Unavailable)?;
+        let registry = try_report_lock(registry)?;
+        if registry.gone.contains_key(id) || registry.known.get(id).is_some_and(|chat| !chat.is_persons_chat()) {
+            return Err(Unavailable);
+        }
+        if let Some(heading) = heading {
+            asked.heading.clone_from(heading);
+        }
+        Ok(ReportSnapshot { badge: source.clone(), count: badge.count, section: asked.section.clone() })
+    };
+    // Take chats before the registry. Release both before retrying so a poll
+    // or a registry update can finish while this Call waits.
+    let until = Instant::now() + REPORT_SNAPSHOT_WAIT;
+    loop {
+        match look() {
+            Err(Busy) => {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(Busy);
+                }
+                std::thread::sleep(left.min(Duration::from_millis(2)));
+            }
+            reply => return reply,
+        }
+    }
+}
+
+fn try_report_lock<T>(lock: &Mutex<T>) -> Result<MutexGuard<'_, T>, ReportReadError> {
+    match lock.try_lock() {
+        Ok(held) => Ok(held),
+        // As `chats` and the registry take theirs.
+        Err(TryLockError::Poisoned(held)) => Ok(held.into_inner()),
+        Err(TryLockError::WouldBlock) => Err(ReportReadError::Busy),
+    }
 }
 
 /// What the chat's last report asks of its person, read up to now. It stands
@@ -444,6 +722,53 @@ mod tests {
     const WORKING_2: (&str, &str) = ("assistant", "STATUS: WORKING · QUESTIONS: 2");
     const AWAITING: (&str, &str) = ("assistant", "STATUS: AWAITING OPERATOR");
 
+    fn badge_for_report_read() -> (Mutex<Chats>, String, String) {
+        let mut asked = Reports::default();
+        let earlier = after_all(&mut asked, &[AWAITING]).unwrap();
+        let badge = after_all(&mut asked, &[AWAITING]).unwrap();
+        asked.source = Source::new(Path::new("example.jsonl"), Provider::Claude, Record { start: 0, end: 100 }, AWAITING.1);
+        (Mutex::new(BTreeMap::from([("report-chat".into(), asked)])), badge.key, earlier.key)
+    }
+
+    #[test]
+    fn report_question_read_is_busy_when_a_snapshot_lock_or_reader_slot_is_held() {
+        use std::sync::Arc;
+        let (chats, key, _) = badge_for_report_read();
+        let chats = Arc::new(chats);
+        let registry = Arc::new(Mutex::new(Registry::default()));
+        let readers = Slots::new(1);
+        let ask = || {
+            let chats = Arc::clone(&chats);
+            let registry = Arc::clone(&registry);
+            read_questions("report-chat".into(), key.clone(), ReportQuestionHeading::default(), &readers, move |id, key, heading| {
+                shown_report(&chats, &registry, id, key, heading)
+            })
+        };
+        {
+            let _held = chats.lock().unwrap();
+            assert_eq!(ask(), Err(ReportReadError::Busy));
+        }
+        {
+            let _held = registry.lock().unwrap();
+            assert_eq!(ask(), Err(ReportReadError::Busy));
+        }
+        let _slot = readers.take().unwrap();
+        assert!(shown_report(&chats, &registry, "report-chat", &key, None).is_ok());
+        assert_eq!(ask(), Err(ReportReadError::Busy));
+    }
+
+    #[test]
+    fn report_question_read_keeps_a_stale_key_unavailable_even_when_the_reader_slot_is_held() {
+        let (chats, _, stale) = badge_for_report_read();
+        let registry = Mutex::new(Registry::default());
+        let readers = Slots::new(1);
+        let _slot = readers.take().unwrap();
+        let result = read_questions("report-chat".into(), stale, ReportQuestionHeading::default(), &readers, move |id, key, heading| {
+            shown_report(&chats, &registry, id, key, heading)
+        });
+        assert_eq!(result, Err(ReportReadError::Unavailable));
+    }
+
     #[test]
     fn a_chat_that_goes_on_is_told_of_when_its_questions_grow() {
         let mut asked = Reports::default();
@@ -497,7 +822,10 @@ mod tests {
 
     impl Transcript {
         fn new(name: &str, provider: Provider) -> Self {
-            let path = std::env::temp_dir().join(format!("tonarius-question-{name}-{}.jsonl", std::process::id()));
+            let dir = std::env::temp_dir();
+            #[cfg(unix)]
+            let dir = dir.canonicalize().unwrap_or(dir);
+            let path = dir.join(format!("tonarius-question-{name}-{}.jsonl", std::process::id()));
             std::fs::write(&path, "").unwrap();
             Self(path, provider)
         }
@@ -561,6 +889,269 @@ mod tests {
             t.say("user", "The first.");
             assert_eq!(t.look(&mut asked, false), None, "{provider:?}");
         }
+    }
+
+    #[test]
+    fn report_question_sources_survive_silence_interruption_and_restart_on_both_clis() {
+        let report = "\r\n## QUESTIONS\r\n1. Which color?  \r\nSTATUS: AWAITING OPERATOR · QUESTIONS: 1\r\n";
+        for provider in [Provider::Claude, Provider::Codex] {
+            let t = Transcript::new(&format!("report-source-{provider:?}"), provider);
+            t.say("user", "Go on.");
+            let cursor = std::fs::metadata(&t.0).unwrap().len();
+            t.say("assistant", report);
+            let mut asked = Reports::default();
+            let badge = t.look(&mut asked, true).unwrap();
+            let source = asked.source.clone().unwrap();
+            assert_eq!(source.record.start, cursor);
+            assert_eq!(source.read().as_deref(), Some(report));
+
+            t.say("assistant", "The checks are complete.");
+            match provider {
+                Provider::Claude => t.line(&json!({
+                    "type": "assistant", "message": { "role": "assistant", "stop_reason": "max_tokens",
+                    "content": [{ "type": "text", "text": "Interrupted\nSTATUS: AWAITING OPERATOR" }] },
+                })),
+                Provider::Codex => {
+                    t.line(&json!({ "type": "event_msg", "payload": { "type": "task_started" } }));
+                    t.line(&json!({ "type": "response_item", "payload": {
+                        "type": "message", "role": "assistant", "phase": "commentary",
+                        "content": [{ "type": "output_text", "text": "Interrupted\nSTATUS: AWAITING OPERATOR" }],
+                    }}));
+                    t.line(&json!({ "type": "event_msg", "payload": { "type": "turn_aborted" } }));
+                }
+            }
+            assert_eq!(t.look(&mut asked, false), Some(badge.clone()));
+            let mut resumed: Reports = serde_json::from_value(serde_json::to_value(&asked).unwrap()).unwrap();
+            resumed.read = resumed.from;
+            assert_eq!(t.look(&mut resumed, true), Some(badge.clone()));
+            assert_eq!(resumed.source, Some(source.clone()));
+
+            let snapshot = ReportSnapshot { badge: source.clone(), count: badge.count, section: resumed.section };
+            let reply = snapshot.questions(badge.key.clone(), &ReportQuestionHeading::default(), &texts()).unwrap();
+            let wire = serde_json::to_value(&reply).unwrap();
+            assert!(tonarius_window::guest_wire::valid_reply(tonarius_window::cmd::REPORT_QUESTIONS, &wire));
+            let ReportQuestions::Available { source: identity, text, items, .. } = reply else { panic!("report missing") };
+            assert_eq!(identity.key, badge.key);
+            assert_eq!(identity.cursor, cursor);
+            assert_eq!(identity.digest, digest(report));
+            assert_eq!(text, report);
+            assert_eq!(items[0].text, "1. Which color?  \r\n");
+
+            let bytes = std::fs::read_to_string(&t.0).unwrap().replace("Which color?", "Which label?");
+            std::fs::write(&t.0, bytes).unwrap();
+            assert_eq!(source.read(), None, "replacement at the same place");
+            std::fs::remove_file(&t.0).unwrap();
+            assert_eq!(source.read(), None, "missing transcript");
+        }
+    }
+
+    #[test]
+    fn report_question_short_updates_reuse_the_last_section_until_the_person_writes() {
+        let t = Transcript::new("earlier-report", Provider::Claude);
+        let questions = "## QUESTIONS\n1. Which color?\n2. Which label?\nSTATUS: WORKING · QUESTIONS: 2";
+        t.say("assistant", questions);
+        let chats = Mutex::new(BTreeMap::from([("report-chat".into(), Reports::default())]));
+        let registry = Mutex::new(Registry::default());
+        let look = || t.look(chats.lock().unwrap().get_mut("report-chat").unwrap(), false).unwrap();
+        let ask = |key: &str, heading: &ReportQuestionHeading| {
+            shown_report(&chats, &registry, "report-chat", key, Some(heading)).unwrap().questions(key.into(), heading, &texts()).unwrap()
+        };
+        let first = look();
+        t.say("assistant", "Question 1 still stands.\nSTATUS: WORKING · QUESTIONS: 1");
+        let latest = look();
+        assert_ne!(first.key, latest.key);
+        let ReportQuestions::Available { source, items, from_badge, .. } = ask(&latest.key, &ReportQuestionHeading::default()) else {
+            panic!("earlier report missing");
+        };
+        assert!(!from_badge);
+        assert_eq!(source.key, latest.key);
+        assert_eq!(source.digest, digest(questions));
+        assert_eq!(items.len(), 2, "the count belongs to the report supplying the section");
+
+        let decisions = ReportQuestionHeading::try_from("DECISIONS".to_string()).unwrap();
+        assert!(matches!(ask(&latest.key, &decisions), ReportQuestions::Available { from_badge: false, .. }));
+        {
+            let mut chats = chats.lock().unwrap();
+            let mut saved: Reports = serde_json::from_value(serde_json::to_value(&chats["report-chat"]).unwrap()).unwrap();
+            saved.read = saved.from;
+            assert_eq!(saved.heading.as_str(), "DECISIONS");
+            assert_eq!(saved.section.as_ref().unwrap().heading.as_str(), "QUESTIONS");
+            chats.insert("report-chat".into(), saved);
+        }
+        let decisions_report = "## DECISIONS\n- Which title?\n";
+        t.say("assistant", decisions_report);
+        assert_eq!(look(), latest, "a section without a status leaves the badge alone");
+        t.say("assistant", "One decision stands.\nSTATUS: WORKING · QUESTIONS: 1");
+        let ReportQuestions::Available { text, from_badge, .. } = ask(&look().key, &decisions) else { panic!("decision report missing") };
+        assert_eq!(text, decisions_report);
+        assert!(!from_badge);
+
+        t.say("user", "Use the short title.");
+        t.say("assistant", "I have one question.\nSTATUS: WORKING · QUESTIONS: 1");
+        let ReportQuestions::Available { kind, from_badge, .. } = ask(&look().key, &decisions) else { panic!("latest report missing") };
+        assert_eq!(kind, ReportQuestionKind::Tail);
+        assert!(from_badge);
+    }
+
+    #[test]
+    fn report_question_settled_clears_the_older_section_and_records_no_replacement() {
+        for (case, settled) in
+            [("status", "STATUS: WORKING · QUESTIONS: 0"), ("section", "## QUESTIONS\n- This is settled.\nSTATUS: WORKING · QUESTIONS: 0")]
+        {
+            let t = Transcript::new(&format!("settled-section-{case}"), Provider::Claude);
+            let mut reports = Reports::default();
+            t.say("assistant", "## QUESTIONS\n- Which color?\nSTATUS: WORKING · QUESTIONS: 1");
+            assert!(t.look(&mut reports, false).is_some());
+            assert!(reports.section.is_some());
+            t.say("assistant", settled);
+            assert_eq!(t.look(&mut reports, false), None);
+            assert!(reports.section.is_none(), "{case}");
+        }
+    }
+
+    #[test]
+    fn report_question_older_section_requires_an_absent_heading_and_a_supported_count() {
+        let counted = "## QUESTIONS\n1. Which color?\n2. Which label?\nSTATUS: WORKING · QUESTIONS: 2";
+        let uncounted = "## QUESTIONS\n- Which color?\n- Which label?";
+        for (i, (earlier, latest, reuse)) in [
+            (counted, "One stands.\nSTATUS: WORKING · QUESTIONS: 1", true),
+            (uncounted, "Both stand.\nSTATUS: WORKING · QUESTIONS: 2", true),
+            (counted, "Which size?\nSTATUS: AWAITING OPERATOR", false),
+            (counted, "Three stand.\nSTATUS: WORKING · QUESTIONS: 3", false),
+            (uncounted, "Three stand.\nSTATUS: WORKING · QUESTIONS: 3", false),
+            ("## QUESTIONS\nWhich color?\n", "One stands.\nSTATUS: WORKING · QUESTIONS: 1", false),
+            (counted, "## QUESTIONS\nWhich one?\n**Questions**\nAny more?\nSTATUS: WORKING · QUESTIONS: 1", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let t = Transcript::new(&format!("section-count-{i}"), Provider::Claude);
+            let mut reports = Reports::default();
+            t.say("assistant", earlier);
+            t.look(&mut reports, false);
+            assert!(reports.section.is_some());
+            t.say("assistant", latest);
+            let badge = t.look(&mut reports, false).unwrap();
+            let snapshot = ReportSnapshot { badge: reports.source.unwrap(), count: badge.count, section: reports.section };
+            let reply = snapshot.questions(badge.key, &ReportQuestionHeading::default(), &texts()).unwrap();
+            let ReportQuestions::Available { text, kind, from_badge, .. } = reply else { panic!("report missing") };
+            assert_eq!(!from_badge, reuse, "{latest:?}");
+            assert_eq!(text, if reuse { earlier } else { latest });
+            assert_eq!(kind, if reuse { ReportQuestionKind::List } else { ReportQuestionKind::Tail });
+        }
+    }
+
+    #[test]
+    fn report_question_unreadable_older_section_falls_back_to_the_badge_report() {
+        let earlier = Transcript::new("missing-earlier-section", Provider::Claude);
+        earlier.say("assistant", "## QUESTIONS\n- Which color?\nSTATUS: WORKING · QUESTIONS: 1");
+        let mut reports = Reports::default();
+        earlier.look(&mut reports, false).unwrap();
+        let section = reports.section.take();
+        drop(earlier);
+
+        let badge_report = "One stands.\nSTATUS: WORKING · QUESTIONS: 1";
+        let latest = Transcript::new("present-badge-report", Provider::Claude);
+        latest.say("assistant", badge_report);
+        let badge = latest.look(&mut reports, false).unwrap();
+        let snapshot = ReportSnapshot { badge: reports.source.unwrap(), count: badge.count, section };
+        let reply = snapshot.questions(badge.key, &ReportQuestionHeading::default(), &texts()).unwrap();
+        let ReportQuestions::Available { text, kind, from_badge, .. } = reply else { panic!("badge report missing") };
+        assert_eq!(text, badge_report);
+        assert_eq!(kind, ReportQuestionKind::Tail);
+        assert!(from_badge);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn report_question_source_reads_through_linked_cli_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let actual = root.join("actual-projects");
+        std::fs::create_dir(&actual).unwrap();
+        let account = root.join("account");
+        std::fs::create_dir(&account).unwrap();
+        let link_dir = |link: &Path, target: &Path| {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, link).unwrap();
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let result = std::process::Command::new("cmd")
+                    .args(["/d", "/c", "mklink", "/J"])
+                    .arg(link)
+                    .arg(target)
+                    .creation_flags(0x0800_0000)
+                    .output()
+                    .unwrap();
+                assert!(result.status.success());
+            }
+        };
+        link_dir(&account.join("projects"), &actual);
+        let linked_account = root.join("linked-account");
+        link_dir(&linked_account, &account);
+        let transcript = Transcript(actual.join("conversation.jsonl"), Provider::Claude);
+        std::fs::write(&transcript.0, "").unwrap();
+        let report = "## QUESTIONS\n- Which color?\nSTATUS: AWAITING OPERATOR";
+        transcript.say("assistant", report);
+        let end = std::fs::metadata(&transcript.0).unwrap().len();
+        for account in [account, linked_account] {
+            let path = account.join("projects").join("conversation.jsonl");
+            let source = Source::new(&path, Provider::Claude, Record { start: 0, end }, report).unwrap();
+            assert_eq!(source.read().as_deref(), Some(report));
+        }
+    }
+
+    #[test]
+    fn report_question_source_uses_codex_completion_and_recovers_original_response_spacing() {
+        let t = Transcript::new("report-source-completion", Provider::Codex);
+        let mut asked = Reports::default();
+        let report = "## QUESTIONS\n- Which one?\nSTATUS: AWAITING OPERATOR\n ";
+        let response = json!({ "type": "response_item", "payload": {
+            "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": report }],
+        }});
+        let completed = |text: &str| json!({ "type": "event_msg", "payload": { "type": "task_complete", "last_agent_message": text } });
+        t.say("user", "Go on.");
+        t.line(&response);
+        // When the response is included, use its exact text. The completion
+        // may quote it without its trailing whitespace.
+        t.line(&completed(report.trim()));
+        assert!(t.look(&mut asked, false).is_some());
+        assert_eq!(asked.source.as_ref().unwrap().read().as_deref(), Some(report));
+
+        t.say("user", "Again.");
+        t.line(&response);
+        assert_eq!(t.look(&mut asked, false), None);
+        let cursor = std::fs::metadata(&t.0).unwrap().len();
+        t.line(&completed(report));
+        assert!(t.look(&mut asked, false).is_some());
+        let source = asked.source.unwrap();
+        assert_eq!(source.record.start, cursor, "the completion carried the report");
+        assert_eq!(source.read().as_deref(), Some(report));
+    }
+
+    #[test]
+    fn report_question_source_follows_a_claude_copy_with_the_same_identity() {
+        let report = "## QUESTIONS\n- Which one?\nSTATUS: AWAITING OPERATOR";
+        let line = json!({
+            "type": "assistant", "uuid": "0cafe628-0000-4000-8000-000000000003",
+            "message": { "role": "assistant", "stop_reason": "end_turn", "content": [{ "type": "text", "text": report }] },
+        });
+        let original = Transcript::new("report-source-original", Provider::Claude);
+        original.line(&line);
+        let mut asked = Reports::default();
+        let badge = original.look(&mut asked, false).unwrap();
+        let source = asked.source.clone().unwrap();
+        let copy = Transcript::new("report-source-copied", Provider::Claude);
+        copy.line(&json!({ "type": "file-history-snapshot" }));
+        copy.line(&line);
+        copy.say("assistant", "The checks are complete.");
+        assert_eq!(copy.look(&mut asked, true), Some(badge));
+        let copied = asked.source.unwrap();
+        assert_ne!(copied.record.start, source.record.start);
+        assert_eq!((&copied.conversation, copied.cursor), (&source.conversation, source.cursor));
+        drop(original);
+        assert_eq!(copied.read().as_deref(), Some(report));
     }
 
     /// The core after this one shows what stood, cleared what was, and calls
@@ -671,7 +1262,7 @@ mod tests {
             t.say("assistant", "STATUS: AWAITING OPERATOR");
             let stood = t.look(&mut asked, false).unwrap();
             // A file made in the same tick is no newer one.
-            std::thread::sleep(std::time::Duration::from_millis(30));
+            std::thread::sleep(Duration::from_millis(30));
             let fork = Transcript::new(&format!("fork-{provider:?}"), provider);
             let left = t.0.file_stem().unwrap().to_str().unwrap();
             match provider {
@@ -699,7 +1290,7 @@ mod tests {
         let mut asked = Reports::default();
         t.line(&line(1, "STATUS: AWAITING OPERATOR"));
         let stood = t.look(&mut asked, false).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::thread::sleep(Duration::from_millis(30));
         let copy = Transcript::new("parked-copy", Provider::Claude);
         copy.line(&line(1, "STATUS: AWAITING OPERATOR"));
         let mut put_away = asked.clone();

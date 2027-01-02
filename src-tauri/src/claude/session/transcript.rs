@@ -3,7 +3,7 @@
 //! agent.
 
 use super::*;
-use crate::agents::{Most, Stretch, Taken};
+use crate::agents::{Most, Record, Stretch, Taken};
 
 // Claude Code encodes a project cwd into a transcript folder name by replacing
 // every non-alphanumeric character with '-'.
@@ -209,20 +209,30 @@ pub fn heard_from(path: &Path, from: u64, copied: bool, most: Most) -> Stretch {
         if !copied && !v["forkedFrom"].is_null() || of_a_peer(&v) {
             return;
         }
-        match said_in(&v, false) {
+        match said_with_spacing(&v, false, true) {
             Some(Line::Said(message)) => heard.push(message),
             Some(Line::Injected) => {}
             None => heard.extend(given(&v)),
         }
     };
     let mut taken = Taken::new(from, most);
+    let mut records = Vec::new();
     let _ = crate::pty::records_from(path, from, |end, line| {
         if let Some(line) = line {
             hear(&mut heard, line);
+            records.resize(heard.len(), Record { start: taken.cursor, end });
         }
         taken.on(end, line.is_none(), &heard, 0)
     });
-    taken.stretch(heard)
+    Stretch { records, ..taken.stretch(heard) }
+}
+
+/// Reopens a report from its recorded line, including its original spacing.
+pub(crate) fn report_at(line: &str) -> Option<String> {
+    match said_with_spacing(&serde_json::from_str(line).ok()?, false, true)? {
+        Line::Said(message) if message.final_answer => Some(message.text),
+        _ => None,
+    }
 }
 
 /// The conversation this one was forked off (`/branch`), by the first of the
@@ -238,7 +248,7 @@ pub fn forked_from(path: &Path) -> Option<String> {
 /// Where the lines of one transcript lie in another that opens with them.
 pub(crate) struct Copied {
     /// Each line's offset in the first, then in the second.
-    lines: Vec<(u64, u64)>,
+    lines: Vec<(u64, Record)>,
     /// Where the copy ends in the second.
     pub(crate) end: u64,
 }
@@ -246,7 +256,13 @@ pub(crate) struct Copied {
 impl Copied {
     /// Where to read on in the copy from `at`, an offset into the first.
     pub(crate) fn place(&self, at: u64) -> u64 {
-        self.lines.get(self.lines.partition_point(|(was, _)| *was < at)).map_or(self.end, |(_, now)| *now)
+        self.lines.get(self.lines.partition_point(|(was, _)| *was < at)).map_or(self.end, |(_, now)| now.start)
+    }
+
+    /// Where this very line went, if the copy includes it.
+    pub(crate) fn record(&self, at: u64) -> Option<Record> {
+        let index = self.lines.binary_search_by_key(&at, |(was, _)| *was).ok()?;
+        Some(self.lines[index].1)
     }
 }
 
@@ -300,7 +316,7 @@ pub(crate) fn copied(was: &Path, now: &Path) -> Option<Copied> {
     let there: HashMap<&str, (u64, u64)> = now.iter().map(|(id, from, to)| (id.as_str(), (*from, *to))).collect();
     let found: Vec<_> = ids(was, usize::MAX)?.iter().filter_map(|(id, from, _)| there.get(id.as_str()).map(|now| (*from, *now))).collect();
     let end = found.iter().map(|(_, (_, to))| *to).max()?;
-    Some(Copied { lines: found.into_iter().map(|(was, (now, _))| (was, now)).collect(), end })
+    Some(Copied { lines: found.into_iter().map(|(was, (start, end))| (was, Record { start, end })).collect(), end })
 }
 
 /// `messages_from` of a file's bytes, `from` an offset into them.
@@ -524,6 +540,10 @@ fn message_of(line: &str, with_tools: bool) -> Option<Line> {
 }
 
 fn said_in(v: &serde_json::Value, with_tools: bool) -> Option<Line> {
+    said_with_spacing(v, with_tools, false)
+}
+
+fn said_with_spacing(v: &serde_json::Value, with_tools: bool, keep_spacing: bool) -> Option<Line> {
     if v["isSidechain"].as_bool().unwrap_or(false)
         || v["isMeta"].as_bool().unwrap_or(false)
         || v["isApiErrorMessage"].as_bool().unwrap_or(false)
@@ -567,8 +587,14 @@ fn said_in(v: &serde_json::Value, with_tools: bool) -> Option<Line> {
         }
     }
     // A helper's prompt as its caller wrote it, without Tonarius's note on it.
-    let text = if role == "user" { crate::pty::without_note(&text) } else { &text }.trim().to_string();
-    if text.is_empty() || role == "user" && command_record(&text) {
+    let text = if role == "user" {
+        crate::pty::without_note(&text).trim().to_owned()
+    } else if keep_spacing {
+        text
+    } else {
+        text.trim().to_owned()
+    };
+    if text.trim().is_empty() || role == "user" && command_record(&text) {
         return None;
     }
     if role == "user" && injected(v, &text) {

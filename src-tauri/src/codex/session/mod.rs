@@ -49,6 +49,7 @@ mod testkit;
 // Every file of the module reaches the others' items through `use super::*`,
 // and the rest of the crate keeps its `crate::codex::session::X` paths. What
 // `reading` reads is public, for `tonarius_lib::transcripts`.
+pub(crate) use read::report_at;
 pub use read::Tail;
 pub(crate) use read::*;
 pub use reading::*;

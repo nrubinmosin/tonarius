@@ -3,7 +3,7 @@
 //! live session's status and meta.
 
 use super::*;
-use crate::agents::{Most, Stretch, Taken};
+use crate::agents::{Most, Record, Stretch, Taken};
 use crate::codex::environment::Sandbox;
 
 /// The opening prompt never changes, but session_meta asks every few seconds
@@ -121,6 +121,10 @@ pub(super) fn injected(block: &str) -> bool {
 /// are not conversation and are left out, the way `tonarius_message_list` leaves out
 /// Claude Code's meta turns.
 fn message_of(v: &Value) -> Option<crate::agents::Message> {
+    message_with_spacing(v, false)
+}
+
+fn message_with_spacing(v: &Value, keep_spacing: bool) -> Option<crate::agents::Message> {
     if v["type"] != "response_item" || v["payload"]["type"] != "message" {
         return None;
     }
@@ -146,14 +150,32 @@ fn message_of(v: &Value) -> Option<crate::agents::Message> {
         text.push_str(t);
     }
     // A helper's prompt as its caller wrote it, without Tonarius's note on it.
-    let text = if role == "user" { crate::pty::without_note(&text) } else { &text }.trim().to_string();
-    if text.is_empty() {
+    let text = if role == "user" {
+        crate::pty::without_note(&text).trim().to_owned()
+    } else if keep_spacing {
+        text
+    } else {
+        text.trim().to_owned()
+    };
+    if text.trim().is_empty() {
         return None;
     }
     // 0.167.0 classes an assistant message as commentary, a partial answer or the
     // turn's terminal one (`MessagePhase`, protocol/src/models.rs).
     let final_answer = role == "assistant" && v["payload"]["phase"] == "final_answer";
     Some(crate::agents::Message { role: role.to_string(), text, after_cli: false, joined: false, final_answer })
+}
+
+/// Reopens a report from the line the conversation reader selected. An older
+/// rollout can name an unphased response at completion, or supply the report
+/// directly in the completion event.
+pub(crate) fn report_at(line: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    if v["type"] == "event_msg" && matches!(v["payload"]["type"].as_str(), Some("task_complete" | "turn_complete")) {
+        return v["payload"]["last_agent_message"].as_str().map(str::to_owned);
+    }
+    let message = message_with_spacing(&v, true)?;
+    (message.role == "assistant").then_some(message.text)
 }
 
 /// `limit_at_in` without its time.
@@ -1338,7 +1360,8 @@ fn read_on(path: &Path, from: u64, as_answer: bool, most: Most) -> Stretch {
     let _ = crate::pty::records_from(path, from, |end, line| {
         if let Some(line) = line {
             let orphans = said.orphans.len();
-            said.line(line);
+            let record = as_answer.then_some(Record { start: taken.cursor, end });
+            said.line_at(line, record);
             // Looked for at once: what counts toward `most` is what is handed over.
             if said.orphans.len() > orphans && from > 0 && said_before(path, from, &said.orphans[orphans].1, as_answer) {
                 said.orphans.pop();
@@ -1354,7 +1377,8 @@ fn read_on(path: &Path, from: u64, as_answer: bool, most: Most) -> Stretch {
     if full && !as_answer {
         said.look_ahead(path, taken.cursor);
     }
-    taken.stretch(said.finish(|_| false))
+    said.insert_orphans(|_| false);
+    Stretch { records: said.records, ..taken.stretch(said.messages) }
 }
 
 /// What a turn has said up to a cursor inside it: enough for the read that goes
@@ -1481,6 +1505,8 @@ fn said_before(path: &Path, from: u64, said: &str, as_answer: bool) -> bool {
 #[derive(Default)]
 pub(super) struct Conversation {
     pub(super) messages: Vec<crate::agents::Message>,
+    /// Filled only by the reader of answers, parallel to `messages`.
+    records: Vec<Record>,
     /// Where the turn now running began among `messages`, if its start was
     /// read here: a read from a cursor may open in the middle of one.
     turn_from: Option<usize>,
@@ -1495,7 +1521,7 @@ pub(super) struct Conversation {
     /// Turns that ended in this read, begun before it, saying something none
     /// of the messages read of them does: where among `messages` (the end of
     /// what was read of the turn) and what (`finish`).
-    orphans: Vec<(usize, String)>,
+    orphans: Vec<(usize, String, Option<Record>)>,
 }
 
 impl Conversation {
@@ -1524,7 +1550,7 @@ impl Conversation {
             line.into_iter().for_each(|line| ahead.line(line));
             !ahead.edge && !ahead.messages.iter().any(own)
         });
-        if let Some((_, said)) = ahead.orphans.pop() {
+        if let Some((_, said, _)) = ahead.orphans.pop() {
             if let Some(answer) = self.open_turn().iter_mut().rev().find(|m| own(m) && Self::same_words(&m.text, &said)) {
                 answer.final_answer = true;
             }
@@ -1549,6 +1575,10 @@ impl Conversation {
     }
 
     pub(super) fn line(&mut self, line: &str) {
+        self.line_at(line, None);
+    }
+
+    fn line_at(&mut self, line: &str, record: Option<Record>) {
         let response = line.contains("\"response_item\"");
         // The many token counts and item events are not parsed for this.
         const ENDS: [&str; 5] = ["\"task_started\"", "\"turn_started\"", "\"task_complete\"", "\"turn_complete\"", "\"turn_aborted\""];
@@ -1557,7 +1587,7 @@ impl Conversation {
         }
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
         if response {
-            if let Some(mut message) = message_of(&v) {
+            if let Some(mut message) = message_with_spacing(&v, self.as_answer) {
                 message.joined = message.role == "user"
                     && self.turn_from.is_some_and(|from| {
                         // Older rollouts may put the opening input immediately
@@ -1565,6 +1595,7 @@ impl Conversation {
                         self.before.any || from < self.messages.len() || from > self.turn_end && self.messages[from - 1].role == "user"
                     });
                 self.messages.push(message);
+                self.records.extend(record);
             }
             return;
         }
@@ -1572,8 +1603,8 @@ impl Conversation {
         match payload["type"].as_str() {
             Some("task_started" | "turn_started") => self.turned(Some(self.messages.len())),
             Some("task_complete" | "turn_complete") => {
-                if let Some(said) = payload["last_agent_message"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    self.ended_saying(said);
+                if let Some(said) = payload["last_agent_message"].as_str().filter(|s| !s.trim().is_empty()) {
+                    self.ended_saying(if self.as_answer { said } else { said.trim() }, record);
                 }
                 self.turned(None);
                 self.turn_end = self.messages.len();
@@ -1609,7 +1640,7 @@ impl Conversation {
     /// at its end line alone) the message may have gone with the read before
     /// (`before`); where that is not known, what it said is kept to look back
     /// for (`said_before`).
-    fn ended_saying(&mut self, said: &str) {
+    fn ended_saying(&mut self, said: &str, record: Option<Record>) {
         let (from, whole) = (self.turn_from.unwrap_or(self.turn_end), self.turn_from.is_some());
         let from = from.min(self.messages.len());
         let turn = &mut self.messages[from..];
@@ -1618,7 +1649,7 @@ impl Conversation {
         } else if turn.iter().any(|m| m.final_answer) || self.before.has(said, self.as_answer) {
             // Its answer has gone already.
         } else if !whole {
-            self.orphans.push((self.messages.len(), said.to_string()));
+            self.orphans.push((self.messages.len(), said.to_string(), record));
         } else {
             self.messages.push(crate::agents::Message {
                 role: "assistant".into(),
@@ -1627,6 +1658,7 @@ impl Conversation {
                 joined: false,
                 final_answer: true,
             });
+            self.records.extend(record);
         }
     }
 
@@ -1634,14 +1666,21 @@ impl Conversation {
     /// no message of it that says what its end does, get it as theirs, unless
     /// `before` says the read before this one handed it over.
     pub(super) fn finish(mut self, before: impl Fn(&str) -> bool) -> Vec<crate::agents::Message> {
-        for (at, said) in std::mem::take(&mut self.orphans).into_iter().rev() {
+        self.insert_orphans(before);
+        self.messages
+    }
+
+    fn insert_orphans(&mut self, before: impl Fn(&str) -> bool) {
+        for (at, said, record) in std::mem::take(&mut self.orphans).into_iter().rev() {
             if !before(&said) {
                 let message =
                     crate::agents::Message { role: "assistant".into(), text: said, after_cli: false, joined: false, final_answer: true };
                 self.messages.insert(at, message);
+                if let Some(record) = record {
+                    self.records.insert(at, record);
+                }
             }
         }
-        self.messages
     }
 }
 
